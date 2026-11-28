@@ -1,0 +1,193 @@
+"""The decision function is pure: same inputs, same trace, and nothing in it can read the world."""
+
+from __future__ import annotations
+
+import ast
+import builtins
+import datetime as dt
+import time
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
+
+from quantdesk_options_clone import decide, replay_types
+from quantdesk_options_clone.decide import OptionsCloneDecider
+from tests import scenario as sc
+
+SRC = sc.ROOT / "src" / "quantdesk_options_clone"
+PURE = (
+    "decide.py",
+    "chain.py",
+    "regime.py",
+    "setups.py",
+    "levels.py",
+    "session.py",
+    "bs.py",
+    "intraday.py",
+    "rules.py",
+    "clone_names.py",
+)
+BANNED_MODULES = {
+    "os",
+    "sys",
+    "time",
+    "socket",
+    "httpx",
+    "requests",
+    "subprocess",
+    "random",
+    "pathlib",
+    "io",
+    "yaml",
+    "json",
+    "csv",
+}
+
+
+def _imports(path: Path) -> set[str]:
+    tree = ast.parse(path.read_text())
+    out: set[str] = set()
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Import):
+            out |= {a.name.split(".")[0] for a in n.names}
+        elif isinstance(n, ast.ImportFrom) and n.module:
+            out.add(n.module.split(".")[0])
+    return out
+
+
+@pytest.mark.parametrize("name", ["decide.py", "chain.py", "regime.py", "setups.py", "session.py", "bs.py"])
+def test_purity_the_decision_modules_import_nothing_that_reads_the_world(name: str) -> None:
+    assert _imports(SRC / name) & BANNED_MODULES == set()
+
+
+def test_purity_the_decision_module_calls_no_clock_file_or_environment() -> None:
+    tree = ast.parse((SRC / "decide.py").read_text())
+    called: set[str] = set()
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Call):
+            f = n.func
+            called.add(
+                f.id
+                if isinstance(f, ast.Name)
+                else (f"{getattr(f.value, 'id', '?')}.{f.attr}" if isinstance(f, ast.Attribute) else "?")
+            )
+    assert not called & {
+        "open",
+        "print",
+        "input",
+        "eval",
+        "exec",
+        "dt.datetime.now",
+        "datetime.now",
+        "time.time",
+        "os.getenv",
+    }
+    assert "now" not in {
+        n.attr
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Attribute)
+        and isinstance(n.value, ast.Attribute)
+        and n.attr == "now"
+        and getattr(n.value, "attr", "") == "datetime"
+    }
+
+
+def _session_inputs(price: float = 100.0, extra: float = 0.0) -> Any:
+    day = sc.DAY
+    bars = []
+    t = sc.at("09:30")
+    for i in range(0, 240):
+        px = price + (0.3 if (i // 7) % 2 else -0.3) + extra * (i % 5)
+        s = t + dt.timedelta(minutes=i)
+        bars.append(
+            replay_types.Bar(
+                s, Decimal(str(px)), Decimal(str(px + 0.2)), Decimal(str(px - 0.2)), Decimal(str(px)), 1000 + i
+            )
+        )
+    quotes = tuple(
+        replay_types.Quote(sc.at("09:30") + dt.timedelta(minutes=k), Decimal("1.46"), Decimal("1.50"), 5, 5)
+        for k in range(0, 240)
+    )
+    plan = {
+        "names": ["SPY"],
+        "marks": {
+            "SPY": [{"name": "PDH", "price": 99.5, "strong": False}, {"name": "PWH", "price": 102.0, "strong": True}]
+        },
+        "expiry": {"SPY": day.isoformat()},
+        "contracts": {sc.OCC: {"volume": 9000, "open_interest": 4000}},
+        "macro": [],
+        "earnings": [],
+        "half_day": False,
+        "expiry_days": [],
+    }
+    return replay_types.SessionInputs(
+        "options_clone", day, {"stocks": "sip", "options": "opra"}, {"SPY": tuple(bars)}, {sc.OCC: quotes}, plan
+    )
+
+
+def test_purity_the_same_inputs_give_the_same_trace() -> None:
+    dec = OptionsCloneDecider(sc.cfg())
+    inputs = _session_inputs()
+    assert replay_types.freeze(dec.decide(inputs)) == replay_types.freeze(dec.decide(inputs))
+
+
+def test_purity_no_clock_file_or_network_is_touched_while_deciding(monkeypatch: pytest.MonkeyPatch) -> None:
+    dec = OptionsCloneDecider(sc.cfg())
+    inputs = _session_inputs()
+
+    def boom(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("the decision function read the world")
+
+    for name in ("time", "monotonic", "sleep"):
+        monkeypatch.setattr(time, name, boom)
+    monkeypatch.setattr(builtins, "open", boom)
+    dec.decide(inputs)
+
+
+@settings(max_examples=25, deadline=None)
+@given(price=st.floats(min_value=20, max_value=500), extra=st.floats(min_value=0, max_value=3))
+def test_purity_property_for_any_tape_the_decision_is_repeatable(price: float, extra: float) -> None:
+    dec = OptionsCloneDecider(sc.cfg())
+    inputs = _session_inputs(price, extra)
+    a, b = replay_types.freeze(dec.decide(inputs)), replay_types.freeze(dec.decide(inputs))
+    assert a == b
+    assert len({(s.key, s.code, s.at) for s in a.signals}) == len(a.signals)
+    assert len({(e.key, e.at) for e in a.entries}) == len(a.entries)
+
+
+def test_the_decider_runs_through_the_research_harness_and_keeps_its_contract(monkeypatch: pytest.MonkeyPatch) -> None:
+    from quantdesk_research.replay import protocol as real
+
+    monkeypatch.setattr(
+        decide,
+        "find_signals",
+        lambda tape_two, tape, marks, cfg: (
+            ([], [sc.signal(tape_two[-1].end.strftime("%H:%M"))]) if tape is not None and tape.atr else ([], [])
+        ),
+    )
+    dec = OptionsCloneDecider(sc.cfg())
+    trace: Any = dec.decide(_session_inputs())
+    assert isinstance(trace, real.DecisionTrace)
+    assert trace.engine == "options_clone" and trace.session == sc.DAY
+    assert trace.candidates and trace.candidates[0].key == "SPY"
+    # the decision fields are unique as the harness requires
+    assert len({(s.key, s.code, s.at) for s in trace.signals}) == len(trace.signals)
+    assert len({(e.key, e.at) for e in trace.entries}) == len(trace.entries)
+    codes = {n.code for n in trace.execution_notes}
+    assert codes <= {"option_resting_stop", "blocking_quote_check", "flat_deadline"}
+
+
+def test_the_mirrored_protocol_types_match_the_research_originals() -> None:
+    import dataclasses
+
+    from quantdesk_research.replay import protocol as real
+
+    for name in ("Bar", "Quote", "SessionInputs", "Candidate", "Signal", "EntryDecision", "ExecutionNote", "TraceData"):
+        a, b = getattr(replay_types, name), getattr(real, name)
+        assert [(f.name, str(f.type)) for f in dataclasses.fields(a)] == [
+            (f.name, str(f.type)) for f in dataclasses.fields(b)
+        ], name

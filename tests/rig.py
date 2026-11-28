@@ -1,0 +1,117 @@
+"""A runner wired to test doubles, and helpers to put it in a state."""
+
+from __future__ import annotations
+
+import datetime as dt
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from quantdesk_options_clone import intents as it
+from quantdesk_options_clone.journal import Journal
+from quantdesk_options_clone.limits import Limits
+from quantdesk_options_clone.plan import OptionPlan
+from quantdesk_options_clone.runner import Name, Runner
+from tests import doubles as d
+from tests import scenario as sc
+
+
+class Clock:
+    def __init__(self, t: dt.datetime) -> None:
+        self.t = t
+
+    def __call__(self) -> dt.datetime:
+        return self.t
+
+    def advance(self, seconds: float) -> None:
+        self.t += dt.timedelta(seconds=seconds)
+
+
+class Rig:
+    def __init__(self, tmp: Path, hhmm: str = "11:00", day: dt.date = d.DAY, half: bool = False) -> None:
+        cfg = sc.cfg()
+        self.clock = Clock(sc.at(hhmm, 2, day))
+        self.gw = d.FakeGateway(now=self.clock.t)
+        self.data = d.FakeData(cal=d.calendar(day, day if half else None), broker_time=self.clock.t)
+        self.api = d.FakeApi()
+        self.pages = d.Pages()
+        self.journal = Journal(tmp / "journal" / "options_clone.jsonl")
+        lim = Limits.from_risk(yaml.safe_load((sc.ROOT / "config" / "risk.yaml").read_text()))
+        self.r = Runner(
+            day,
+            cfg,
+            lim,
+            self.data,
+            self.api,
+            self.gw,
+            self.data.cal,
+            self.clock,
+            lambda s: None,
+            self.pages,
+            self.journal,
+            tmp / "state",
+            pm_final=True,
+        )
+        self.r.names["SPY"] = Name("SPY", [], {}, day)
+        self.day = day
+
+    def sync(self) -> None:
+        self.gw.now = self.clock.t
+        self.data.broker_time = self.clock.t
+
+    def minute_rows(self, to_hhmm: str, price: float = 100.0) -> None:
+        rows: list[dict[str, Any]] = []
+        t = sc.at("09:30", day=self.day)
+        end = sc.at(to_hhmm, day=self.day)
+        while t < end:
+            rows.append(
+                {
+                    "t": t.astimezone(dt.UTC).isoformat(),
+                    "o": price,
+                    "h": price + 0.1,
+                    "l": price - 0.1,
+                    "c": price,
+                    "v": 1000,
+                }
+            )
+            t += dt.timedelta(minutes=1)
+        self.data.minutes_rows = {"SPY": rows}
+
+    def open_plan(
+        self, symbol: str = sc.OCC, fill: float = 1.5, filled_secs_ago: float = 120.0, n: int = 1
+    ) -> OptionPlan:
+        now = self.clock.t
+        p = OptionPlan(
+            f"{self.day.isoformat()}-O-{n}",
+            self.day.isoformat(),
+            "SPY",
+            symbol,
+            "call",
+            "retest",
+            "PDH",
+            99.5,
+            95.0,
+            None,
+            1.53,
+            1.5,
+            1.0,
+            "10:30",
+            state="open",
+            seq=1,
+            own_qty=1,
+            fill=fill,
+            filled_at=(now - dt.timedelta(seconds=filled_secs_ago)).isoformat(),
+            best_bid=fill,
+            worst_bid=fill,
+        )
+        p.entry_id = f"qd-options_clone-{self.day:%Y%m%d}-" + f"{n:016x}"
+        self.r.plans.append(p)
+        self.gw.statuses[p.entry_id] = it.IntentStatus(
+            p.entry_id, "filled", 1, fill, p.filled_at, "", it.ProtectionView("resting")
+        )
+        self.gw.positions = [it.HeldPosition(symbol, 1, "option", fill, True)]
+        return p
+
+    def quote(self, bid: float, age_s: float = 1.0, symbol: str = sc.OCC) -> None:
+        self.data.quote_snaps[symbol] = d.snapshot(bid, bid + 0.04, self.clock.t - dt.timedelta(seconds=age_s))
