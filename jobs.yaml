@@ -1,0 +1,36 @@
+# Scheduled work of quantdesk-options-clone. quantdesk-infra renders each entry into a qd-<name>.timer systemd unit
+# (OnCalendar in the zone named in the spec; OnFailure pages) and runs the service's image with the command.
+# The session job waits for its own arm time (09:25 New York) and refuses to start on a closed day; a job that finds its
+# inputs missing exits 2, never 0.
+version: 1
+jobs:
+  - name: radar-select
+    calendar: "Mon..Fri *-*-* 06:45:00 America/New_York"
+    service: options-clone
+    command: ["radar-select"]
+    timeout: 1h50m
+    memory: 1g
+  - name: pipeline-check-am
+    calendar: "Mon..Fri *-*-* 08:55:00 America/New_York"
+    service: options-clone
+    command: ["pipeline-check", "pre-open"]
+    timeout: 10m
+    memory: 512m
+  - name: session
+    calendar: "Mon..Fri *-*-* 09:00:00 America/New_York"
+    service: options-clone
+    command: ["session"]
+    timeout: 7h30m
+    memory: 1g
+  - name: review
+    calendar: "Mon..Fri *-*-* 16:30:00 America/New_York"
+    service: options-clone
+    command: ["review"]
+    timeout: 10m
+    memory: 512m
+  - name: pipeline-check-pm
+    calendar: "Mon..Fri *-*-* 18:30:00 America/New_York"
+    service: options-clone
+    command: ["pipeline-check", "after-close"]
+    timeout: 10m
+    memory: 512m

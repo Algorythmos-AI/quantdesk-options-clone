@@ -1,0 +1,100 @@
+name: ci
+on:
+  pull_request:
+  push:
+    branches: [integration, main]
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@v5
+      - name: Install hash-locked dev requirements, then core and research at their pinned commits
+        env:
+          GH_TOKEN: ${{ secrets.CI_READ_TOKEN }}
+        run: |
+          git config --global url."https://x-access-token:${GH_TOKEN}@github.com/".insteadOf "https://github.com/"
+          uv venv --python 3.12 ../.venv
+          VIRTUAL_ENV=$(realpath ../.venv) uv pip install --require-hashes -r requirements-dev.txt
+          VIRTUAL_ENV=$(realpath ../.venv) uv pip install --no-deps -r requirements-core.txt
+          VIRTUAL_ENV=$(realpath ../.venv) uv pip install --no-deps -r requirements-dev-extra.txt
+      - name: Lint
+        run: make lint
+      - name: Types (mypy --strict)
+        run: make typecheck
+      - name: Tests (network blocked by the autouse fixture)
+        run: make test
+      - name: Contract hashes
+        run: make contracts
+      - name: No test doubles in shipped code
+        run: make doubles
+      - name: Secret scan (gitleaks)
+        run: |
+          docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:v8.21.2 detect --source /repo --no-banner --redact
+  image:
+    needs: test
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/algorythmos-ai/quantdesk-options-clone
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check out quantdesk-core at the pinned commit
+        run: |
+          echo "CORE_SHA=$(cat core.pin)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+        with:
+          repository: Algorythmos-AI/quantdesk-core
+          ref: ${{ env.CORE_SHA }}
+          token: ${{ secrets.CI_READ_TOKEN }}
+          path: core
+      - uses: docker/setup-buildx-action@v3
+      - name: Build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          build-contexts: core=./core
+          load: true
+          tags: ${{ env.IMAGE }}:ci
+      - name: No test double or tests tree in the image
+        run: scripts/check_image.sh ${{ env.IMAGE }}:ci
+      - name: Trivy scan
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: ${{ env.IMAGE }}:ci
+          severity: CRITICAL,HIGH
+          exit-code: "1"
+          ignore-unfixed: true
+      - name: SBOM (syft)
+        uses: anchore/sbom-action@v0
+        with:
+          image: ${{ env.IMAGE }}:ci
+          artifact-name: sbom.spdx.json
+      - name: Log in to GHCR
+        if: github.event_name == 'push'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Push, pinned by digest
+        if: github.event_name == 'push'
+        id: push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          build-contexts: core=./core
+          push: true
+          tags: ${{ env.IMAGE }}:${{ github.sha }},${{ env.IMAGE }}:${{ github.ref_name }}
+      - name: Digest in the job summary
+        if: github.event_name == 'push'
+        run: echo "${{ env.IMAGE }}@${{ steps.push.outputs.digest }}" >> "$GITHUB_STEP_SUMMARY"

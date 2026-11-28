@@ -1,2 +1,55 @@
 # quantdesk-options-clone
-QuantDesk: Options Clone robot — single-leg options decision logic ported from Trading Lab; emits order intents only (Python)
+
+The Options Clone robot of QuantDesk, the owner's live-money trading platform. It buys one single-leg call or put at a
+time by registered rules and sells it the same day. **It holds no key, talks to no broker and places no order.** It
+reads market data and the day's focus names, decides, and posts order intents to the execution gateway.
+
+Data class: RESTRICTED. Nothing from the paper desk's specs, knowledge base, hypothesis or decision prose is copied; code
+and numbers are ported from `trading-lab-research@96b66c09` and every ported file says so on its first line.
+
+## What is in it
+
+| Path | What |
+|---|---|
+| `src/quantdesk_options_clone/decide.py` | The pure decision function (a bar, the exit rules) and `OptionsCloneDecider`, the `SessionDecider` that quantdesk-research replays. No clock, file, network or environment. |
+| `runner.py`, `intent_book.py`, `plan.py`, `limits.py`, `journal.py` | The session loop; the engine's record of what it asked for; its loss latches and counts; its hash-chained journal. |
+| `intents.py` | Builds intents (core `intent` contract, `asset_class: option`) and posts them (`POST /intents`). Reads an intent's status and the account (`GET /reconcile`). |
+| `marketdata.py`, `apiclient.py` | The only readers of quantdesk-market-data and quantdesk-api. |
+| `levels`, `regime`, `setups`, `chain`, `session`, `bs`, `intraday`, `rules`, `events`, `clone_names` | Pure ports of the paper desk's analysis. |
+| `select*`, `radar_*`, `universe`, `pipeline_check` | The scheduled selection and checks (06:45, 08:55 and 18:30 New York). |
+| `config/`, `jobs.yaml` | The registered numbers; the schedule `quantdesk-infra` renders into timers. |
+| `contracts/` | Core's schemas, vendored with their lock. `core.pin` is the core commit this repository builds on. |
+| `docs/` | The gateway, market-data and replay shapes this engine expects; the list of differences from the paper desk. |
+
+## Run
+
+```
+make install     # into the shared ../.venv: hash-locked requirements, then core and research at their pinned commits
+make ci          # ruff, mypy --strict, pytest (network blocked), contract lock, no-test-doubles check
+make image-check # docker build (needs ../quantdesk-core at core.pin), then the check that the image holds no test double
+```
+
+Commands (the image's entry point): `session`, `review`, `reset-latch KIND REASON`, `radar-select`,
+`pipeline-check pre-open|after-close`. Exit codes: 0 done or no session today, 2 could not start, 3 another session holds
+the lock. A job that finds an input missing never exits 0.
+
+## How it is deployed
+
+An image, `ghcr.io/algorythmos-ai/quantdesk-options-clone`, built by CI and pinned by digest in the job summary.
+`quantdesk-infra` renders `jobs.yaml` into systemd timers and runs the image with the mounted data folder `/data` and the
+compose secrets (`qd_ntfy_topic`, `qd_hc_ping_key`). The engine's container has no internet: its egress is the gateway,
+market-data and the api, by name. Deploys are refused while a session runs.
+
+## What it never does
+
+- Place, cancel or change an order, hold or read a broker key, or reach a broker host.
+- Name a data feed: market-data names SIP for stocks and OPRA for options, and the engine refuses an answer that is not
+  stamped with one of them.
+- Read the kill switches of the desk (execution owns them); it keeps one local `entries_off` file.
+- Ship a shadow mode, a paper profile, a simulator, a dry-run flag or a fixture switch. Test doubles are under `tests/`.
+- Put a symbol, a price or an account number in a page or a log line that is paged.
+
+## Status
+
+Foundation. CI on GitHub is billing-blocked: `make ci` locally is the gate. The gateway, market-data and api shapes in
+`docs/` are what this engine expects; the owning repositories have to provide them (see the PR).
