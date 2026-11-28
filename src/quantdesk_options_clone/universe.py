@@ -1,43 +1,8 @@
 # Ported from trading-lab-research@96b66c09 src/wt/options/universe.py; changes: package renamed, record ids removed
-"""The Options desk's selection universe for one session: the desk's 12 names plus the Radar's
-candidates that pass a fail-closed gate. Pure: no network, no clock.
+"""The selection universe: the desk's names plus the Radar candidates that pass the gate.
 
-    record = gate(candidates, desk, bars, chains, earnings_rows, params, cfg)
-
-`candidates` is a `quantdesk_options_clone.radar_candidates` record for session S; `bars` maps a symbol to its Stage 1 bundle bar
-list (the split-adjusted SIP daily bars ending at D, the session before S, as `select_fetch.fetch_stage1` saves them);
-`chains` maps a candidate to its `ChainFacts` (None when its chain could not be read); `earnings_rows` are the rows of
-config/events/earnings.csv and config/events/earnings_radar.csv; `params` Stage 1's frozen parameters
-(`quantdesk_options_clone.select.load_params`, unchanged); `cfg` config/options_universe.yaml.
-
-The desk's 12 names never pass through the gate. A candidate is checked in this order; the first check that fails
-names its reject, and nothing after it is asked:
-
-0. `radar_avoid`: the edition's own `avoid` section names it. `radar_risk`: the edition tags it `risk`.
-
-1. `bars_<code>`: Stage 1's own validity check (`select.validity`) fails, with its code (bad_bar, stale_bar,
-   short_history, missing_session, suspect_split).
-2. `price_low`: the close of D is under `gate.price_min`.
-3. `dollar_volume_low`: the median of close x volume over Stage 1's dollar-volume lookback is under the floor.
-4. `chain_unavailable`: no chain could be read. `chain_no_expiry`: no listed expiry from S within
-   `chain_expiry_max_days`. `chain_thin`: fewer near-the-money contracts than the floor. `chain_volume_low`: their
-   prior-session volume is under the floor. `chain_spread_wide`: their median spread is over the cap, or none has a
-   two-sided quote.
-5. `earnings_unknown`: a single name whose next report is not known (Stage 1's caution earnings_date_unknown,
-   `wt.risk.events.earnings_gaps`, promoted to a reject). `earnings_in_radar_calendar`: the edition's calendar names a
-   report for the symbol on D, S or the session after S.
-
-The candidates that pass are cut to `gate.max_additions` by (best list priority, higher evidence grade, symbol A to Z);
-the rest are `over_cap`. While a gate threshold is unset, every candidate is `gate_unset` and none is admitted.
-
-Every verdict carries the candidate's facts (`facts_of`), set or unset: the edition's avoid and risk flags, Stage 1's
-validity code, D's close, the median dollar volume, the chain facts, whether its next report is known, and whether the
-edition's calendar names a report in the hold. They are what the gate's thresholds are set from ( section 3:
-status frequencies on saved data, never outcomes; `scripts/options_universe_frequencies.py`). All are known before S
-opens; none is an outcome.
-The universe is the 12 followed by the admitted names in that order. Stage 1 then ranks them
-all with its frozen rules: on a wider universe its ranks are relative to every name, so the 12's ranks can move.
-"""
+Pure: candidates, chain facts, bars, event rows and the gate's configuration in, a verdict per candidate out. While a numeric
+threshold of the gate is unset (null in config/options_universe.yaml) every Radar candidate is rejected `gate_unset`."""
 
 from __future__ import annotations
 

@@ -9,7 +9,7 @@ from typing import Any
 import yaml
 
 from quantdesk_options_clone import chain, decide, regime, session, setups
-from quantdesk_options_clone.marketdata import HaltState
+from quantdesk_options_clone.halt import HaltState
 from quantdesk_options_clone.regime import NEW_YORK
 from tests.doubles import DAY, snapshot
 

@@ -20,7 +20,7 @@ from decimal import Decimal
 from typing import Any, Final
 
 from quantdesk_options_clone import chain, regime, session, setups
-from quantdesk_options_clone.marketdata import HaltState
+from quantdesk_options_clone.halt import HaltState
 from quantdesk_options_clone.regime import NEW_YORK
 from quantdesk_options_clone.replay_types import (
     Candidate,

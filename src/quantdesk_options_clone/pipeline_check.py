@@ -189,7 +189,7 @@ def eligible(
 ) -> set[str]:
     """The names the clone can trade on `target`, chosen as its runner chooses them: `quantdesk_options_clone.session.names` (the
     focus names by rank, upper-cased, de-duplicated, capped at `max_names`, or the fallback without a focus for that
-    session; only the desk's names,  section 8), then the standing names, kept when it has an expiry the policy allows, then topped
+    session; only the desk's names,  the registered rules), then the standing names, kept when it has an expiry the policy allows, then topped
     up in order from SPY and QQQ to two.
     Only a difference on one of these fails; elsewhere it warns."""
     focus = (options or {}).get("focus") if options else None

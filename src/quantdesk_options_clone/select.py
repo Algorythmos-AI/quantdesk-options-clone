@@ -1,45 +1,7 @@
 # Ported from trading-lab-research@96b66c09 src/wt/options/select.py; changes: package renamed, record ids removed
-"""Stage 1 of the Options desk's two-stage selection: after the close, every desk name is scored on five
-fixed factors and the top names by rank are picked. Pure scoring: bars and event rows in, a ranking out.
+"""Stage 1 of the desk's name selection: score the finished session's daily bars with fixed factors and rank the names.
 
-The scoring core (`score_stage1`, `run_bundle` and everything they call) reads no file, makes no network call and
-reads no clock: the session date comes in with the bundle. The same bundle and parameters give byte-identical
-output (`dumps`). Only the outer functions touch files: `load_params` reads `config/options_select.yaml`,
-`picker_ref` reads this module's own source and the two it imports, and `main` reads a bundle and writes the
-output. Nothing here fetches bars; a later job saves the bundle this reads. The bundle's daily bars are
-split-adjusted.
-
-The frozen definitions, in the order the code applies them:
-
-- Validity, first failing check wins, on the window (the last `min_bars` bars):
-  `bad_bar` (a bar that cannot be read; dates not strictly increasing; a bar dated after `D`; in the window a bar
-  without high >= low > 0 and open, close > 0 inside its own high-low range, or a negative volume; a window whose ATR14, ATR5 or ATR20 is zero),
-  `stale_bar` (no bar, or the last bar not dated `D`), `short_history` (fewer than `min_bars` bars),
-  `missing_session` (the window's dates are not the `min_bars` exchange sessions ending at `D`), `suspect_split` (a
-  close-to-close ratio of two adjacent bars in the window below the low bound or above the high bound; a ratio
-  equal to a bound is not suspect; with split-adjusted bars it is a backstop that should never fire).
-- ATR is `levels.atr(window, n)`; `ATR% = ATR14 / close`; `ret(k) = close / close k bars before D - 1`.
-- F1 `abs(ret(20)) / (ATR% * sqrt(20))`; F2 `ATR5 / ATR20`; F3 `-d / ATR14`, `d` the distance from the close to the
-  nearest bound of the nearest zone of weight at least the floor, the zones merged by `levels.merge_zones` from
-  `levels.levels_for(window, next session)["levels"]` without the prior close's own level (`PDC`), `d = 0` inside a
-  zone. A name with no such zone keeps its place in the ranking: F3 has no value, the name carries the caution
-  `no_zone`, and it takes the last places on F3 (owner decision, 2026-11-12); F4 `max(c, 1 - c)` with `c` from `levels.close_strength` of the bar of `D`; F5
-  `abs(ret(5) - benchmark ret(5)) / (ATR% * sqrt(5))`, `benchmark_missing` when the benchmark's bars are not valid.
-  Any other factor that cannot be worked out is never given a value: the name is listed unranked with its reason. A
-  factor or shown value that is not a finite number is a data fault (`bad_bar`).
-- Each factor value is rounded to `rounding_decimals` before ranking. A larger value ranks first; ties share the
-  average rank. On F3, names with no zone share the average of the last places. Every name with all five factors is ranked, whatever its events, so an event never moves another
-  name's rank. Score = the sum of the five ranks, lower first; ties go to the smaller F3 distance (no zone sorts after
-  every distance), then the larger
-  20-bar median dollar volume, then the symbol A to Z.
-- Events: a report released after the close of `D` and up to the close of the next session makes the name
-  ineligible (`earnings_gap`); a report after that, up to `earnings_later_days` calendar days after the next
-  session, is a caution (`earnings_later`); a single name whose next date is not in the rows and whose last row is
-  more than `earnings_unknown_after_days` old is a caution (`earnings_date_unknown`, `events.earnings_gaps`). A
-  high-severity macro row on the next session is a market-wide note.
-- Never fill: the picks are the first `min(pick_count, eligible)` eligible names by final rank. None gives
-  `no_selection_text`.
-"""
+Pure scoring: a saved input bundle and a parameters file in, a ranking out. Nothing here fetches or reads a clock."""
 
 from __future__ import annotations
 

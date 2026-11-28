@@ -7,10 +7,11 @@ import datetime as dt
 from pathlib import Path
 
 import pytest
-
 from quantdesk_core import ledger
 from quantdesk_core.clock import CalendarError
-from quantdesk_options_clone import decide, intents as it
+
+from quantdesk_options_clone import decide
+from quantdesk_options_clone import intents as it
 from quantdesk_options_clone.plan import PlanStore
 from quantdesk_options_clone.runner import Runner, calendar_disagreements
 from tests import doubles as d
@@ -115,7 +116,7 @@ def test_h4_a_journal_that_cannot_be_written_turns_entries_off_and_exits_go_on(t
     assert g.journal.write("probe") is False and g.journal.failed
     g.quote(0.9)
     g.r.step()
-    assert "journal" in g.r.off and g.r.context().entries_off and "journal" in g.r.context().entries_off
+    assert "journal" in g.r.off and "journal" in (g.r.context().entries_off or "")
     assert g.gw.kinds() == ["exit"] and p.state == "exiting"
 
 

@@ -278,8 +278,10 @@ def exit_intent(
     reason is `DNE_EXPIRY` so the gateway also sends the do-not-exercise instruction (H8)."""
     what = "" if why == "flatten" else why
     code = (
-        DNE_REASON
-        if (forced and expiry_day and attempt == 0)
+        reason(
+            "DNE", "EXPIRY", attempt
+        )  # DNE_EXPIRY, then DNE_EXPIRY_R1: every forced close of an expiring contract asks
+        if (forced and expiry_day)
         else reason("FLATTEN" if forced else "EXIT", what, attempt)
     )
     return build_intent(

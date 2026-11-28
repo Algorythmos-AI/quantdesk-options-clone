@@ -1,3 +1,3 @@
 # quantdesk-core at the commit in core.pin. Installed with --no-deps after the hash-locked requirements; its own
 # dependencies (httpx, jsonschema, pydantic, pydantic-settings) are in requirements.txt.
-quantdesk-core @ git+https://github.com/Algorythmos-AI/quantdesk-core.git@bee9247ec35bec6dbc9809bcd70e440ed2dfeb7d
+quantdesk-core @ git+https://github.com/Algorythmos-AI/quantdesk-core.git@f8cd5a739316425bf45e1317c802f1e4a1bee7a6

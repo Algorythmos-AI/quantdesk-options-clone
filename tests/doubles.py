@@ -11,7 +11,8 @@ from typing import Any
 from quantdesk_core.clock import Calendar
 
 from quantdesk_options_clone import intents as it
-from quantdesk_options_clone.marketdata import DataError, HaltState
+from quantdesk_options_clone.halt import HaltState
+from quantdesk_options_clone.marketdata import DataError
 
 DAY = dt.date(2026, 12, 2)  # a Wednesday, a regular session
 NY = dt.timezone(dt.timedelta(hours=-5))

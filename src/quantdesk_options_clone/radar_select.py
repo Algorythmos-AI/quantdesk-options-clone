@@ -1,49 +1,8 @@
 # Ported from trading-lab-research@96b66c09 src/wt/options/radar_select.py; changes: package renamed, record ids removed
-"""Radar → Options selection, one session at a time: read the stored Radar edition, turn it into
-checked candidates, gate them into the universe, fetch the Stage 1 bundle for that universe and score it with the
-frozen Stage 1 rules.
+"""The Radar to Options selection job: read the Radar edition, gate its candidates, run Stage 1 and write the run folder.
 
-    python -m quantdesk_options_clone.radar_select run --session <S> [--root <dir>]
-    python -m quantdesk_options_clone.radar_select replay --session <S> [--root <dir>]
-    python -m quantdesk_options_clone.radar_select job [--root <dir>]
-    python -m quantdesk_options_clone.radar_select check --session <S> [--root <dir>]
-
-`job` is the host job (`wt-options-select`, 06:45 New York on weekdays): S is today in New York (a day with no session
-writes nothing and exits 0); it reads the Radar until the edition is S's and fresh or it is 07:45 New York, then runs
-once on the last edition read. A second job run for S finds the folder and exits 0; while
-`var/options-select/OFF` exists the job runs nothing.
-
-`S` is the session being selected for; the bundle is for D, the session before it (Stage 1 scores a finished
-session). The run is a shadow: it writes records and publishes nothing, and the Options page's four names do not
-change. Publishing waits for the switch record and the owner's merge.
-
-A run writes one folder, `var/options-select/<S>/`, built in a temporary folder beside it and renamed into place
-whole, so the folder exists only when every file in it was written; a second run for S finds it and stops
-(idempotent):
-
-| File | What |
-|---|---|
-| `candidates.json` | `quantdesk_options_clone.radar_candidates` record: the edition's hash, freshness status, in-scope symbols |
-| `fetch.json` | the bars fetched for the desk and every candidate, and the event rows (the gate's and Stage 1's inputs) |
-| `universe.json` | `quantdesk_options_clone.universe` record: every candidate's verdict, the chain facts read, the universe |
-| `stage1-bundle.json` | the Stage 1 bundle for the universe (`select.check_bundle` shape) |
-| `stage1.json` | the Stage 1 output (`select.run_bundle`), with params_sha, picker_ref and bundle_sha |
-| `run.json` | the run's summary: times, statuses, counts, picks and where each came from, every file's sha256 |
-
-`replay` recomputes the universe from `candidates.json`, `fetch.json` and the chain facts saved in `universe.json`,
-then Stage 1 from the rebuilt bundle, and fails when any hash differs from the saved one.
-
-After a job's run is written, the job checks it and writes `check.json` beside it (`check_run`): the replay's word,
-whether every gate verdict carries its facts, how many of the run's picks are in the published focus for S (a count,
-never a name), and the codes that keep the session from being clean. A clean session is one the switch's operational
-gate counts (five are needed): on time, the Radar read ok with at least one name new to the desk, their bars fetched,
-facts on every verdict, and a replay that reproduces. A session that is not clean pages the owner's phone once (codes
-only). The job also checks any earlier run folder that has no `check.json` yet. `check` does the same for one session
-by hand: it writes a `check.json` only where there is none (a later config or code change would make an old run's
-replay differ), and `--again` rewrites one. `check.json` is not one of the run's hashed files: `replay` never reads it.
-
-What is never written: the edition's prose (why, notes, labels, headlines), any price after the run, any outcome.
-"""
+The run writes records under the data folder and publishes nothing; a check record says whether the run was clean. Commands:
+`run`, `replay`, `job` (what jobs.yaml starts) and `check`."""
 
 from __future__ import annotations
 
@@ -227,7 +186,7 @@ def run(
     )
     extra_fetch: str | None = None
     # Fetched whether the gate is set or not: an unset gate admits nothing, but its facts are recorded (
-    # section 3: the thresholds are set from them).
+    # the registered rules: the thresholds are set from them).
     if extra:
         try:
             more = sf.fetch_stage1(

@@ -45,6 +45,7 @@ class OptionPlan:
     own_qty: int = 0  # the engine's lots, from its own fills as the gateway reports them
     protect_id: str = ""  # the latest protect intent, "" while the entry's own stop stands
     protect_sent: int = 0  # protect intents sent for a stop that was missing
+    protect_sent_at: str = ""
     exit_ids: list[str] = field(default_factory=list)
     exit_sent_at: str = ""
     exit_fill: float | None = None

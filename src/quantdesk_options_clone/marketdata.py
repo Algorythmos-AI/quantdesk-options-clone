@@ -18,13 +18,13 @@ from __future__ import annotations
 
 import datetime as dt
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
 from typing import Any, Final, Protocol
 
 import httpx
 from quantdesk_core.clock import ET, Calendar
 
 from quantdesk_options_clone import netcompat
+from quantdesk_options_clone.halt import HaltState
 
 ALLOWED_FEEDS: Final = ("sip", "opra")
 FEED_HEADER: Final = "x-qd-feed"
@@ -37,11 +37,8 @@ class DataError(Exception):
     managed."""
 
 
-@dataclass(frozen=True)
-class HaltState:
-    halted: bool
-    halted_at: dt.datetime | None = None
-    resumed_at: dt.datetime | None = None
+class FeedRefused(DataError, netcompat.RequestException):
+    """An answer stamped with a feed this desk does not take, or not stamped at all (no fallback, no guess)."""
 
 
 class MarketData(Protocol):
@@ -90,7 +87,7 @@ class HttpMarketData:
             raise DataError(f"http-{r.status_code}")
         feed = r.headers.get(FEED_HEADER)
         if feed not in ALLOWED_FEEDS and not path.startswith(("/halt", "/calendar", "/option/contracts")):
-            raise DataError("feed-not-allowed")
+            raise FeedRefused("feed-not-allowed")
         try:
             return r.json()
         except ValueError as e:
@@ -222,8 +219,9 @@ class PipelineGet:
         except httpx.TransportError as e:
             raise netcompat.ConnectionError(e.__class__.__name__) from e
         feed = r.headers.get(FEED_HEADER)
-        if feed is not None and feed not in ALLOWED_FEEDS:
-            raise DataError("feed-not-allowed")
+        data_route = path in ("/bars", "/snapshots") or path.startswith("/option/chain/")
+        if (feed is not None and feed not in ALLOWED_FEEDS) or (feed is None and data_route):
+            raise FeedRefused("feed-not-allowed")
         return netcompat.Response(r.status_code, r.content, dict(r.headers))
 
     def get_response(

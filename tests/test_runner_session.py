@@ -11,7 +11,7 @@ from quantdesk_core import ids, ledger
 
 from quantdesk_options_clone import chain, session
 from quantdesk_options_clone import intents as it
-from quantdesk_options_clone.marketdata import HaltState
+from quantdesk_options_clone.halt import HaltState
 from tests import doubles as d
 from tests import scenario as sc
 from tests.rig import Rig
@@ -73,12 +73,40 @@ def test_716_a_missing_stop_is_sent_again_as_a_protect_intent(tmp_path: Path) ->
     first = g.gw.sent[0]
     assert first["order"]["type"] == "stop" and first["order"]["stop_price"] == 1.12 and first["qty"] == 1
     assert first["reason_code"] == "PROTECT"
+    # inside the grace, or while the re-sent stop is resting, nothing more is sent
     g.clock.advance(10)
     g.sync()
     g.quote(1.5)
     g.r.step()
+    assert g.gw.kinds() == ["protect"]
+    g.clock.advance(20)
+    g.sync()
+    g.gw.statuses[first["intent_id"]] = it.IntentStatus(first["intent_id"], "working")
+    g.quote(1.5)
+    g.r.step()
+    assert g.gw.kinds() == ["protect"]
+    # the re-sent stop ended without resting: send it again, as a new intent
+    g.gw.statuses[first["intent_id"]] = it.IntentStatus(first["intent_id"], "cancelled")
+    g.r.step()
     assert g.gw.kinds() == ["protect", "protect"]
     assert g.gw.sent[1]["reason_code"] == "PROTECT_R1" and g.gw.sent[1]["intent_id"] != first["intent_id"]
+
+
+def test_the_re_sent_stop_filling_closes_the_trade(tmp_path: Path) -> None:
+    g = Rig(tmp_path)
+    g.minute_rows("11:00")
+    p = g.open_plan()
+    g.gw.statuses[p.entry_id] = it.IntentStatus(
+        p.entry_id, "filled", 1, 1.5, p.filled_at, "", it.ProtectionView("missing")
+    )
+    g.quote(1.5)
+    g.r.step()
+    pid = g.gw.sent[0]["intent_id"]
+    g.gw.statuses[pid] = it.IntentStatus(pid, "filled", 1, 1.1, g.clock.t.isoformat())
+    g.clock.advance(5)
+    g.sync()
+    g.r.step()
+    assert p.state == "closed" and p.exit_reason == "broker-stop" and len(g.gw.sent) == 1
 
 
 def test_716_a_stop_that_cannot_be_rested_closes_the_position(tmp_path: Path) -> None:

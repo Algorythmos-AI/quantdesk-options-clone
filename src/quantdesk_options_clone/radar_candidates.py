@@ -1,24 +1,7 @@
 # Ported from trading-lab-research@96b66c09 src/wt/options/radar_candidates.py; changes: package renamed, record ids removed
-"""The Radar's candidates for the Options desk's selection: a deterministic reading of one stored
-`stocksdelta/radar` edition, so the AI research and the rule-based selection meet at a checked, hashed record.
+"""The Radar edition's candidates as the selection reads them: lists in scope, symbol normalisation, and the account of what was kept or rejected and why.
 
-    candidates = extract(edition, session, run_at, desk, cfg)
-
-`edition` is the edition the site stores (the signed GET /api/editions/radar, `quantdesk_options_clone.pipeline_check.read_edition`),
-or None when none could be read. `session` is S, the session being selected for; `run_at` the run's clock (aware);
-`desk` the desk's 12 names (config/options_desk.yaml). Pure: no network, no clock.
-
-What the record holds: codes, counts, dates, grades and hashes. No `why`, note, label, headline or company text of the
-edition is carried (the data classes of AGENTS.md; the edition's prose stays in the edition).
-
-The status is one of:
-- `ok`: the edition is S's, fresh, and readable; `candidates` lists every in-scope symbol.
-- `radar_missing`: no edition was read.
-- `radar_stale`: the edition is not S's, or was stamped before the close of the session before S or after the run,
-  or its prices are older than the limit (or carry no time).
-- `radar_invalid`: the edition is not one this code reads (schema, shape, or more in-scope symbols than the limit).
-Any status but `ok` gives no candidates: the selection then runs on the desk's 12 alone and says so.
-"""
+Pure: an edition and a configuration in, a candidate record out."""
 
 from __future__ import annotations
 

@@ -1,56 +1,16 @@
 # Ported from trading-lab-research@96b66c09 src/wt/options/select_fetch.py; changes: package renamed, record ids removed
-"""The input bundles of the Options desk's two-stage selection, and the fetchers that
-save them.
+"""The fetchers that save the selection's input bundles.
 
     python -m quantdesk_options_clone.select_fetch stage1 --session <D> [--root <dir>] [--beside]
     python -m quantdesk_options_clone.select_fetch stage2 --pass A|B --stage1 <stage 1 output> [--root <dir>] [--beside]
 
-Scoring never fetches: `quantdesk_options_clone.select` and `quantdesk_options_clone.select_stage2` read only a saved bundle, so a replay reads
-the answers the night saw ("late and corrected prints can change a bar after the fact"). This module is the only part
-of the selection that calls Alpaca. It runs nothing on a schedule: no job, timer or unit starts it (the owner
-installs those later).
-
-Every request goes through `AlpacaREST.get_response`, so the run-time feed guard (`wt.data.feeds.require_feed`) sees
-it before it is sent; every market-data answer must carry market-data's SIP stamp (the fetchers name no feed) (news and corporate actions take no feed). Every
-answer is paged to its end (`next_page_token`). A 429 is honoured by waiting its `Retry-After`, or, without one,
-until its `X-RateLimit-Reset`, and asking again, counted as a request, while the budgets allow. A 5xx or a timeout is
-asked again once, inside the budgets. A 401, a 403, anything else, or a budget running out ends the fetch.
-
-A Stage 2 fetch that does not finish still saves what it got, marked `fetch.complete = false` with the cause in
-`fetch.cut_short`, so the pass is scored (every name `not_confirmed`, the pass degraded) and the night keeps a
-document; the command then exits with the cause's own code. A Stage 1 bundle has a fixed shape with no room for that
-mark, so a Stage 1 fetch that does not finish writes nothing.
-
-Bundles are written under a git-ignored folder, `var/select/<session>/`, where `<session>` is the session being
-selected for (Stage 1's next session, the session Stage 2 confirms): `stage1-bundle.json`, `stage2-A-bundle.json`,
-`stage2-B-bundle.json`. A bundle is written atomically (a temporary file in the same folder, then a hard link, then
-the folder synced) and never over an existing one: a second run for the same pass is refused unless `--beside` is
-given, which writes `<name>.2.json` (then `.3`, ...) beside it. A Stage 1 fetch is refused once a Stage 2 bundle
-exists for the session ("Stage 1 refuses to re-run for a session that already has a confirmation"). The command
-prints the written bundle's `bundle_sha`; the Stage 2 output carries the same hash of what it scored, so a hand edit
-between the two shows.
-
-The Stage 2 bundle is the shape `quantdesk_options_clone.select_stage2.check_bundle` documents. What it holds per name, and from
-which request:
-
-| Part | Request | Feed | Window |
-|---|---|---|---|
-| `daily_raw` | `/v2/stocks/bars` 1Day, `adjustment=raw` | sip | the 5 sessions ending at the session before the confirmed one |
-| `minute` | `/v2/stocks/bars` 1Min, `adjustment=raw` | sip | T - 15 min to T |
-| `premarket[day]` | `/v2/stocks/bars` 5Min, `adjustment=split` | sip | 04:00 to T's time of day, the session and each of the 20 sessions before it (one request per day) |
-| `snapshot` | `/v2/stocks/snapshots` | sip | latest quote, latest trade, previous daily bar, as given |
-| `corporate_actions` | `/v1/corporate-actions` | none taken | process dates from 10 days before to 5 days after the session; the scorer keeps those effective on the session |
-| `news_count` | `/v1beta1/news`, `include_content=false` | none taken | items from the last close to T: counted per name, every other field dropped in the fetcher |
-
-and for the pass: `T`, `fetch.started_at`, `fetched_at` (the end), the Stage 1 block's two hashes, every request with
-its feed, status, pages and `X-RateLimit-Limit` (`plan_check` keeps the smallest, as read), the entitlement as the
-fetch's own evidence shows it (Amendment 1 item 6), the halt state (empty: no stream source is supplied, so every
-name's halt is unknown) and the event files' rows. No headline, summary, author or link of any news item is stored
-or logged.
-
-Calls per pass, each answer on one page: Stage 1, 1. Stage 2, 26 plus one per further page: daily 1, minute 1,
-pre-market 21, snapshots 1, corporate actions 1, news 1. The budgets below are not numbers  gives.
-"""
+Scoring never fetches: it reads only a saved bundle, so a replay reads the answers the night saw. This module is the only
+part of the selection that asks for market data, and it asks quantdesk-market-data (`marketdata.PipelineGet`), never a
+broker. It names no feed: each answer's `x-qd-feed` stamp is recorded in the request log and the scorer requires SIP.
+Every answer is paged to its end; a 429 is honoured by waiting; a 5xx or a timeout is asked again once, inside the request
+and time budgets; any other failure ends the fetch. A Stage 2 fetch that does not finish still saves what it got, marked
+incomplete. Bundles are written atomically under the data folder and never over an existing one (`--beside` writes a
+numbered copy). Exit codes are listed below, one per cause."""
 
 from __future__ import annotations
 
@@ -84,11 +44,11 @@ STAGE1_REQUEST_BUDGET = 20
 STAGE1_TIME_BUDGET_S = 540  # as the pipeline check's own budget (quantdesk_options_clone.pipeline_check)
 STAGE2_REQUEST_BUDGET = 100
 # A Stage 2 fetch must end before the pass's publish-by time (08:56, 09:25) by this margin, which leaves the scoring
-# (a few seconds on the host) and the signed publish (one request) time to finish before the record's deadline.
+# (a few seconds on the host) and the signed publish (one request) time to finish before the deadline.
 STAGE2_PUBLISH_MARGIN_S = 60
 REQUEST_TIMEOUT_S = 60.0  # AlpacaREST's own per-request timeout; it bounds the whole request here
 DAILY_RAW_SESSIONS = 5  # G1 needs only the session before; the four before it show a gap in the bars
-MINUTE_WINDOW_S = 900  # the record's 15 minutes before T ("possibly halted"); G2's 120 s lies inside
+MINUTE_WINDOW_S = 900  # 15 minutes before T; the reference-bar age limit lies inside
 # Alpaca filters corporate actions on their process date, not their ex-date: ask for a window and keep, in the
 # scorer, the actions effective on the session. A split's process date is usually a day or two before its ex-date.
 ACTIONS_BEFORE_DAYS, ACTIONS_AFTER_DAYS = 10, 5

@@ -183,10 +183,29 @@ class IntentBook:
                 p.state = "closed"
             self.store.save(p)
             return None
+        if p.protect_id:  # a protect intent was sent: it is the stop now, and its own status is the one to read
+            ps = self.g.status(p.protect_id)
+            if ps.filled_qty > 0 and (ps.state == "filled" or ps.terminal):
+                p.own_qty = max(p.own_qty - ps.filled_qty, 0)
+                if p.own_qty == 0:
+                    p.exit_fill = ps.avg_fill_price
+                    p.exit_at = (_t(ps.filled_at) if ps.filled_at else self.now()).isoformat()
+                    p.exit_reason = p.exit_reason or "broker-stop"
+                    p.state = "closed"
+                self.store.save(p)
+                return None
+            if ps.state in ("pending", "working"):
+                return None  # the re-sent stop is resting (or on its way): not missing
         if p.state != "open":
             return None
-        age = (self.now() - _t(p.filled_at)).total_seconds()
+        now = self.now()
+        age = (now - _t(p.filled_at)).total_seconds()
+        since_protect = (now - _t(p.protect_sent_at)).total_seconds() if p.protect_sent_at else None
+        if since_protect is not None and since_protect <= PROTECT_GRACE_S:
+            return None  # a protect intent was just sent: give the gateway time to rest it
         missing = pr.state in ("missing", "given_up") or (pr.state == "none" and age > PROTECT_GRACE_S)
+        if not missing and p.protect_id:
+            missing = self.g.status(p.protect_id).terminal  # the re-sent stop itself ended unfilled
         if not missing:
             return None
         if pr.state == "given_up" or p.protect_sent >= int(self.ex["protect_max_rerest"]):
@@ -210,6 +229,7 @@ class IntentBook:
         )
         p.protect_id = str(doc["intent_id"])
         p.protect_sent += 1
+        p.protect_sent_at = now.isoformat()
         self.store.save(p)
         ack = self._post(p, doc)
         if ack is not None and ack.refused:
@@ -273,7 +293,7 @@ class IntentBook:
             occ=p.symbol,
             qty=p.own_qty,
             reference=ref,
-            collar_pct=float(self.ex["blind_collar_pct" if blind else "collar_pct"]),
+            collar_pct=self._collar(blind, len(p.exit_ids)),
             why=reason,
             attempt=len(p.exit_ids),
             forced=reason in FORCED_REASONS,
@@ -288,6 +308,11 @@ class IntentBook:
         if ack is not None and ack.refused:
             self.note(p, "exit-refused", ack.code)
         return False  # resolved by id on the next call
+
+    def _collar(self, blind: bool, attempt: int) -> float:
+        """The collar of an exit: wider on every resend, so an exit priced on a stale reference still becomes marketable."""
+        base = float(self.ex["blind_collar_pct" if blind else "collar_pct"])
+        return min(base * (1 + attempt), 50.0)
 
     def reconcile_plans(self, plans: list[OptionPlan]) -> list[str]:
         """After a restart: resolve every active plan's intents by id (read-only). Returns the trade ids still pending."""

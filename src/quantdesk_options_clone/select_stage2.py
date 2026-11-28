@@ -1,49 +1,8 @@
 # Ported from trading-lab-research@96b66c09 src/wt/options/select_stage2.py; changes: package renamed, record ids removed
-"""Stage 2 of the Options desk's two-stage selection: before the open, every desk name is
-checked against the overnight gap rules and given one status. Pure: a Stage 1 output, a saved Stage 2 input bundle,
-the pass and the thresholds in; the confirmation of every name out.
+"""Stage 2 of the name selection: confirm each ranked name against pre-market data, one pass at a time.
 
-The core (`confirm` and everything it calls) reads no file, makes no network call and reads no clock: the pass's
-assessment time `T` is worked out from the session date and the pass's time of day in New York, never from the
-clock. The same inputs give byte-identical output (`dumps`), whatever the order of the bundle's lists. Only `main`
-and the loaders touch files. Nothing here fetches: `quantdesk_options_clone.select_fetch` saves the bundle this reads, and a
-replay reads only that bundle.
-
-The rules, in the record's words, and where each is implemented:
-
-- G1 `prior_close`: "the close of the last raw daily bar dated before the session, 'before' from the session
-  calendar. The snapshot's previous daily bar is a cross-check only. When Alpaca's corporate actions show an ex-date
-  on the session for the name, the gap is worked out from the adjusted close (a split by its ratio) and the card is
-  marked `close_adjusted`."
-- G2 `reference`: "the close of the last finished 1-minute SIP bar, valid only if that bar ended at most 120 s before
-  `T`. Otherwise the bid/ask midpoint when both sides have a price and a size above zero and the spread is within the
-  limit (the card says 'mid'). Otherwise none. The raw last trade and its age are shown as evidence only."
-- G3 `gap`: "`gap_pct = ref / prior_close - 1`; `gap_atr = (ref - prior_close) / ATR14`" (ATR14 from the Stage 1 block).
-- G4 `premarket_window`: "the sum of 5-minute bars with start >= 04:00 and end <= `T` (New York). A missing bar is
-  zero volume; a bar still forming at `T` is dropped."
-- G5 `relative_volume` (the one definition in the repository; see its docstring): "that sum / the median of the same
-  window over the previous 20 sessions of the session calendar (half days included). Fewer than 10 complete sessions
-  gives 'not available', a neutral mark."
-- G6 `position`: "Pre-market high and low come from the same 5-minute bars, never from the daily bar. ... Position
-  is one of: past upper target 1, above the ceiling, between, below the floor, past lower target 1." The ceiling,
-  floor and targets come from the card-field code, which is not built: they are read from a Stage 1 row's `card`
-  when present; when not, position reads "not available" and its check is undetermined (Amendment 1 item 11).
-- The status table, "one per name, the first matching rule wins", is `config/options_select_stage2.yaml` `rules`,
-  applied by `decide`. A check is True, False or None (not determined); a rule fires on any True; a rule with no
-  True and a None makes the status `unclassified`, because the record's first matching rule cannot be known. Every
-  check is reported, so the measured values can be counted.
-- Thresholds: "Stage 2's four thresholds ... are not set by this record". They come in as `Thresholds`; an absent
-  one leaves every check that needs it None (`unclassified`), with the measured value reported.
-
-The points section 5 leaves open are settled by  Amendment 1 (proposed with this code) and implemented
-here: a split ex-date is `not_confirmed` and never scaled; a dividend ex-date uses the raw close and is a
-`close_adjusted` caution; any other action effective on the session is `not_confirmed`; the spread is in basis points
-of the midpoint and a crossed quote has none; every desk name "normally trades pre-market"; entitlement comes from
-the fetch's own evidence (`evidence`); the extra rule 2 reasons and cautions; a macro row of any severity; a zero
-baseline median is "not available"; without card fields the position check is undetermined (`card_fields`); the age
-limit of a quote (`quote_max_age_s`) and the freshness of a halt report (`halt_max_age_s`) are absent until frozen,
-and every use of the quote or the report needs them; a time after `T` is stale.
-"""
+Pure scoring: a saved Stage 2 bundle, the Stage 1 output and a parameters file in, a status per name out. Nothing here fetches
+or reads a clock; `select_fetch` saves the bundle."""
 
 from __future__ import annotations
 
@@ -127,7 +86,7 @@ SPLIT_TYPES = ("forward_splits", "reverse_splits")
 DIVIDEND_TYPES = ("cash_dividends",)
 ENTITLEMENT_STATES = ("passed", "failed", "unknown")
 HALT_STATES = ("halted", "not_halted")
-# What can leave a fetch incomplete (Amendment 1 item 7). The fetcher writes the cause; the scorer adds its own.
+# What can leave a fetch incomplete. The fetcher writes the cause; the scorer adds its own.
 CUT_SHORT = (
     "auth",
     "forbidden",
@@ -278,7 +237,7 @@ def params_from_mapping(cfg: Any) -> Params:
     rs = _exactly(top["reserves"], {"from_rank", "max", "none_text", "not_classified_text"}, "reserves")
     en = _exactly(top["entitlement"], {"from", "min_rate_limit"}, "entitlement")
     if en["from"] != "fetch_evidence":
-        raise ParamsError("entitlement.from must be fetch_evidence: the code implements no other (Amendment 1 item 6)")
+        raise ParamsError("entitlement.from must be fetch_evidence: the code implements no other")
     if ph["normally_trades_premarket"] != "all_names":
         raise ParamsError("possibly_halted.normally_trades_premarket must be all_names: the code implements no other")
     if top["degraded"] != "more_than_half_not_confirmed":
@@ -814,7 +773,7 @@ def assess(
         if raw_close is not None and "split_ratio" not in bad:
             adjusted = raw_close * ratio
     elif actions:
-        adjustment = "dividend_not_defined"  # Amendment 1 item 2: the raw close, no adjustment
+        adjustment = "dividend_not_defined"  #: the raw close, no adjustment
     checks["split_ex_date"] = bool(splits)
     checks["close_adjusted"] = bool(actions)
     snap = d.get("snapshot") if data is not None else None
@@ -836,7 +795,7 @@ def assess(
             and ny_date(pt) == ny_date(last.start),
         }
 
-    # the quote and its age: every use of the quote needs it fresh (Amendment 1 items 12, 13)
+    # the quote and its age: every use of the quote needs it fresh, 13)
     quote = parse_quote(snap.get("latestQuote") if isinstance(snap, Mapping) else None)
     if quote is None:
         bad.append("quote")
@@ -944,7 +903,7 @@ def assess(
         checks["relative_volume_at_or_above_limit"] = rvol >= th.relative_volume_limit
     card = _row_card(row) if row is not None else None
     if splits:
-        pos = "not_available"  # Amendment 1 item 1
+        pos = "not_available"  #
         checks["beyond_ceiling_or_floor"] = False  # rule 2 has decided
     elif card is None:
         pos = "not_available"
@@ -1237,7 +1196,7 @@ def changes_since(
 def evidence(
     bundle: Mapping[str, Any], session: str, pass_id: str, T: dt.datetime, baseline: Sequence[str], p: Params
 ) -> dict[str, Any]:
-    """What the bundle's own record of its fetch shows, checked rather than trusted (Amendment 1 items 6 and 7).
+    """What the bundle's own record of its fetch shows, checked rather than trusted and 7).
 
     - `fetch_problems`: the fetcher's cause when it did not finish (`fetch.cut_short`, or `incomplete`); `early` when
       the fetch began before T + 60 s; `late` when it ended after the pass's publish-by time; `answer_not_200` when a
