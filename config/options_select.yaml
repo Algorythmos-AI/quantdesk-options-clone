@@ -1,0 +1,51 @@
+# Ported from trading-lab-research@96b66c09 config/options_select.yaml; changes: comments removed (values only: the prose is not ported)
+version: 1
+
+history:
+  min_bars: 260
+
+lookbacks:
+  f1_return: 20
+  f5_return: 5
+  atr: 14
+  atr_ratio: [5, 20]
+  dollar_volume: 20
+
+zones:
+  weight_floor: 5
+  exclude_members: [PDC]
+
+split_suspect:
+  low: 0.5
+  high: 2.0
+  bound_is_suspect: false
+
+rounding_decimals: 6
+
+benchmark:
+  default: SPY
+  when_name_is: {SPY: QQQ}
+
+tie_break: [f3_distance_smaller, median_dollar_volume_larger, symbol_a_to_z]
+
+pick_count: 4
+
+index_names: [SPY, QQQ]
+
+events:
+  earnings_later_days: 6
+  earnings_unknown_after_days: 75
+  macro_note_severity: high
+
+shown:
+  trend_averages: [20, 50, 200]
+  direction_from_return: 20
+  hv_returns: 30
+  hv_year_days: 252
+  hv_stdev: sample
+
+reason_codes: [bad_bar, stale_bar, short_history, missing_session, suspect_split, benchmark_missing, internal_error]
+eligibility_codes: [earnings_gap]
+caution_codes: [no_zone, earnings_later, earnings_date_unknown, earnings_row_unreadable]
+note_codes: [macro_high_next_session, next_session_half_day]
+no_selection_text: "No selection tonight: data incomplete"

@@ -1,0 +1,19 @@
+# Ported from trading-lab-research@96b66c09 config/options_universe.yaml; changes: comments removed (values only: the prose is not ported)
+version: 1
+
+radar:
+  lists_in_scope: ["DAILY RADAR", "MEGA CAP OPTIONS", "BREAKOUT WATCH"]
+  max_candidates_in: 60
+  aliases: {GOOG: GOOGL}
+
+gate:
+  max_additions: 8
+  price_min: null
+  median_dollar_volume_min: null
+  chain_expiry_max_days: 7
+  chain_ntm_strikes_min: null
+  chain_ntm_pct: 0.05
+  chain_volume_min: null
+  chain_spread_max_pct: null
+
+list_priority: ["DAILY RADAR", "MEGA CAP OPTIONS", "BREAKOUT WATCH"]

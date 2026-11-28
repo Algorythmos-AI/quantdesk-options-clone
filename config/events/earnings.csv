@@ -1,0 +1,16 @@
+# Ported from trading-lab-research@96b66c09 config/events/earnings.csv; changes: none to the rows
+# Earnings dates for the Options desk's names, kept by hand. Edition format 2 sends the rows that fall in the
+# session's week (scripts/options_edition.py). when: bmo (before the open), amc (after the close) or during.
+# quality: confirmed (the company has announced the date) or expected. A wrong date here is shown on the page,
+# so a row is added only from the company's own announcement or a source named in `source`.
+symbol,date,when,source,quality
+TSLA,2026-10-21,amc,Tesla Q3 2026 deliveries release 2026-10-02 (ir.tesla.com),confirmed
+META,2026-10-21,amc,Meta press release 2026-10-12 (investor.atmeta.com),confirmed
+MSFT,2026-10-28,amc,Microsoft press release 2026-10-07 (microsoft.com/investor),confirmed
+GOOGL,2026-10-28,amc,calendar estimate (days.to); Alphabet has not announced,expected
+AMZN,2026-10-29,amc,calendar estimate (wallstreethorizon.com); Amazon has not announced,expected
+AAPL,2026-11-02,amc,Apple investor relations notice reported 2026-10-07 (macdailynews.com),confirmed
+PLTR,2026-11-02,amc,Palantir press release 2026-10-12 (businesswire),confirmed
+AMD,2026-11-03,amc,AMD press release 2026-10-06 (ir.amd.com),confirmed
+NVDA,2026-11-17,amc,NVIDIA press release 2026-10-28 (nvidianews.nvidia.com),confirmed
+AVGO,2026-12-09,amc,Broadcom press release 2026-11-09 (investors.broadcom.com; PRNewswire),confirmed

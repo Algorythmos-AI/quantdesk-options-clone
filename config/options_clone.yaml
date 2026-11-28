@@ -1,0 +1,118 @@
+# Ported from trading-lab-research@96b66c09 config/options_clone.yaml; changes: values kept; paper/account/orders keys removed, feed names removed (market-data chooses them), gateway/market-data/api blocks added, quote_stale_flat_s replaced by quote_max_age_s, the unread pause and skew keys are now read, comments rewritten
+# Options clone: one single-leg call or put at a time. Times are America/New_York.
+# This file holds the values of the ported strategy. Changing one is a new registered record, not an edit in place.
+version: 1
+
+engine: options_clone
+
+# The three services this engine talks to. Base URLs only; secrets are never read here.
+gateway:
+  base_url: "http://execution:8080"
+  intents_path: /intents            # POST: an intent document (core intent schema); GET {path}/{intent_id}: its status
+  reconcile_path: /reconcile        # GET: the account as the gateway reads it (see docs/gateway-contract.md)
+  account_ref: live-main            # the opaque label of the one live account, never its number
+  timeout_s: 5
+market_data:
+  base_url: "http://market-data:8081"
+  timeout_s: 5
+api:
+  base_url: "http://api:8000"
+  timeout_s: 5
+
+names:
+  source: focus
+  fallback: [SPY, QQQ]
+  max_names: 6
+  standing: [QQQ]
+  top_up: [SPY, QQQ]
+  min_names: 2
+  expiry: nearest
+  nearest_within_days: 7
+
+feeds:
+  bar_settle_s: 0
+  poll_s: 10
+  quote_max_age_s: 5            # blocking: no entry on an option quote older than this, and no quote older counts as a bid
+  blind_exit_s: 120             # in a trade: sell when both the quote and the position mark are older than this
+  bar_stall_s: 120
+  unfit_median_quote_age_s: 5
+  unfit_median_slippage_pct: 3
+  max_skew_s: 2                 # local clock against the broker's, read from market-data; over it, no entries
+
+bars:
+  minutes: 2
+  atr_period: 14
+  ema_fast: 9
+  ema_slow: 20
+
+levels:
+  names: [PDH, PDL, PWH, PWL, PMH, PML, MA20, MA50]
+  premarket: true
+  strong: [PWH, PWL, PMH, PML]
+  tolerance_atr: 1.0
+
+setups:
+  retest:
+    max_bars_to_retest: 6
+    retest_within_atr: 1.0
+    invalidation_atr: 1.0
+  rejection:
+    wick_share_min: 0.5
+    confirm_bars: 1
+    strong_level_only: true
+
+gates:
+  trend: vwap_and_spy
+  max_extension_atr: 1.5
+  min_room_multiple: 2.0
+  room_inside_expected_move: true
+  shock_bar_atr: 3.0
+  shock_pause_min: 10           # read now: after a shock bar, no entry in that name for this long
+  halt_pause_min: 10            # read now: while a name is halted and for this long after it resumes, no entry in it
+  macro_before_min: 15
+  macro_after_min: 30
+  fomc_blackout: ["13:45", "14:45"]
+  fomc_single_names_until: "13:30"
+
+contract:
+  min_delta: 0.35
+  min_delta_late: 0.40
+  late_from: "13:30"
+  max_ask: 15.00
+  max_spread_pct_of_mid: 8
+  max_spread: 5.00
+  min_volume: 500
+  min_volume_index: 5000
+  index_names: [SPY, QQQ]
+  min_open_interest: 0
+
+order:
+  entry_buffer_pct: 2
+  entry_ttl_bars: 1             # the entry intent's time to live: until the end of the next 2-minute bar
+  contracts: 1
+
+exits:
+  premium_stop_pct: 25          # the level of the resting stop that rides on the entry intent
+  breakeven_after_pct: 25
+  target_pct: 50
+  time_stop_min: 5
+  take_profit_at_next_level: true
+  collar_pct: 3                 # an exit is a limit this far under the bid, so it is marketable but bounded
+  blind_collar_pct: 10          # the same when no fresh bid exists: the last known price less this
+  protect_max_rerest: 3         # protect intents re-sent for a stop that is missing, then the position is closed
+  exit_resend_s: 30             # an exit that has not filled by then is sent again at the current bid
+
+day:
+  first_entry: "10:00"
+  last_entry: "14:30"
+  flatten: "15:10"
+  verify_flat: "15:20"
+  critical: "15:25"
+  half_day: {last_entry: "11:30", flatten: "12:10", verify_flat: "12:20", critical: "12:25"}
+  loss_pause_after: 2
+  loss_pause_min: 30
+  done_after_losses: 3
+  name_cooldown_after_loss_min: 20
+
+costs:
+  fee_per_contract_each_way: 0.03
