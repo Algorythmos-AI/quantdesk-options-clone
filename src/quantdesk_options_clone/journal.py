@@ -1,0 +1,72 @@
+# Ported from trading-lab-research@96b66c09 src/wt/live/runner_o.py (write, journaled_trades); changes: every line is chained and fsynced by quantdesk_core.ledger, a failed write is reported to the caller (which stops entries, H4), records are canonical JSON
+"""The engine's hash-chained journal: arm, intents, fills, exits, trades, latches, checks, pages."""
+
+from __future__ import annotations
+
+import contextlib
+import datetime as dt
+import json
+from pathlib import Path
+from typing import Any
+
+from quantdesk_core import ledger
+
+
+class Journal:
+    def __init__(self, path: Path, now: Any = None) -> None:
+        self.path = path
+        self._now = now or (lambda: dt.datetime.now(dt.UTC))
+        self.failed = False  # a write has failed: no new entries until the journal is back (H4)
+
+    def write(self, event: str, **kw: Any) -> bool:
+        """Append one record. Never raises: a full disk must not stop an engine that holds a position. A failure sets
+        `failed`, and the runner turns entries off."""
+        rec: dict[str, Any] = {"ts": self._now().isoformat(), "event": event, **_plain(kw)}
+        if (ident := kw.get("trade_id")) and "idem" not in rec:
+            rec["idem"] = f"{ident}:{event}"
+        try:
+            line = ledger.append(self.path, rec)
+        except ledger.LedgerWriteError as e:
+            self.failed = True
+            line = json.dumps({"event": "journal_write_failed", "code": e.codes[0] if e.codes else "?", "for": event})
+            ok = False
+        else:
+            self.failed = False
+            ok = True
+        with contextlib.suppress(OSError, ValueError):
+            print(line, flush=True)
+        return ok
+
+    def broken(self) -> list[str]:
+        """The breaks in the chain (core's verification result); empty when intact (#717)."""
+        return ledger.verify_chain(self.path)
+
+    def booked_trades(self) -> set[str]:
+        out: set[str] = set()
+        try:
+            with self.path.open() as fh:
+                for line in fh:
+                    try:
+                        r = json.loads(line)
+                    except ValueError:
+                        continue
+                    if r.get("event") == "trade_closed" and r.get("trade_id"):
+                        out.add(str(r["trade_id"]))
+        except FileNotFoundError:
+            pass
+        return out
+
+
+def _plain(x: Any) -> Any:
+    """Values the canonical JSON of the ledger accepts: sets become sorted lists, times strings, Decimals floats."""
+    if isinstance(x, dict):
+        return {str(k): _plain(v) for k, v in x.items()}
+    if isinstance(x, list | tuple):
+        return [_plain(v) for v in x]
+    if isinstance(x, set | frozenset):
+        return sorted(_plain(v) for v in x)
+    if isinstance(x, dt.datetime | dt.date | dt.time):
+        return x.isoformat()
+    if hasattr(x, "quantize"):
+        return float(x)
+    return x
