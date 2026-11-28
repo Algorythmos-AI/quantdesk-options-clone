@@ -1,0 +1,79 @@
+# Intentional differences from the paper desk (`trading-lab-research@96b66c09`)
+
+Each difference is listed under the code of QD-DEC-0001 that explains it. A difference with no registered code is listed as
+**unregistered**: it needs a record accepted before a golden replay may call it an execution difference. A difference in a
+decision field fails a replay whatever it is called, so the unregistered decision-field ones are marked.
+
+## Registered codes
+
+### `option_resting_stop`
+- The entry intent carries `protection.stop_price`, 25% under the entry limit; the gateway rests a single-leg stop at the
+  broker once the entry fills (C2). The paper desk tried a broker stop (`broker_stop: try`) and fell back to a resting
+  target.
+- The resting target limit is gone. The target (`+50%`) is a software exit, as the paper desk already treated it when a
+  stop rested; it is now an exit intent.
+- A stop that is missing (state `missing`, or `none` more than 15 s after the fill) is sent again as a protect intent
+  (#716), at most `exits.protect_max_rerest` (3) times; then the position is closed and a page goes (the paper desk gave up
+  silently and kept managing).
+- A stop that filled closes the trade as `broker-stop`.
+
+### `collared_exit`
+- Every exit is a collared limit sell (3% under the bid), never a market order. The "blind" exit (no fresh quote and no
+  mark for 120 s) prices on the last known price with a 10% collar. Forced exits (flatten, a stop that cannot rest, an
+  operational exit, the day-loss exit) are `flatten` intents.
+- An exit that has not filled after 30 s is sent again at the current bid (a new intent id), instead of cancel-and-confirm
+  by the engine: the gateway cancels the resting stop and any earlier exit.
+- Nothing exits into a halt: while the name is halted the exit is held and the resting stop stays (`exit_held_halt`).
+
+### `blocking_quote_check`
+- `feeds.quote_stale_flat_s: 60` is replaced by the blocking `feeds.quote_max_age_s: 5` (the config refuses more than 5):
+  an option quote older than 5 s is not an entry candidate (`stale-quote`) and not a bid for an exit.
+- A quote stamped ahead of the clock by more than 2 s is never fresh (#725); the paper desk's bid read counted its negative
+  age as fresh.
+
+### `flat_deadline`
+- Expiry-day rules (H8), in code and not loosenable by config: on a contract's last trading day (core `is_expiry_day`) no
+  opening from close minus 60 minutes (15:00, 12:00 on a half day) and flat from close minus 50 minutes (15:10, 12:10); a
+  position still held at the 15:20 check is sent as a `flatten` intent with `reason_code: DNE_EXPIRY` (do-not-exercise).
+- The session's calendar and half day come from the broker's calendar (core `Calendar`); a day outside it is refused. The
+  paper desk's table is kept only to order the daily bars, and a disagreement with the broker's calendar turns entries off.
+
+### `unknown_position_refusal`
+- A stock position, or any position the gateway calls unknown, at arm turns entries off and pages. The flat check also
+  counts every position in the account (#717).
+
+### Not applicable
+- `oto_stop_leg`, `standalone_stop_after_partial`: stock behaviours. `buying_power_sizing`: the engine asks for one contract;
+  the gateway may size down. A partly filled entry opens with the filled quantity once the gateway has ended the remainder.
+
+## Unregistered (a record is needed before they count as execution differences)
+
+Decision fields (fail a replay unless a record registers them):
+1. **Shock pause**: `gates.shock_pause_min` (10) was configured and never read. After a bar whose range is over
+   `shock_bar_atr` ATRs, no entry in that name for 10 minutes. Derived from the bars alone.
+2. **Halt pause**: `gates.halt_pause_min` (10) was configured and never read. No entry in a halted name, a name whose halt
+   state cannot be read, or one that resumed less than 10 minutes ago.
+3. **Expiry-day entry cutoff**: see `flat_deadline`; it is a decision gate (`expiry-day-cutoff`) as well as an execution rule.
+4. **Malformed event rows fail closed** (#725): a macro row for today with an unreadable time or policy, or a date no reader
+   can place, closes the day (`macro-malformed`); an earnings row for the name with an unreadable date closes the name.
+   `events.load_rows` refuses a whole file with one bad row and the session keeps entries off.
+
+Not decision fields:
+5. **Clock skew**: `feeds.max_skew_s` (2) was configured and never read. Local clock against the broker's (market-data
+   `/calendar`); over it, or unreadable, entries are off until it is back inside (checked every 30 s, never a latch).
+6. **The chain-broken gate** reads core's ledger verification: the engine's own journal at arm, and the gateway's
+   `ledger_ok`. The paper desk read a flag file written by a backup job. Every journal line is chained and fsynced; a failed
+   write stops entries (H4) and exits go on.
+7. **Kill files**: the root `KILL` and `var/options/KILL` reads are gone (execution owns the kill states, #709); a local
+   `entries_off` file turns entries off.
+8. **The flat check** reads the gateway's `/reconcile` (see `docs/gateway-contract.md`).
+9. **Data and focus** come from market-data and quantdesk-api; no request names a feed; the pipeline jobs record the stamp
+   market-data gave. One chain read per finished bar (the paper desk re-read it for each signal).
+10. **Entry stop level** is 25% under the entry limit (the fill is not known when the intent is sent); the software stop rule
+    still uses 25% under the fill. The two differ by at most the 2% entry buffer.
+11. **Not ported**: the research arms and their virtual book (a shadow book may not ship), the dashboard documents, the
+    paper/orders/role switches, the options-level check (the gateway's), the dry run. `scripts/gen_bs_vectors.py`, the
+    long-option helpers and the paper desk's review statistics are not ported; `review.py` is new and only counts.
+12. **Tests not carried**: the runner tests that drive a simulated broker, the dry-run, shadow-role, site, scorecard,
+    records, edition and replication tests, the universe-frequency script test, the host-unit tests of the selection job and
+    the require-feed tests (the guard they test is market-data's now). The tests that remain are in `tests/ported/`.
