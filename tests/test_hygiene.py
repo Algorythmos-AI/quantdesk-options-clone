@@ -109,14 +109,19 @@ def test_src_never_names_a_feed_or_a_broker_host(repo_root: Path) -> None:
         ), p.name
 
 
-def test_the_jobs_file_names_the_registered_times(repo_root: Path) -> None:
+def test_the_jobs_file_has_infras_strict_shape_and_the_registered_times(repo_root: Path) -> None:
     import yaml
 
-    jobs = {j["name"]: j["calendar"] for j in yaml.safe_load((repo_root / "jobs.yaml").read_text())["jobs"]}
-    assert jobs == {
-        "radar-select": "Mon..Fri *-*-* 06:45:00 America/New_York",
-        "pipeline-check-am": "Mon..Fri *-*-* 08:55:00 America/New_York",
-        "session": "Mon..Fri *-*-* 09:00:00 America/New_York",
-        "review": "Mon..Fri *-*-* 16:30:00 America/New_York",
-        "pipeline-check-pm": "Mon..Fri *-*-* 18:30:00 America/New_York",
+    doc = yaml.safe_load((repo_root / "jobs.yaml").read_text())
+    assert set(doc) == {"jobs"}
+    for j in doc["jobs"]:
+        assert set(j) == {"name", "calendar", "project", "service", "timeout_s", "memory_max", "args"}
+        assert j["service"] == "job" and j["project"] == "options-clone" and isinstance(j["timeout_s"], int)
+        assert "America" not in j["calendar"] and re.fullmatch(r"\d+[MG]", j["memory_max"])
+    assert {j["name"]: j["calendar"] for j in doc["jobs"]} == {
+        "radar-select": "Mon..Fri *-*-* 06:45:00",
+        "pipeline-check-pre-open": "Mon..Fri *-*-* 08:55:00",
+        "session": "Mon..Fri *-*-* 09:00:00",
+        "review": "Mon..Fri *-*-* 16:30:00",
+        "pipeline-check-after-close": "Mon..Fri *-*-* 18:30:00",
     }

@@ -18,6 +18,8 @@ market_data:
 api:
   base_url: "http://api:8000"
   timeout_s: 5
+  key_id: options-clone                                 # the machine key id the api knows this engine by
+  alert_relay_url: "http://api:8000/internal/alerts"    # the engine has no egress: pages go through the api
 
 names:
   source: focus

@@ -9,7 +9,7 @@ the approved plan first; where they conflict with this file, the org rules win.
    `src/`. Test doubles and synthetic data live only under `tests/`. CI asserts the image has no `tests/` and no file
    named `*fake*`, `*stub*`, `*shadow*` or `*sim*` in our code.
 2. **Keys and arming are the owner's.** No agent, script or test reads, writes, prints or hard-codes a credential. This
-   repository needs only the two page and ping secret files (`/run/secrets/qd_*`). No `.env` loading; no environment
+   repository reads one secret file, `qd_publish_key`, through core's `read_secret`. No `.env` loading; no environment
    reads for secrets. The engine holds no broker key.
 3. **Copy, never import, from `trading-lab-research`.** Source is read only through git at the pinned commit `96b66c09`.
    Every copied file carries `# Ported from trading-lab-research@96b66c09 <path>; changes: <one line>`. Nothing from its

@@ -27,10 +27,9 @@ UNTIL = dt.datetime(2026, 11, 23, 12, 45, tzinfo=dt.UTC)  # 07:45 New York
 # ---------------------------------------------------------------- the job on the host
 def test_the_job_row_runs_the_selection_after_the_radar_and_ends_before_the_publish_deadline() -> None:
     row = {j["name"]: j for j in yaml.safe_load((ROOT / "jobs.yaml").read_text())["jobs"]}["radar-select"]
-    assert row["calendar"] == "Mon..Fri *-*-* 06:45:00 America/New_York" and row["command"] == ["radar-select"]
-    hours, minutes = row["timeout"].replace("m", "").split("h")
+    assert row["calendar"] == "Mon..Fri *-*-* 06:45:00" and row["args"] == ["radar-select"]
     start = dt.datetime(2026, 11, 23, 6, 45)
-    ends = start + dt.timedelta(hours=int(hours), minutes=int(minutes))
+    ends = start + dt.timedelta(seconds=row["timeout_s"])
     assert ends <= dt.datetime(2026, 11, 23, *rs.PUBLISH_BY)
     assert ends > dt.datetime(2026, 11, 23, *rs.RADAR_RETRY_UNTIL)
 

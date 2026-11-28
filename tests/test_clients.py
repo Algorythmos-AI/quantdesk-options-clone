@@ -210,17 +210,29 @@ def test_market_data_option_quote_halt_and_calendar_shapes() -> None:
     assert cal.session_for(dt.date(2026, 12, 2)) is not None and bt.tzinfo is not None
 
 
-def test_api_reads_focus_and_edition_and_fails_to_none() -> None:
+def test_api_reads_focus_and_edition_signs_the_request_line_and_fails_to_none() -> None:
+    from pydantic import SecretStr
+    from quantdesk_core.publish import sign
+
+    seen: list[httpx.Request] = []
+
     def h(r: httpx.Request) -> httpx.Response:
+        seen.append(r)
         if r.url.path == "/api/focus":
             return httpx.Response(
-                200, json={"edition": "2026-12-02", "focus": {"items": [{"symbol": "SPY", "rank": 1}]}}
+                200,
+                json={"session": "2026-12-02", "items": [{"symbol": "SPY", "rank": 1, "bias": "call"}], "as_of": "x"},
             )
         return httpx.Response(500)
 
-    api = HttpApi("http://api", client=client(h))
+    api = HttpApi(
+        "http://api", client=client(h), key_id="options-clone", key=SecretStr("k"), clock=lambda: 1_700_000_000
+    )
     focus, ed = api.focus()
     assert ed == "2026-12-02" and focus is not None and focus["items"][0]["symbol"] == "SPY"
+    r = seen[0]
+    assert r.headers["x-qd-key-id"] == "options-clone" and r.headers["x-qd-timestamp"] == "1700000000"
+    assert r.headers["x-qd-signature"] == sign(b"GET /api/focus", SecretStr("k"), 1_700_000_000)
     assert api.edition(sc.DAY) is None
 
 
@@ -242,3 +254,21 @@ def test_the_shipped_config_is_valid_and_a_forbidden_key_is_refused(tmp_path: An
     slow["feeds"]["quote_max_age_s"] = 60
     with pytest.raises(ConfigFileError):
         validate(slow)
+
+
+def test_only_a_quote_market_data_calls_usable_may_be_entered() -> None:
+    from quantdesk_options_clone import chain
+
+    base = {
+        "latestQuote": {"bp": 1.0, "ap": 1.04, "t": NOW.isoformat()},
+        "greeks": {"delta": 0.5},
+        "dailyBar": {"v": 9000},
+    }
+    cfg = {**sc.cfg()["contract"], "quote_max_age_s": 5}
+    for flag, ok in ((True, True), (False, False), (None, False), ("yes", False)):
+        snap = dict(base) if flag is None else {**base, "usable": flag}
+        quotes = chain.parse_snapshots({sc.OCC: snap})
+        got = chain.pick(quotes, "SPY", "call", sc.DAY, 100.0, NOW, cfg, {sc.OCC: 9e3}, set(), False)
+        assert (got.quote is not None) is ok
+        if not ok:
+            assert got.reasons == {"quote-not-usable": 1}

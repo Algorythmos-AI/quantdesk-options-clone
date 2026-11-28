@@ -56,6 +56,7 @@ class Quote:
     iv: float | None
     volume: float
     modelled: bool = False  # delta and iv worked out here from the quote's mid (the feed sent none)
+    usable: bool | None = None  # market-data's `usable` flag: the only word that an entry may use this quote
 
     @property
     def mid(self) -> float | None:
@@ -116,6 +117,8 @@ def parse_snapshots(raw: Mapping[str, Any]) -> list[Quote]:
                 _num(gk.get("delta")),
                 _num(snap.get("impliedVolatility")),
                 _num(day.get("v")) or 0.0,
+                False,
+                snap.get("usable") if isinstance(snap.get("usable"), bool) else None,
             )
         )
     return out
@@ -157,6 +160,7 @@ def with_model(quotes: Sequence[Quote], spot: float, now: dt.datetime) -> list[Q
                     iv,
                     q.volume,
                     True,
+                    q.usable,
                 )
         out.append(q)
     return out
@@ -221,6 +225,8 @@ def pick(
         age = q.age_s(now)
         if q.bid is None or q.ask is None:
             no("no-two-sided-quote")
+        elif q.usable is not True:  # market-data's flag is the only "may enter" word; absent or false refuses
+            no("quote-not-usable")
         elif age is not None and age < -FUTURE_QUOTE_S:  # stamped ahead of this clock: its age can't be told
             no("future-quote")
         elif age is None or age > stale_s:

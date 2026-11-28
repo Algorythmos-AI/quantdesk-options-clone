@@ -12,20 +12,28 @@ decision field fails a replay whatever it is called, so the unregistered decisio
   target.
 - The resting target limit is gone. The target (`+50%`) is a software exit, as the paper desk already treated it when a
   stop rested; it is now an exit intent.
+- A re-sent stop is judged on its own status (working or filled counts as resting or closed) and given 15 s before another
+  is sent; only a missing or ended one is sent again.
 - A stop that is missing (state `missing`, or `none` more than 15 s after the fill) is sent again as a protect intent
   (#716), at most `exits.protect_max_rerest` (3) times; then the position is closed and a page goes (the paper desk gave up
   silently and kept managing).
 - A stop that filled closes the trade as `broker-stop`.
 
 ### `collared_exit`
+- On an expiry day every forced close, first or resent, carries `DNE_EXPIRY` (`DNE_EXPIRY_R1`, ...): an earlier exit that did
+  not fill does not cost the do-not-exercise instruction.
 - Every exit is a collared limit sell (3% under the bid), never a market order. The "blind" exit (no fresh quote and no
   mark for 120 s) prices on the last known price with a 10% collar. Forced exits (flatten, a stop that cannot rest, an
   operational exit, the day-loss exit) are `flatten` intents.
+- A resend widens the collar (3%, 6%, 9% ... to 50%; 10%, 20% ... for a blind exit), so an exit priced on a stale reference still
+  becomes marketable; the gateway may also reprice a `flatten` against the NBBO within that collar.
 - An exit that has not filled after 30 s is sent again at the current bid (a new intent id), instead of cancel-and-confirm
   by the engine: the gateway cancels the resting stop and any earlier exit.
 - Nothing exits into a halt: while the name is halted the exit is held and the resting stop stays (`exit_held_halt`).
 
 ### `blocking_quote_check`
+- An entry needs market-data's `usable: true` on the option quote; absent or false refuses it (`quote-not-usable`). It is the
+  only "may enter" word the engine reads.
 - `feeds.quote_stale_flat_s: 60` is replaced by the blocking `feeds.quote_max_age_s: 5` (the config refuses more than 5):
   an option quote older than 5 s is not an entry candidate (`stale-quote`) and not a bid for an exit.
 - A quote stamped ahead of the clock by more than 2 s is never fresh (#725); the paper desk's bid read counted its negative
@@ -48,18 +56,23 @@ decision field fails a replay whatever it is called, so the unregistered decisio
 
 ## Unregistered (a record is needed before they count as execution differences)
 
-Decision fields (fail a replay unless a record registers them):
+Decision fields. **A golden replay will report these as failures**: QD-DEC-0001 rule 2 says a code never excuses a decision
+field, and the paper desk's reference traces were produced without these gates. They pass only if the reference traces are
+recorded under the same rules, or a new record moves them out of the decision fields:
 1. **Shock pause**: `gates.shock_pause_min` (10) was configured and never read. After a bar whose range is over
    `shock_bar_atr` ATRs, no entry in that name for 10 minutes. Derived from the bars alone.
 2. **Halt pause**: `gates.halt_pause_min` (10) was configured and never read. No entry in a halted name, a name whose halt
    state cannot be read, or one that resumed less than 10 minutes ago.
-3. **Expiry-day entry cutoff**: see `flat_deadline`; it is a decision gate (`expiry-day-cutoff`) as well as an execution rule.
+3. **Expiry-day entry cutoff** and the **5 s quote age** and `usable` flag: they flip `enter` and `reason` on a bar, so they
+   are decision-field differences whatever execution note the trace attaches.
 4. **Malformed event rows fail closed** (#725): a macro row for today with an unreadable time or policy, or a date no reader
    can place, closes the day (`macro-malformed`); an earnings row for the name with an unreadable date closes the name.
    `events.load_rows` refuses a whole file with one bad row and the session keeps entries off.
 
 Not decision fields:
-5. **Clock skew**: `feeds.max_skew_s` (2) was configured and never read. Local clock against the broker's (market-data
+5. **Pages** go through the api's internal relay (the engine has no egress; core `Alerts.for_relay`), one page per key and New
+   York day (the date is in the key, as nothing resolves a key). No dead-man ping is sent from the engine.
+5a. **Clock skew**: `feeds.max_skew_s` (2) was configured and never read. Local clock against the broker's (market-data
    `/calendar`); over it, or unreadable, entries are off until it is back inside (checked every 30 s, never a latch).
 6. **The chain-broken gate** reads core's ledger verification: the engine's own journal at arm, and the gateway's
    `ledger_ok`. The paper desk read a flag file written by a backup job. Every journal line is chained and fsynced; a failed
@@ -74,6 +87,11 @@ Not decision fields:
 11. **Not ported**: the research arms and their virtual book (a shadow book may not ship), the dashboard documents, the
     paper/orders/role switches, the options-level check (the gateway's), the dry run. `scripts/gen_bs_vectors.py`, the
     long-option helpers and the paper desk's review statistics are not ported; `review.py` is new and only counts.
-12. **Tests not carried**: the runner tests that drive a simulated broker, the dry-run, shadow-role, site, scorecard,
+12. **Runner evidence gap**: the paper desk's runner suites (about 1,500 lines driving a simulated broker: the session, the
+    OMS, arm retry, decisions, final bars) are not carried, so there is no ported evidence that the session loop's behaviour is
+    identical beyond `tests/test_runner_*.py`, which re-state the named rules against the test doubles.
+13. **Replay limits**: `OptionsCloneDecider` does not model an open position, loss latches, the pause after a loss or a
+    cooldown.
+14. **Tests not carried**: the runner tests that drive a simulated broker, the dry-run, shadow-role, site, scorecard,
     records, edition and replication tests, the universe-frequency script test, the host-unit tests of the selection job and
     the require-feed tests (the guard they test is market-data's now). The tests that remain are in `tests/ported/`.

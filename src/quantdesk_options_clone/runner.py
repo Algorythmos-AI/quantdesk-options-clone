@@ -141,8 +141,13 @@ class Runner:
     def today(self) -> list[OptionPlan]:
         return [p for p in self.plans if p.date == self.session]
 
+    def fire(self, key: str, title: str, msg: str, prio: int = 4) -> None:
+        """Page once per key and session: the key carries the New York date, because core's alert state keeps a key
+        firing until it is resolved and nothing here resolves one (a bare key would page once, ever)."""
+        self.pager.fire(f"options-clone:{key}:{self.session}", title, msg, prio)
+
     def page(self, key: str, title: str, msg: str, prio: int = 4) -> None:
-        self.pager.fire(f"options-clone:{key}", title, msg, prio)
+        self.fire(key, title, msg, prio)
         self.write("page", key=key, title=title)
 
     def decision(self, rec: dict[str, Any]) -> None:

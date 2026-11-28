@@ -642,9 +642,7 @@ def _read_radar() -> Any:
 
 
 def _alerts() -> Any:
-    from quantdesk_core.alerts import Alerts
-
-    return Alerts.from_secrets(paths.var("alerts"))
+    return paths.make_alerts()
 
 
 def _read_published() -> tuple[Mapping[str, Any] | None, str | None]:

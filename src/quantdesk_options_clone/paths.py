@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parents[2]  # the repository checkout, or /app in the image
 CONFIG_DIR = ROOT / "config"
@@ -15,6 +16,23 @@ _data = Path("/data")
 def set_data_dir(p: Path) -> None:
     global _data
     _data = p
+
+
+_relay: str | None = None
+
+
+def set_alert_relay(url: str) -> None:
+    global _relay
+    _relay = url
+
+
+def make_alerts() -> Any:
+    """Pages for the pipeline jobs: through the api's internal relay (these containers have no egress)."""
+    from quantdesk_core.alerts import Alerts
+
+    if _relay is None:
+        raise RuntimeError("no alert relay is configured")
+    return Alerts.for_relay(var("alerts"), _relay)
 
 
 def data_dir() -> Path:

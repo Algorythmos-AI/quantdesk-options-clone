@@ -220,6 +220,7 @@ def snap(
         "greeks": {"delta": delta},
         "impliedVolatility": 0.2,
         "dailyBar": {"v": vol},
+        "usable": True,
     }
 
 
@@ -388,6 +389,7 @@ def test_a_contract_with_days_left_is_modelled_to_its_own_expiry_close():
         "AMZN261023C00220000": {
             "latestQuote": {"bp": 3.90, "ap": 4.00, "t": "2026-10-20T14:59:58Z"},
             "dailyBar": {"v": 9000},
+            "usable": True,
         }
     }
     (q,) = chain.parse_snapshots(raw)

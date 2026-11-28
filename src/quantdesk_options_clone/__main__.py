@@ -46,14 +46,15 @@ def main(argv: Sequence[str] | None = None) -> int:
 def _pipeline(cmd: str, cfg_dir: Path, data: Path, slot: str) -> int:
     """The two scheduled pipeline jobs: market-data and the api are reached over HTTP, nothing else."""
     from quantdesk_options_clone import netcompat, paths, pipeline_check
-    from quantdesk_options_clone.apiclient import HttpApi
     from quantdesk_options_clone.config import load_config
     from quantdesk_options_clone.marketdata import PipelineGet
+    from quantdesk_options_clone.session_job import make_api
 
     cfg = load_config(cfg_dir / "options_clone.yaml")
     paths.set_data_dir(data)
+    paths.set_alert_relay(cfg["api"]["alert_relay_url"])
     netcompat.configure(PipelineGet(cfg["market_data"]["base_url"]))
-    pipeline_check.configure_api(HttpApi(cfg["api"]["base_url"]))
+    pipeline_check.configure_api(make_api(cfg))
     if cmd == "pipeline-check":
         return pipeline_check.run(slot)
     from quantdesk_options_clone import radar_select

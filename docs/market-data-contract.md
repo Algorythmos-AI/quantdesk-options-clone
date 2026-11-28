@@ -15,5 +15,10 @@ needs and are not in market-data's listed API yet.
 | `GET /option/contracts/{root}?expiry=&last=` (not listed) | `{"open_interest": {OCC: n}}` |
 | `GET /snapshots`, `/corporate_actions`, `/news` (not listed) | the selection jobs' inputs, the broker's shapes |
 
-quantdesk-api: `GET /api/focus` (listed) `{"edition","focus":{"items":[{"symbol","rank"}]}}`; `GET /api/edition/{date}`
-(listed); `GET /api/editions/{radar|options}` (not listed) `{"edition": {...}}`, used by the pipeline check.
+market-data listens on port 8081. An option snapshot carries `usable: bool` (market-data's quality verdict); the engine enters
+only on `usable: true`.
+
+quantdesk-api: `GET /api/focus` `{"session","items":[{"symbol","rank","bias"}],"as_of"}`; `GET /api/edition/{date}`; `GET
+/api/editions/{radar|options}` (not listed) `{"edition": {...}}`, used by the pipeline check. Reads are signed with core's headers
+over the request line `GET /path?query` (key id `api.key_id`, secret file `qd_publish_key`). Pages: `POST /internal/alerts` through
+core's relay mode (`api.alert_relay_url`).

@@ -1,36 +1,40 @@
-# Scheduled work of quantdesk-options-clone. quantdesk-infra renders each entry into a qd-<name>.timer systemd unit
-# (OnCalendar in the zone named in the spec; OnFailure pages) and runs the service's image with the command.
-# The session job waits for its own arm time (09:25 New York) and refuses to start on a closed day; a job that finds its
-# inputs missing exits 2, never 0.
-version: 1
+# Scheduled work of quantdesk-options-clone, in the shape quantdesk-infra renders into qd-*.timer units: `calendar` is a
+# systemd OnCalendar in New York time (no zone suffix), `service` is the compose service of a batch repository (`job`),
+# `args` follow the image's entry point, output goes under /data. The session job waits for its own arm time (09:25 New
+# York) and refuses to start on a closed day; a job that finds its inputs missing exits 2, never 0.
 jobs:
   - name: radar-select
-    calendar: "Mon..Fri *-*-* 06:45:00 America/New_York"
-    service: options-clone
-    command: ["radar-select"]
-    timeout: 1h50m
-    memory: 1g
-  - name: pipeline-check-am
-    calendar: "Mon..Fri *-*-* 08:55:00 America/New_York"
-    service: options-clone
-    command: ["pipeline-check", "pre-open"]
-    timeout: 10m
-    memory: 512m
+    calendar: "Mon..Fri *-*-* 06:45:00"
+    project: options-clone
+    service: job
+    timeout_s: 6600
+    memory_max: 1G
+    args: [radar-select]
+  - name: pipeline-check-pre-open
+    calendar: "Mon..Fri *-*-* 08:55:00"
+    project: options-clone
+    service: job
+    timeout_s: 600
+    memory_max: 512M
+    args: [pipeline-check, pre-open]
   - name: session
-    calendar: "Mon..Fri *-*-* 09:00:00 America/New_York"
-    service: options-clone
-    command: ["session"]
-    timeout: 7h30m
-    memory: 1g
+    calendar: "Mon..Fri *-*-* 09:00:00"
+    project: options-clone
+    service: job
+    timeout_s: 27000
+    memory_max: 1G
+    args: [session]
   - name: review
-    calendar: "Mon..Fri *-*-* 16:30:00 America/New_York"
-    service: options-clone
-    command: ["review"]
-    timeout: 10m
-    memory: 512m
-  - name: pipeline-check-pm
-    calendar: "Mon..Fri *-*-* 18:30:00 America/New_York"
-    service: options-clone
-    command: ["pipeline-check", "after-close"]
-    timeout: 10m
-    memory: 512m
+    calendar: "Mon..Fri *-*-* 16:30:00"
+    project: options-clone
+    service: job
+    timeout_s: 600
+    memory_max: 512M
+    args: [review]
+  - name: pipeline-check-after-close
+    calendar: "Mon..Fri *-*-* 18:30:00"
+    project: options-clone
+    service: job
+    timeout_s: 600
+    memory_max: 512M
+    args: [pipeline-check, after-close]

@@ -389,7 +389,7 @@ def _option_quote(root_plan: Mapping[str, Mapping[str, Any]], occ: str, q: Repla
     if bid_n is not None and ask_n is not None and bid_n > ask_n:
         bid_n = ask_n = None  # a crossed quote is no quote
     info = root_plan.get(occ, {})
-    return chain.Quote(c, bid_n, ask_n, q.t, None, None, float(info.get("volume", 0) or 0))
+    return chain.Quote(c, bid_n, ask_n, q.t, None, None, float(info.get("volume", 0) or 0), False, True)
 
 
 class OptionsCloneDecider:

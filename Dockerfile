@@ -18,13 +18,14 @@ RUN python -m venv /opt/venv \
  && find /opt/venv -type d -name tests -prune -exec rm -r {} +
 
 FROM python:3.12-slim
-RUN useradd --system --uid 10001 --no-create-home --shell /usr/sbin/nologin qd
+# uid 10031 is the options clone's in quantdesk-infra's table
+RUN useradd --system --uid 10031 --no-create-home --shell /usr/sbin/nologin qd
 COPY --from=build /opt/venv /opt/venv
 WORKDIR /app
 COPY src ./src
 COPY config ./config
 ENV PATH=/opt/venv/bin:$PATH PYTHONPATH=/app/src PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 TZ=UTC
-USER 10001
+USER 10031
 HEALTHCHECK --interval=60s --timeout=10s --retries=3 CMD ["python", "-I", "-m", "quantdesk_core"]
 ENTRYPOINT ["python", "-m", "quantdesk_options_clone", "--config-dir", "/app/config", "--data", "/data"]
 CMD ["--help"]

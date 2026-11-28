@@ -1031,6 +1031,4 @@ def say(msg: str, err: bool = False) -> None:
 
 
 def _alerts() -> Any:
-    from quantdesk_core.alerts import Alerts
-
-    return Alerts.from_secrets(paths.var("alerts"))
+    return paths.make_alerts()

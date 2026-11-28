@@ -129,7 +129,7 @@ class Pages:
         self.fired.append((key, title))
 
     def keys(self) -> list[str]:
-        return [k for k, _ in self.fired]
+        return [k.rsplit(":", 1)[0] if k[-10:-6].isdigit() and k[-3] == "-" else k for k, _ in self.fired]
 
 
 def snapshot(bid: float, ask: float, at: dt.datetime, delta: float = 0.5, vol: float = 9000) -> dict[str, Any]:
@@ -138,6 +138,7 @@ def snapshot(bid: float, ask: float, at: dt.datetime, delta: float = 0.5, vol: f
         "greeks": {"delta": delta},
         "impliedVolatility": 0.3,
         "dailyBar": {"v": vol},
+        "usable": True,
     }
 
 

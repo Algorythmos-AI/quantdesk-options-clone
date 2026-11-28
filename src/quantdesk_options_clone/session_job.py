@@ -1,4 +1,4 @@
-# Ported from trading-lab-research@96b66c09 src/wt/live/runner_o.py (run, reset_latch); changes: no mode or role switches, keys and the broker are gone, the gateway and market-data are reached over HTTP, pages and pings from core with secret files only, the owner's latch reset stays
+# Ported from trading-lab-research@96b66c09 src/wt/live/runner_o.py (run, reset_latch); changes: no mode or role switches, keys and the broker are gone, the gateway and market-data are reached over HTTP, pages through the api relay, no dead-man ping, the owner's latch reset stays
 """The production session job: `python -m quantdesk_options_clone session` (jobs.yaml: 09:00 New York).
 
 Exits 0 on a day with no session, and on a finished session; 2 when it could not start (configuration, calendar, pages);
@@ -15,9 +15,10 @@ import time
 from pathlib import Path
 from typing import Any, TextIO
 
+from pydantic import SecretStr
 from quantdesk_core import alerts as core_alerts
-from quantdesk_core import hc as core_hc
 from quantdesk_core.clock import CalendarError
+from quantdesk_core.config import read_secret
 from quantdesk_core.errors import FailClosedError
 
 from quantdesk_options_clone import clone_names, events
@@ -49,6 +50,18 @@ def lock(state: Path) -> TextIO | None:
     return fh
 
 
+def make_api(cfg: dict[str, Any]) -> HttpApi:
+    """The api client, signing with the machine key in the secret file `qd_publish_key`. Without the secret the client reads
+    unsigned, is refused, and the runner trades its fallback names."""
+    key: SecretStr | None
+    try:
+        key = read_secret("qd_publish_key")
+    except FailClosedError:
+        key = None
+    a = cfg["api"]
+    return HttpApi(a["base_url"], float(a.get("timeout_s", 5)), key_id=str(a["key_id"]), key=key)
+
+
 def run(
     config: Path, risk: Path, data_dir: Path, config_dir: Path, exits_only: bool = False, day: dt.date | None = None
 ) -> int:
@@ -67,21 +80,12 @@ def run(
         return 3
     try:
         data = HttpMarketData(cfg["market_data"]["base_url"], float(cfg["market_data"].get("timeout_s", 5)))
-        api = HttpApi(cfg["api"]["base_url"], float(cfg["api"].get("timeout_s", 5)))
+        api = make_api(cfg)
         g = cfg["gateway"]
         gateway = HttpGateway(g["base_url"], g["intents_path"], g["reconcile_path"], float(g.get("timeout_s", 5)))
-        try:
-            alerts = core_alerts.Alerts.from_secrets(state / "alerts")
-        except FailClosedError as e:
-            log("pages_not_configured", codes=list(getattr(e, "codes", ())))
-            return 2
-        pager = core_alerts.Pager(alerts)
-        try:
-            ping = core_hc.HealthChecks.from_secrets("options-clone")
-        except FailClosedError:
-            ping = (
-                None  # pings are the off-host dead-man's switch; their absence is paged by the check, not hidden here
-            )
+        # The engine has no egress: its pages go to the api's internal relay, and it sends no dead-man ping (the
+        # off-host check watches the api's snapshots and the host timers).
+        pager = core_alerts.Pager(core_alerts.Alerts.for_relay(state / "alerts", cfg["api"]["alert_relay_url"]))
         now = dt.datetime.now(NEW_YORK)
         day = day or now.date()
         calendar = None
@@ -137,7 +141,7 @@ def run(
             earnings,
             files_ok,
             "exits-only launch" if exits_only else None,
-            ping,
+            None,
         )
         r.arm()
         poll = float(cfg["feeds"]["poll_s"])
@@ -155,8 +159,6 @@ def run(
             day=round(day_pnl, 2),
             open=[p.trade_id for p in r.plans if p.active],
         )
-        if ping is not None:
-            ping.ping_async("qd-options-clone-armed", "", "session end")
         pager.close()
         return 0
     finally:
