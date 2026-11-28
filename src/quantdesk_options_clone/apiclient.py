@@ -1,8 +1,7 @@
 """The engine's reads from quantdesk-api: the day's focus names and the latest options edition.
 
   GET /api/focus            {"session": "YYYY-MM-DD", "items": [{"symbol", "rank", "bias"}], "as_of"}
-  GET /api/edition/{date}   the options edition document of that session (ingest_options_edition contract), or 404
-  GET /api/editions/{kind}  {"edition": {...}} for kind radar or options (used by the pipeline check; not yet in the api's list)
+  GET /api/edition/{date}?kind=options|radar   {"kind", "session", "edition": {...}}, or 404
 
 Machine auth: core's headers, signed over the request line `GET /path?query` (`quantdesk_core.publish.sign`). A failure is
 `(None, None)` / None, and the runner then trades its fallback names, as it did when the dashboard could not be read.
@@ -22,8 +21,7 @@ from quantdesk_core.publish import KEY_HEADER, SIG_HEADER, TS_HEADER, sign
 
 class Api(Protocol):
     def focus(self) -> tuple[Mapping[str, Any] | None, str | None]: ...
-    def edition(self, session: dt.date) -> Mapping[str, Any] | None: ...
-    def latest_edition(self, kind: str) -> Mapping[str, Any] | None: ...
+    def edition(self, session: dt.date, kind: str = "options") -> Mapping[str, Any] | None: ...
 
 
 class HttpApi:
@@ -62,11 +60,8 @@ class HttpApi:
         session = got.get("session")
         return {"items": got["items"]}, (session if isinstance(session, str) else None)
 
-    def edition(self, session: dt.date) -> Mapping[str, Any] | None:
-        got = self._get(f"/api/edition/{session.isoformat()}")
-        return got if isinstance(got, dict) else None
-
-    def latest_edition(self, kind: str) -> Mapping[str, Any] | None:
-        got = self._get(f"/api/editions/{kind}")
+    def edition(self, session: dt.date, kind: str = "options") -> Mapping[str, Any] | None:
+        """GET /api/edition/{date}?kind=options|radar -> {"kind", "session", "edition": {...}}; the edition document."""
+        got = self._get(f"/api/edition/{session.isoformat()}?kind={kind}")
         ed = got.get("edition") if isinstance(got, dict) else None
         return ed if isinstance(ed, dict) else None

@@ -3,7 +3,7 @@
 An intent is a document of core's `intent` contract (`asset_class: option`, `occ` set). Its id is derived from its
 terms by `quantdesk_core.ids.intent_id_for`, so sending the same decision twice sends the same id and the gateway
 compares the terms of a duplicate (H3). The engine never talks to a broker: this module and `HttpGateway` are the whole
-order path. The shapes of the three gateway answers are in docs/gateway-contract.md.
+order path. Execution's published API (quantdesk-execution docs/engine-api.md) is what `HttpGateway` speaks.
 
   entry     a limit buy, one bar of time to live, `protection.stop_price` at the premium-stop level: the gateway rests a
             single-leg stop at the broker once the entry fills (C2)
@@ -17,13 +17,16 @@ from __future__ import annotations
 
 import datetime as dt
 import re
-from collections.abc import Mapping
+import time
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, Final, Protocol
 
 import httpx
+from pydantic import SecretStr
 from quantdesk_core import contracts, ids
 from quantdesk_core.clock import ET
+from quantdesk_core.publish import KEY_HEADER, SIG_HEADER, TS_HEADER, sign
 
 ENGINE: Final = "options_clone"
 STOCK_ROOT_RE: Final = re.compile(r"[A-Z][A-Z0-9.]{0,9}")
@@ -81,6 +84,8 @@ class HeldPosition:
     asset_class: str = "option"
     mark: float | None = None
     ours: bool = False
+    protected: bool = False
+    intent_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -93,6 +98,8 @@ class AccountView:
     ledger_ok: bool
     positions: tuple[HeldPosition, ...]
     unknown_positions: tuple[str, ...]
+    kill_state: str | None = None
+    kill_unreadable: bool = False
 
     def held(self) -> set[str]:
         return {p.symbol for p in self.positions if p.qty}
@@ -105,6 +112,8 @@ class Gateway(Protocol):
     def submit(self, intent: Mapping[str, Any]) -> Ack: ...
     def status(self, intent_id: str) -> IntentStatus: ...
     def account(self) -> AccountView: ...
+    def reconcile(self) -> Reconcile: ...
+    def heartbeat(self) -> bool: ...
 
 
 # ---------------------------------------------------------------- building intents
@@ -235,7 +244,8 @@ def protect_intent(
     attempt: int,
     now: dt.datetime,
 ) -> dict[str, Any]:
-    """A stop sell for a lot whose resting stop is missing (#716). `attempt` 0 is the first re-rest."""
+    """Ask the gateway to (re)rest the trade's stop at `stop` (#716): `protection.stop_price` carries the level, the order
+    is the stop sell itself. `attempt` 0 is the first re-rest."""
     return build_intent(
         account_ref=account_ref,
         session=session,
@@ -249,13 +259,48 @@ def protect_intent(
         stop_price=stop,
         tif="day",
         ttl_s=None,
-        protection_stop=None,
+        protection_stop=stop,
         max_loss_usd=max((fill - stop) * 100 * qty, 0.0),
         decision_price=fill,
         decision_ts=now,
         reason_code=reason("PROTECT", "", attempt),
         now=now,
     )
+
+
+def cancel_intent(
+    *,
+    account_ref: str,
+    session: dt.date,
+    root: str,
+    occ: str,
+    target: str,
+    price_hint: float,
+    now: dt.datetime,
+    decided: dt.datetime | None = None,
+) -> dict[str, Any]:
+    """Withdraw the working orders of the entry `target` (`kind: cancel`). Its `ttl_s` stays the backstop."""
+    doc: dict[str, Any] = {
+        "schema": "quantdesk/intent@1",
+        "engine": ENGINE,
+        "account_ref": account_ref,
+        "asset_class": "option",
+        "symbol": root,
+        "occ": occ,
+        "side": "buy",
+        "kind": "cancel",
+        "target_intent_id": target,
+        "risk": {
+            "max_loss_usd": 0.0,
+            "decision_price": price(price_hint),
+            "decision_ts": (decided or now).astimezone(dt.UTC).isoformat(),
+        },
+        "reason_code": "CANCEL_ENTRY",
+        "created_at": now.astimezone(dt.UTC).isoformat(),
+    }
+    doc["intent_id"] = ids.intent_id_for(doc, session)
+    contracts.validate("intent", doc)
+    return doc
 
 
 def exit_intent(
@@ -311,91 +356,169 @@ def _num(v: Any) -> float | None:
     return float(v) if isinstance(v, int | float) and not isinstance(v, bool) else None
 
 
-def parse_status(intent_id: str, body: Mapping[str, Any]) -> IntentStatus:
-    prot = body.get("protection") if isinstance(body.get("protection"), Mapping) else {}
-    assert isinstance(prot, Mapping)
-    return IntentStatus(
-        intent_id=intent_id,
-        state=str(body.get("state", "unknown")),
-        filled_qty=int(body.get("filled_qty") or 0),
-        avg_fill_price=_num(body.get("avg_fill_price")),
-        filled_at=None if body.get("filled_at") in (None, "") else str(body["filled_at"]),
-        code=str(body.get("code") or ""),
-        protection=ProtectionView(
-            state=str(prot.get("state", "none")),
-            filled_qty=int(prot.get("filled_qty") or 0),
-            avg_fill_price=_num(prot.get("avg_fill_price")),
-            filled_at=None if prot.get("filled_at") in (None, "") else str(prot["filled_at"]),
-        ),
-    )
+_LEG_DONE = {
+    "filled": "filled",
+    "canceled": "cancelled",
+    "cancelled": "cancelled",
+    "expired": "expired",
+    "rejected": "rejected",
+}
 
 
-def parse_account(body: Mapping[str, Any]) -> AccountView:
+def _leg_state(leg: Mapping[str, Any]) -> str:
+    raw = str(leg.get("broker_status") or leg.get("state") or "").lower()
+    return _LEG_DONE.get(raw, "working")
+
+
+def parse_status(intent_id: str, body: Mapping[str, Any], protected: bool | None = None) -> IntentStatus:
+    """An intent's lifecycle (GET /v1/intents/{id}) in the engine's words.
+
+    Entry intents: `entering` is working (partially_filled once something filled), `open` and `exiting` are filled,
+    `closed` is filled whose stop or exit filled, `aborted` is cancelled, `absent` and anything unreadable stay unknown (a
+    late fill reopens an absent entry: never "not placed", C1). `protected` is the position's `protected_at_broker`
+    from the engine state; a filled stop leg is `protection.filled`. Other kinds read their one leg."""
+    state = str(body.get("state", "unknown"))
+    legs = [x for x in body.get("legs", []) if isinstance(x, Mapping)]
+    filled_qty = int(body.get("filled_qty") or 0)
+    avg = _num(body.get("avg_entry"))
+    kind = str(body.get("kind", ""))
+    protection = ProtectionView()
+    stop_leg = next((x for x in legs if x.get("kind") == "protect" and _leg_state(x) == "filled"), None)
+    if stop_leg is not None:
+        protection = ProtectionView(
+            "filled", int(stop_leg.get("filled_qty") or 0), _num(stop_leg.get("avg_price")), None
+        )
+    elif protected is True:
+        protection = ProtectionView("resting")
+    elif state in ("open", "exiting"):
+        protection = ProtectionView("none")
+    if kind != "entry":
+        leg = legs[-1] if legs else {}
+        s = _leg_state(leg) if leg else "pending"
+        return IntentStatus(
+            intent_id, s, int(leg.get("filled_qty") or 0), _num(leg.get("avg_price")), None, "", protection
+        )
+    mapped = {
+        "entering": "partially_filled" if filled_qty else "working",
+        "open": "filled",
+        "exiting": "filled",
+        "closed": "filled" if filled_qty else "cancelled",
+        "aborted": "cancelled",
+        "absent": "unknown",
+        "received": "pending",
+        "sent": "working",
+    }.get(state, "unknown")
+    return IntentStatus(intent_id, mapped, filled_qty, avg, None, "", protection)
+
+
+@dataclass(frozen=True)
+class Reconcile:
+    clean: bool
+    codes: tuple[str, ...]
+
+
+def parse_state(body: Mapping[str, Any]) -> AccountView:
+    """GET /v1/state/{engine}: the engine's own view, with its reconcile verdict and ledger check."""
     try:
         as_of = dt.datetime.fromisoformat(str(body["as_of"]))
         if as_of.tzinfo is None:
             raise ValueError("naive as_of")
+        rec = body["reconcile"]
         positions = tuple(
             HeldPosition(
-                symbol=str(p["symbol"]),
+                symbol=str(p.get("occ") or p["symbol"]),
                 qty=int(p["qty"]),
                 asset_class=str(p.get("asset_class", "option")),
-                mark=_num(p.get("mark")),
-                ours=bool(p.get("ours", False)),
+                mark=None,
+                ours=True,
+                protected=bool(p.get("protected_at_broker", False)),
+                intent_id=str(p.get("intent_id", "")),
             )
             for p in body["positions"]
         )
         return AccountView(
             as_of=as_of.astimezone(ET),
             armed=bool(body["armed"]),
-            ok=bool(body["ok"]),
+            ok=bool(rec["clean"]),
             ledger_ok=bool(body["ledger_ok"]),
             positions=positions,
-            unknown_positions=tuple(str(x) for x in body.get("unknown_positions", [])),
+            unknown_positions=tuple(str(c) for c in rec.get("codes", [])) if not rec["clean"] else (),
+            kill_state=None if body.get("kill_state") in (None, "") else str(body["kill_state"]),
+            kill_unreadable=bool(body.get("kill_unreadable", False)),
         )
     except (KeyError, TypeError, ValueError) as e:
-        raise GatewayError("reconcile answer unreadable") from e
+        raise GatewayError("engine state unreadable") from e
 
 
 class HttpGateway:
-    """`POST {base}{intents_path}`, `GET {base}{intents_path}/{id}`, `GET {base}{reconcile_path}`.
-
-    Sends are made once: a timeout or a lost answer raises GatewayUnknown and is never retried here. Reads are retried
-    twice. Redirects are refused."""
+    """Execution's engine API: `POST /v1/intents`, `POST /v1/heartbeat`, `GET /v1/intents/{id}`, `GET /v1/state/{engine}`,
+    `GET /v1/reconcile/{engine}`, signed with core's publish signer: a POST over its body, a GET over the request line
+    `GET <path>`. Sends are made once and never retried here (a retry is re-signed at a later second by the caller);
+    reads are retried twice. Redirects are refused."""
 
     def __init__(
         self,
         base_url: str,
         intents_path: str,
+        heartbeat_path: str,
+        state_path: str,
         reconcile_path: str,
+        key_id: str,
+        key: SecretStr,
         timeout_s: float = 5.0,
         client: httpx.Client | None = None,
+        clock: Callable[[], float] = time.time,
     ) -> None:
         self.base = base_url.rstrip("/")
         self.intents_path = "/" + intents_path.strip("/")
+        self.heartbeat_path = "/" + heartbeat_path.strip("/")
+        self.state_path = "/" + state_path.strip("/")
         self.reconcile_path = "/" + reconcile_path.strip("/")
+        self._key_id, self._key, self._clock = key_id, key, clock
         self._c = client or httpx.Client(timeout=timeout_s, follow_redirects=False)
+        self._last_ts = 0
+
+    def _headers(self, what: bytes, json_body: bool = False) -> dict[str, str]:
+        ts = max(int(self._clock()), self._last_ts + 1) if json_body else int(self._clock())
+        if json_body:
+            self._last_ts = ts  # an identical POST in the same second is a replay: every send is signed at a new second
+        h = {TS_HEADER: str(ts), KEY_HEADER: self._key_id, SIG_HEADER: sign(what, self._key, ts)}
+        if json_body:
+            h["content-type"] = "application/json"
+        return h
+
+    def _post(self, path: str, body: bytes) -> httpx.Response:
+        return self._c.post(self.base + path, content=body, headers=self._headers(body, True))
 
     def submit(self, intent: Mapping[str, Any]) -> Ack:
         contracts.validate("intent", dict(intent))
         iid = str(intent["intent_id"])
+        body = ids.canonical_json(dict(intent)).encode("utf-8")
         try:
-            r = self._c.post(self.base + self.intents_path, json=dict(intent))
+            r = self._post(self.intents_path, body)
         except httpx.HTTPError as e:
             raise GatewayUnknown(f"send outcome unknown ({e.__class__.__name__})") from e
-        if r.status_code in (200, 201, 202):
-            body = _json(r)
-            return Ack(str(body.get("status", "accepted")), iid)
-        if r.status_code in (400, 403, 409, 422):
-            body = _json(r)
-            return Ack("refused", iid, str(body.get("code") or f"HTTP_{r.status_code}")[:40])
+        data = _json(r) if r.content else {}
+        codes = [str(c) for c in data.get("codes", []) if isinstance(c, str)]
+        if r.status_code in (200, 202):
+            return Ack("duplicate" if r.status_code == 200 else "accepted", iid)
+        if r.status_code in (400, 401, 403, 409, 422):
+            return Ack("refused", iid, (codes[0] if codes else f"HTTP_{r.status_code}")[:40])
         raise GatewayUnknown(f"send outcome unknown (http {r.status_code})")
+
+    def heartbeat(self) -> bool:
+        """True when execution took the heartbeat. Never raises: a missed one is the next one's to make up (30 s silence is
+        kill state 1 on the gateway's side)."""
+        try:
+            return self._post(self.heartbeat_path, b"{}").status_code == 200
+        except httpx.HTTPError:
+            return False
 
     def _get(self, path: str) -> httpx.Response:
         last: Exception | None = None
         for _ in range(3):
             try:
-                return self._c.get(self.base + path)
+                return self._c.get(self.base + path, headers=self._headers(f"GET {path}".encode()))
             except httpx.HTTPError as e:
                 last = e
         raise GatewayError(f"read failed ({last.__class__.__name__})")
@@ -407,13 +530,26 @@ class HttpGateway:
             return IntentStatus(intent_id, "unknown")  # never "absent" on a 404 (C1): the gateway decides
         if r.status_code != 200:
             raise GatewayError(f"status read: http {r.status_code}")
-        return parse_status(intent_id, _json(r))
+        body = _json(r)
+        protected: bool | None = None
+        if body.get("kind") == "entry" and body.get("state") in ("open", "exiting"):
+            protected = any(p.protected and p.intent_id == intent_id for p in self.account().positions)
+        return parse_status(intent_id, body, protected)
 
     def account(self) -> AccountView:
+        r = self._get(self.state_path)
+        if r.status_code != 200:
+            raise GatewayError(f"state read: http {r.status_code}")
+        return parse_state(_json(r))
+
+    def reconcile(self) -> Reconcile:
         r = self._get(self.reconcile_path)
         if r.status_code != 200:
             raise GatewayError(f"reconcile read: http {r.status_code}")
-        return parse_account(_json(r))
+        body = _json(r)
+        if not isinstance(body.get("clean"), bool):
+            raise GatewayError("reconcile answer unreadable")
+        return Reconcile(body["clean"], tuple(str(c) for c in body.get("codes", [])))
 
 
 def _json(r: httpx.Response) -> Mapping[str, Any]:

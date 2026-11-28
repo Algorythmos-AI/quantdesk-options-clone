@@ -37,7 +37,7 @@ the lock. A job that finds an input missing never exits 0.
 
 An image, `ghcr.io/algorythmos-ai/quantdesk-options-clone`, built by CI and pinned by digest in the job summary.
 `quantdesk-infra` renders `jobs.yaml` into systemd timers and runs the image with the mounted data folder `/data` and the
-one compose secret, `qd_publish_key` (the machine key for signed api reads); pages go through the api's internal alert relay. The image runs as uid 10031. The engine has no internet: it reaches the gateway,
+one compose secret, `qd_publish_key` (the machine key: it signs the gateway calls, the api reads and the page relay). The image runs as uid 10031. The engine has no internet: it reaches the gateway,
 market-data and the api, by name. Deploys are refused while a session runs.
 
 ## What it never does

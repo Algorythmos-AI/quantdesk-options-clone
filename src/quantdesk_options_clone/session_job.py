@@ -11,6 +11,7 @@ import datetime as dt
 import fcntl
 import json
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any, TextIO
@@ -62,6 +63,32 @@ def make_api(cfg: dict[str, Any]) -> HttpApi:
     return HttpApi(a["base_url"], float(a.get("timeout_s", 5)), key_id=str(a["key_id"]), key=key)
 
 
+def read_key() -> SecretStr:
+    """The machine key (secret file `qd_publish_key`): it signs the gateway calls, the api reads and the page relay."""
+    return read_secret("qd_publish_key")
+
+
+class Heartbeat:
+    """Posts the gateway heartbeat every few seconds from its own thread, so a slow poll never lets it lapse (30 s of silence
+    is kill state 1 on the gateway)."""
+
+    def __init__(self, gateway: HttpGateway, every_s: float = 5.0) -> None:
+        self._g, self._every = gateway, every_s
+        self._stop = threading.Event()
+        self._t = threading.Thread(target=self._run, name="heartbeat", daemon=True)
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            self._g.heartbeat()
+            self._stop.wait(self._every)
+
+    def start(self) -> None:
+        self._t.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+
+
 def run(
     config: Path, risk: Path, data_dir: Path, config_dir: Path, exits_only: bool = False, day: dt.date | None = None
 ) -> int:
@@ -82,10 +109,29 @@ def run(
         data = HttpMarketData(cfg["market_data"]["base_url"], float(cfg["market_data"].get("timeout_s", 5)))
         api = make_api(cfg)
         g = cfg["gateway"]
-        gateway = HttpGateway(g["base_url"], g["intents_path"], g["reconcile_path"], float(g.get("timeout_s", 5)))
+        try:
+            key = read_key()
+        except FailClosedError as e:
+            log("key_not_configured", codes=list(getattr(e, "codes", ())))
+            return 2
+        gateway = HttpGateway(
+            g["base_url"],
+            g["intents_path"],
+            g["heartbeat_path"],
+            g["state_path"],
+            g["reconcile_path"],
+            str(g["key_id"]),
+            key,
+            float(g.get("timeout_s", 5)),
+        )
+        beat = Heartbeat(gateway)
         # The engine has no egress: its pages go to the api's internal relay, and it sends no dead-man ping (the
         # off-host check watches the api's snapshots and the host timers).
-        pager = core_alerts.Pager(core_alerts.Alerts.for_relay(state / "alerts", cfg["api"]["alert_relay_url"]))
+        pager = core_alerts.Pager(
+            core_alerts.Alerts.for_relay(
+                state / "alerts", cfg["api"]["alert_relay_url"], str(cfg["api"]["key_id"]), key
+            )
+        )
         now = dt.datetime.now(NEW_YORK)
         day = day or now.date()
         calendar = None
@@ -143,6 +189,7 @@ def run(
             "exits-only launch" if exits_only else None,
             None,
         )
+        beat.start()
         r.arm()
         poll = float(cfg["feeds"]["poll_s"])
         while not r.done():
@@ -159,6 +206,7 @@ def run(
             day=round(day_pnl, 2),
             open=[p.trade_id for p in r.plans if p.active],
         )
+        beat.stop()
         pager.close()
         return 0
     finally:

@@ -120,14 +120,13 @@ def alert_text(slot: str, session_date: str, checks: Sequence[Check]) -> tuple[s
     return title, message
 
 
-def read_edition(kind: str, api: Any = None) -> dict[str, Any] | None:
-    """The latest stored edition of `kind` (`radar` or `options`) from quantdesk-api, or None. `api` is a client with
-    `latest_edition(kind)` (apiclient.HttpApi); without one nothing is read."""
-    if api is None:
-        api = _api
-    if api is None:
+def read_edition(kind: str, session: str | None = None, api: Any = None) -> dict[str, Any] | None:
+    """The stored edition of `kind` (`radar` or `options`) for `session` from quantdesk-api, or None. Without a client or a
+    session nothing is read."""
+    api = api or _api
+    if api is None or session is None:
         return None
-    ed = api.latest_edition(kind)
+    ed = api.edition(dt.date.fromisoformat(session), kind)
     return ed if isinstance(ed, dict) else None
 
 
@@ -926,7 +925,7 @@ def run(
     *,
     get: Get = net.get,
     sleep: Sleep = time.sleep,
-    read: Callable[[str], dict[str, Any] | None] = read_edition,
+    read: Callable[[str], dict[str, Any] | None] | None = None,
     alerts: Any = None,
     out: Path | None = None,
     earnings_path: Path | None = None,
@@ -958,6 +957,7 @@ def run(
     # focus.earnings reads every row, malformed ones included, exactly as the clone does (runner_o.load_events:
     # comment lines skipped, nothing else; no rows when the file cannot be read).
     earnings = [r for _, r in earnings_cal.rows]
+    read = read or (lambda kind: read_edition(kind, target))
     radar, options = _read_twice(read, "radar", sleep), _read_twice(read, "options", sleep)
     symbols = sorted(
         {str(t.get("symbol")) for t in ((options or {}).get("tickers") or []) if isinstance(t, Mapping)}

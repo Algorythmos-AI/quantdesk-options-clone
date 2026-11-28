@@ -18,12 +18,12 @@ def set_data_dir(p: Path) -> None:
     _data = p
 
 
-_relay: str | None = None
+_relay: tuple[str, str, Any] | None = None
 
 
-def set_alert_relay(url: str) -> None:
+def set_alert_relay(url: str, key_id: str, key: Any) -> None:
     global _relay
-    _relay = url
+    _relay = (url, key_id, key)
 
 
 def make_alerts() -> Any:
@@ -32,7 +32,7 @@ def make_alerts() -> Any:
 
     if _relay is None:
         raise RuntimeError("no alert relay is configured")
-    return Alerts.for_relay(var("alerts"), _relay)
+    return Alerts.for_relay(var("alerts"), _relay[0], _relay[1], _relay[2])
 
 
 def data_dir() -> Path:

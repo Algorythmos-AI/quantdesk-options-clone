@@ -187,28 +187,34 @@ def test_a_runner_with_unreadable_event_files_keeps_entries_off(tmp_path: Path) 
     assert "events" in g.r.off
 
 
-def test_h8_expiry_day_no_opening_from_the_last_hour(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_h8_expiry_day_no_opening_after_14_30(monkeypatch: pytest.MonkeyPatch) -> None:
     from quantdesk_options_clone import decide
 
-    monkeypatch.setattr(decide, "find_signals", lambda *a, **k: ([], [sc.signal("14:58")]))
+    monkeypatch.setattr(decide, "find_signals", lambda *a, **k: ([], [sc.signal("14:28")]))
     cfg = sc.cfg()
     cfg["day"]["last_entry"] = "15:30"  # the configuration may not push the cutoff later than the code's
-    before = sc.inputs(sc.at("14:58", 5), expiry_day=True, bars=[sc.bar("14:58")])
+    before = sc.inputs(sc.at("14:28", 5), expiry_day=True, bars=[sc.bar("14:28")])
     object.__setattr__(before, "cfg", cfg)
-    after = sc.inputs(sc.at("15:00", 5), expiry_day=True, bars=[sc.bar("15:00")])
+    after = sc.inputs(sc.at("14:30", 5), expiry_day=True, bars=[sc.bar("14:30")])
     object.__setattr__(after, "cfg", cfg)
     assert "expiry-day" not in decide.decide_bar(before).outcomes[0].gates.checks
     r = decide.decide_bar(after)
     assert r.entered is None and r.outcomes[0].one["reason"] == "expiry-day-cutoff"
-    other = sc.inputs(sc.at("15:00", 5), expiry_day=False, bars=[sc.bar("15:00")])
+    other = sc.inputs(sc.at("14:30", 5), expiry_day=False, bars=[sc.bar("14:30")])
     assert "expiry-day" not in decide.decide_bar(other).outcomes[0].gates.checks
 
 
-def test_h8_expiry_day_flatten_at_15_10_and_dne_intent(tmp_path: Path) -> None:
-    g = Rig(tmp_path, "15:11")
-    g.minute_rows("15:11")
+def test_h8_expiry_day_flatten_at_14_45_and_dne_intent(tmp_path: Path) -> None:
+    g = Rig(tmp_path, "14:44")
+    g.minute_rows("14:44")
     p = g.open_plan()
     assert g.r.expiry_day(p.symbol)
+    g.quote(1.4)
+    g.r.step()
+    assert g.gw.sent == []  # one minute before the expiry-day flat time
+    g.clock.advance(80)
+    g.sync()
+    g.minute_rows("14:46")
     g.quote(1.4)
     g.r.step()
     assert g.gw.kinds() == ["flatten"]
@@ -222,21 +228,27 @@ def test_h8_expiry_day_flatten_at_15_10_and_dne_intent(tmp_path: Path) -> None:
     assert s["order"]["limit_price"] == 1.36  # the bid 1.4 less the 3% collar
 
 
-def test_h8_a_contract_that_does_not_expire_today_flattens_without_a_dne(tmp_path: Path) -> None:
-    g = Rig(tmp_path, "15:11")
-    g.minute_rows("15:11")
+def test_h8_a_contract_that_does_not_expire_today_keeps_the_usual_flatten_time_and_has_no_dne(tmp_path: Path) -> None:
+    g = Rig(tmp_path, "14:50")
+    g.minute_rows("14:50")
     far = "SPY261204C00100000"
     p = g.open_plan(symbol=far)
+    g.quote(1.4, symbol=far)
+    g.r.step()
+    assert g.gw.sent == []
+    g.clock.advance(21 * 60)
+    g.sync()
+    g.minute_rows("15:11")
     g.quote(1.4, symbol=far)
     g.r.step()
     assert g.gw.sent[0]["reason_code"] == "FLATTEN" and not g.r.expiry_day(p.symbol)
 
 
-def test_h8_expiry_day_flat_time_is_earlier_than_a_late_configuration() -> None:
+def test_h8_expiry_day_flat_time_is_earlier_than_a_late_configuration_and_the_other_days_keep_theirs() -> None:
     from quantdesk_options_clone import decide
 
     ck = session.clock(d.DAY.isoformat(), {**sc.cfg()["day"], "flatten": "15:40"}, False)
-    assert decide.flatten_at(ck, True) == sc.at("15:10") and decide.flatten_at(ck, False) == sc.at("15:40")
+    assert decide.flatten_at(ck, True) == sc.at("14:45") and decide.flatten_at(ck, False) == sc.at("15:40")
 
 
 def test_half_day_clock_and_expiry_times_follow_the_broker_calendar(tmp_path: Path) -> None:
@@ -416,3 +428,53 @@ def test_exits_are_never_market_orders(tmp_path: Path) -> None:
     g.quote(1.0)
     g.r.step()
     assert g.gw.sent and all(s["order"]["type"] != "market" for s in g.gw.sent)
+
+
+def test_a_quote_market_data_does_not_call_usable_stops_the_entry_at_the_last_look(tmp_path: Path) -> None:
+    g = Rig(tmp_path, "10:30")
+    g.data.usable_flag = False
+    with pytest.MonkeyPatch.context() as m:
+        from quantdesk_options_clone import decide
+
+        m.setattr(decide, "find_signals", lambda *a, **k: ([], [sc.signal()]))
+        out = decide.decide_bar(sc.inputs(sc.at("10:30", 5)))
+    assert out.entered is not None
+    g.r.send_entry(out.entered, "SPY", g.r.names["SPY"], g.clock.t, sc.tape(), out.rec)
+    assert g.gw.sent == [] and g.r.plans == [] and out.rec["action"] == "entry-refused"
+
+
+def test_an_entry_still_working_after_its_life_is_withdrawn_with_a_cancel_intent(tmp_path: Path) -> None:
+    g = Rig(tmp_path, "10:58")
+    iid = entering_one(g)
+    g.gw.statuses[iid] = it.IntentStatus(iid, "working")
+    g.clock.t = sc.at("11:02", 40)
+    g.sync()
+    g.r.manage(g.r.plans[0], g.clock.t, {}, {}, set())
+    assert g.gw.kinds() == ["entry", "cancel"]
+    assert g.gw.sent[1]["target_intent_id"] == iid and "order" not in g.gw.sent[1]
+    g.clock.advance(10)
+    g.sync()
+    g.r.manage(g.r.plans[0], g.clock.t, {}, {}, set())
+    assert g.gw.sent[2]["intent_id"] == g.gw.sent[1]["intent_id"]  # the same cancel again, not a new one
+
+
+def test_a_gateway_kill_state_keeps_entries_off_without_a_latch(tmp_path: Path) -> None:
+    g = Rig(tmp_path)
+    g.minute_rows("11:00")
+    g.gw.kill_state = "1"
+    g.r.step()
+    assert "kill" in g.r.transient_off
+    g.gw.kill_state = None
+    g.r.step()
+    assert "kill" not in g.r.transient_off
+
+
+def entering_one(g: Rig) -> str:
+    from quantdesk_options_clone import decide
+
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(decide, "find_signals", lambda *a, **k: ([], [sc.signal("10:58")]))
+        out = decide.decide_bar(sc.inputs(sc.at("10:58", 5), bars=[sc.bar("10:58")]))
+    assert out.entered is not None
+    g.r.send_entry(out.entered, "SPY", g.r.names["SPY"], g.clock.t, sc.tape(), out.rec)
+    return g.r.plans[0].entry_id

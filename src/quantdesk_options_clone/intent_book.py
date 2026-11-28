@@ -163,6 +163,20 @@ class IntentBook:
             self.note(p, "entry-unfilled", s.state)
             return False
         self.note(p, "entry-cancel-unconfirmed")
+        doc = it.cancel_intent(
+            account_ref=self.account_ref,
+            session=self.session,
+            root=p.root,
+            occ=p.symbol,
+            target=p.entry_id,
+            price_hint=p.limit,
+            now=self.now(),
+            decided=_t(p.entry_sent_at),
+        )
+        ack = self._post(
+            p, doc, save=False
+        )  # `ttl_s` stays the backstop; a refused cancel is noted, never retried in a loop
+        self.note(p, "entry-cancel-sent", None if ack is None else ack.status)
         return True
 
     # ---- protection --------------------------------------------------------------------------

@@ -33,7 +33,7 @@ FORBIDDEN_KEYS: Final = frozenset(
     }
 )
 REQUIRED: Final = {
-    "gateway": ("base_url", "intents_path", "reconcile_path", "account_ref"),
+    "gateway": ("base_url", "intents_path", "heartbeat_path", "state_path", "reconcile_path", "key_id", "account_ref"),
     "market_data": ("base_url",),
     "api": ("base_url", "key_id", "alert_relay_url"),
     "feeds": ("quote_max_age_s", "max_skew_s", "poll_s", "blind_exit_s", "bar_stall_s", "bar_settle_s"),

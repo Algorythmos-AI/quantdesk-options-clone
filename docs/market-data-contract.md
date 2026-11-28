@@ -4,21 +4,19 @@
 `x-qd-feed` header is not `sip` or `opra`. Routes in the task's list are marked (listed); the others are what the engine
 needs and are not in market-data's listed API yet.
 
-| Route | Answer |
+| Route | Use |
 |---|---|
-| `GET /bars?symbols=&timeframe=1Min\|1Day&start=&end=&adjustment=&page_token=` (listed) | `{"bars": {"SPY": [{"t","o","h","l","c","v","vw"?}]}, "next_page_token"}` stamped `x-qd-feed: sip` |
-| `GET /quote/{symbol}` (listed) | `{"symbol","bp","ap","t"}` stamped `sip` |
-| `GET /option/quote/{occ}` (listed) | `{"snapshots": {OCC: {"latestQuote": {"bp","ap","t"}, "greeks", "impliedVolatility", "dailyBar"}}}` stamped `opra` |
-| `GET /halt/{symbol}` (listed) | `{"symbol","halted": bool,"halted_at","resumed_at"}` (times with an offset or null) |
-| `GET /calendar` (listed) | `{"as_of","broker_time","start","end","days":[{"date","open","close"}]}`; `broker_time` is the broker's own clock, used for the skew check |
-| `GET /option/chain/{root}?expiry=` (not listed) | the option snapshots of one expiry, same shape as `/option/quote`, paged, stamped `opra` |
-| `GET /option/contracts/{root}?expiry=&last=` (not listed) | `{"open_interest": {OCC: n}}` |
-| `GET /snapshots`, `/corporate_actions`, `/news` (not listed) | the selection jobs' inputs, the broker's shapes |
+| `GET /bars?symbols=&timeframe=&start=&end=&adjustment=raw\|split` | minute and daily bars; `{"bars": {SYM: [...]}, "next_page_token": null}`; stamped `x-qd-feed: sip` |
+| `GET /option/quote/{occ}` | the contract's latest quote, stamped `opra`, with the top-level `usable` flag; read once more just before an entry |
+| `GET /option/chain/{root}?expiry=&page_token=` | Alpaca's snapshots plus `quality_failures: {OCC: [codes]}`; the engine marks a quote it failed `usable: false` |
+| `GET /option/contracts/{root}?expiry=` or `?expiry_gte=&expiry_lte=` | `{contracts, open_interest, next_page_token}` (an execution relay) |
+| `GET /halt/{symbol}` | `halted` is true for halted and unknown, with `halted_at` and `resumed_at` |
+| `GET /calendar?start=&end=` | `days`, `start`, `end`, `broker_time` (null refuses the skew check); the engine asks for 21 days either side of today |
+| `GET /snapshots`, `/corporate_actions`, `/news` | the selection jobs' inputs; Alpaca's bodies. News is internal-only: never into a page or a log line |
 
-market-data listens on port 8081. An option snapshot carries `usable: bool` (market-data's quality verdict); the engine enters
-only on `usable: true`.
+The engine names no feed and refuses a SIP or OPRA answer that is not stamped. `usable: true` is the only "may enter" word:
+the entry needs it on the contract's own quote.
 
-quantdesk-api: `GET /api/focus` `{"session","items":[{"symbol","rank","bias"}],"as_of"}`; `GET /api/edition/{date}`; `GET
-/api/editions/{radar|options}` (not listed) `{"edition": {...}}`, used by the pipeline check. Reads are signed with core's headers
-over the request line `GET /path?query` (key id `api.key_id`, secret file `qd_publish_key`). Pages: `POST /internal/alerts` through
-core's relay mode (`api.alert_relay_url`).
+quantdesk-api: `GET /api/focus` `{"session","items":[{"symbol","rank","bias"}],"as_of"}`; `GET /api/edition/{date}?kind=options|radar`
+`{"kind","session","edition"}`. Reads are signed with core's headers over the request line `GET /path?query` (key id
+`api.key_id`, secret `qd_publish_key`). Pages: `POST /internal/alerts` through core's relay mode, signed with the same key.

@@ -20,6 +20,7 @@ decision field fails a replay whatever it is called, so the unregistered decisio
 - A stop that filled closes the trade as `broker-stop`.
 
 ### `collared_exit`
+- An entry still working 30 s after its life is withdrawn with a `cancel` intent (`ttl_s` is the backstop).
 - On an expiry day every forced close, first or resent, carries `DNE_EXPIRY` (`DNE_EXPIRY_R1`, ...): an earlier exit that did
   not fill does not cost the do-not-exercise instruction.
 - Every exit is a collared limit sell (3% under the bid), never a market order. The "blind" exit (no fresh quote and no
@@ -41,8 +42,9 @@ decision field fails a replay whatever it is called, so the unregistered decisio
 
 ### `flat_deadline`
 - Expiry-day rules (H8), in code and not loosenable by config: on a contract's last trading day (core `is_expiry_day`) no
-  opening from close minus 60 minutes (15:00, 12:00 on a half day) and flat from close minus 50 minutes (15:10, 12:10); a
-  position still held at the 15:20 check is sent as a `flatten` intent with `reason_code: DNE_EXPIRY` (do-not-exercise).
+  opening after 14:30 and flat by 14:45 (12:00 and 12:10 on a half day), because Alpaca needs the do-not-exercise instruction
+  before 15:00 (the gateway's sweep runs 14:55); every forced close of such a contract carries `DNE_EXPIRY`. Other days keep
+  flatten 15:10 and the 15:20 check.
 - The session's calendar and half day come from the broker's calendar (core `Calendar`); a day outside it is refused. The
   paper desk's table is kept only to order the daily bars, and a disagreement with the broker's calendar turns entries off.
 

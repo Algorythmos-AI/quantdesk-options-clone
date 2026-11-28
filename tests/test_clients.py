@@ -40,97 +40,198 @@ def entry() -> dict[str, Any]:
     )
 
 
-def test_intents_are_posted_once_to_the_configured_path_and_never_retried() -> None:
+def gw(handler: Any) -> it.HttpGateway:
+    from pydantic import SecretStr
+
+    return it.HttpGateway(
+        "http://execution:8000",
+        "/v1/intents",
+        "/v1/heartbeat",
+        "/v1/state/options_clone",
+        "/v1/reconcile/options_clone",
+        "options-clone-1",
+        SecretStr("k"),
+        client=client(handler),
+        clock=lambda: 1_700_000_000,
+    )
+
+
+def state_body(**kw: Any) -> dict[str, Any]:
+    return {
+        "as_of": NOW.isoformat(),
+        "engine": "options_clone",
+        "armed": True,
+        "kill_state": None,
+        "ledger_ok": True,
+        "positions": [
+            {
+                "intent_id": entry()["intent_id"],
+                "asset_class": "option",
+                "symbol": "SPY",
+                "occ": sc.OCC,
+                "qty": 1,
+                "avg_price": 1.5,
+                "stop_price": 1.1,
+                "protected_at_broker": True,
+            }
+        ],
+        "reconcile": {"clean": True, "codes": [], "as_of": NOW.isoformat()},
+        **kw,
+    }
+
+
+def test_intents_are_posted_once_signed_over_the_body_to_the_published_path_and_never_retried() -> None:
+    from pydantic import SecretStr
+    from quantdesk_core.publish import sign
+
     calls: list[httpx.Request] = []
 
     def h(r: httpx.Request) -> httpx.Response:
         calls.append(r)
         raise httpx.ReadTimeout("slow")
 
-    g = it.HttpGateway("http://execution:8080", "/intents", "/reconcile", client=client(h))
+    g = gw(h)
     with pytest.raises(it.GatewayUnknown):
         g.submit(entry())
-    assert len(calls) == 1 and calls[0].method == "POST" and calls[0].url.path == "/intents"
+    assert len(calls) == 1 and calls[0].method == "POST" and calls[0].url.path == "/v1/intents"
+    r = calls[0]
+    assert r.headers["x-qd-key-id"] == "options-clone-1"
+    assert r.headers["x-qd-signature"] == sign(r.content, SecretStr("k"), int(r.headers["x-qd-timestamp"]))
+    with pytest.raises(it.GatewayUnknown):
+        g.submit(entry())  # the identical intent is re-signed at a later second: never a replay
+    assert calls[1].headers["x-qd-timestamp"] != calls[0].headers["x-qd-timestamp"]
+
+
+def test_reads_are_signed_over_the_request_line() -> None:
+    from pydantic import SecretStr
+    from quantdesk_core.publish import sign
+
+    seen: list[httpx.Request] = []
+
+    def h(r: httpx.Request) -> httpx.Response:
+        seen.append(r)
+        return httpx.Response(200, json=state_body())
+
+    gw(h).account()
+    assert seen[0].url.path == "/v1/state/options_clone"
+    assert seen[0].headers["x-qd-signature"] == sign(b"GET /v1/state/options_clone", SecretStr("k"), 1_700_000_000)
+
+
+def test_the_heartbeat_is_posted_and_a_missed_one_never_raises() -> None:
+    ok = gw(lambda r: httpx.Response(200, json={"status": "ok", "codes": []}))
+    assert ok.heartbeat() is True
+
+    def boom(r: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("down")
+
+    assert gw(boom).heartbeat() is False
 
 
 def test_an_intent_the_contract_refuses_is_never_sent() -> None:
     bad = entry()
     bad["order"]["type"] = "market"  # an entry must be a limit or a stop-limit
-    g = it.HttpGateway("http://x", "/intents", "/reconcile", client=client(lambda r: httpx.Response(200, json={})))
     with pytest.raises(ContractError):
-        g.submit(bad)
+        gw(lambda r: httpx.Response(200, json={})).submit(bad)
 
 
-def test_a_refusal_carries_its_code_and_an_acceptance_its_id() -> None:
+def test_a_refusal_carries_its_first_code_and_an_acceptance_its_id() -> None:
     e = entry()
-    g = it.HttpGateway(
-        "http://x",
-        "/intents",
-        "/reconcile",
-        client=client(lambda r: httpx.Response(409, json={"code": "DUPLICATE_TERMS"})),
+    for status in (400, 401, 409, 422):
+        a = gw(
+            lambda r, s=status: httpx.Response(s, json={"status": "refused", "codes": ["KILL_1", "QUOTE_STALE"]})
+        ).submit(e)
+        assert a.refused and a.code == "KILL_1" and a.intent_id == e["intent_id"]
+    assert (
+        gw(lambda r: httpx.Response(202, json={"status": "accepted", "codes": [], "qty": 1})).submit(e).status
+        == "accepted"
     )
-    a = g.submit(e)
-    assert a.refused and a.code == "DUPLICATE_TERMS" and a.intent_id == e["intent_id"]
-    g2 = it.HttpGateway(
-        "http://x", "/intents", "/reconcile", client=client(lambda r: httpx.Response(202, json={"status": "accepted"}))
-    )
-    assert not g2.submit(e).refused
+    assert gw(lambda r: httpx.Response(200, json={"status": "duplicate", "codes": []})).submit(e).status == "duplicate"
+    with pytest.raises(it.GatewayUnknown):
+        gw(lambda r: httpx.Response(503)).submit(e)
 
 
 def test_a_404_on_a_status_is_unknown_never_absent() -> None:
-    g = it.HttpGateway("http://x", "/intents", "/reconcile", client=client(lambda r: httpx.Response(404)))
-    s = g.status(entry()["intent_id"])
+    s = gw(lambda r: httpx.Response(404)).status(entry()["intent_id"])
     assert s.state == "unknown" and not s.terminal
 
 
-def test_status_and_reconcile_answers_are_parsed() -> None:
+def test_the_published_lifecycle_is_read_in_the_engines_words() -> None:
     iid = entry()["intent_id"]
 
-    def h(r: httpx.Request) -> httpx.Response:
-        if r.url.path.endswith("/reconcile"):
-            return httpx.Response(
-                200,
-                json={
-                    "as_of": NOW.isoformat(),
-                    "armed": True,
-                    "ok": True,
-                    "ledger_ok": True,
-                    "positions": [{"symbol": sc.OCC, "qty": 1, "asset_class": "option", "mark": 1.4, "ours": True}],
-                    "unknown_positions": [],
-                },
-            )
-        return httpx.Response(
-            200,
-            json={
-                "state": "filled",
-                "filled_qty": 1,
-                "avg_fill_price": 1.5,
-                "filled_at": NOW.isoformat(),
-                "protection": {"state": "resting"},
-            },
+    def lifecycle(state: str, filled: int = 0, legs: list[dict[str, Any]] | None = None) -> it.IntentStatus:
+        body = {
+            "intent_id": iid,
+            "kind": "entry",
+            "state": state,
+            "filled_qty": filled,
+            "avg_entry": 1.5 if filled else None,
+            "held": filled,
+            "legs": legs or [],
+        }
+
+        def h(r: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json=state_body() if r.url.path.startswith("/v1/state") else body)
+
+        return gw(h).status(iid)
+
+    assert lifecycle("entering").state == "working"
+    assert lifecycle("entering", 1).state == "partially_filled"
+    s = lifecycle("open", 1)
+    assert s.state == "filled" and s.avg_fill_price == 1.5 and s.protection.state == "resting"
+    assert lifecycle("aborted").state == "cancelled" and lifecycle("absent").state == "unknown"
+    stop = [{"kind": "protect", "state": "filled", "broker_status": "filled", "filled_qty": 1, "avg_price": 1.1}]
+    closed = lifecycle("closed", 1, stop)
+    assert closed.protection.state == "filled" and closed.protection.avg_fill_price == 1.1
+
+
+def test_the_engine_state_is_the_account() -> None:
+    a = gw(lambda r: httpx.Response(200, json=state_body(kill_state=1))).account()
+    assert a.held() == {sc.OCC} and a.armed and a.ok and a.ledger_ok and a.kill_state == "1"
+    dirty = gw(
+        lambda r: httpx.Response(
+            200, json=state_body(reconcile={"clean": False, "codes": ["UNKNOWN_POSITION"], "as_of": NOW.isoformat()})
         )
-
-    g = it.HttpGateway("http://x", "/intents", "/reconcile", client=client(h))
-    s = g.status(iid)
-    assert s.state == "filled" and s.protection.state == "resting" and s.avg_fill_price == 1.5
-    a = g.account()
-    assert a.held() == {sc.OCC} and a.marks() == {sc.OCC: 1.4} and a.armed
+    ).account()
+    assert not dirty.ok and dirty.unknown_positions == ("UNKNOWN_POSITION",)
+    rec = gw(lambda r: httpx.Response(200, json={"clean": False, "codes": ["X"], "as_of": NOW.isoformat()})).reconcile()
+    assert rec.clean is False and rec.codes == ("X",)
 
 
-def test_a_reconcile_answer_with_a_naive_time_is_refused() -> None:
-    g = it.HttpGateway(
-        "http://x",
-        "/intents",
-        "/reconcile",
-        client=client(
-            lambda r: httpx.Response(
-                200,
-                json={"as_of": "2026-12-02T10:30:00", "armed": True, "ok": True, "ledger_ok": True, "positions": []},
-            )
-        ),
-    )
+def test_a_state_answer_with_a_naive_time_is_refused() -> None:
     with pytest.raises(it.GatewayError):
-        g.account()
+        gw(lambda r: httpx.Response(200, json=state_body(as_of="2026-12-02T10:30:00"))).account()
+
+
+def test_a_cancel_intent_names_its_target_and_carries_no_order() -> None:
+    e = entry()
+    c = it.cancel_intent(
+        account_ref="live-main", session=sc.DAY, root="SPY", occ=sc.OCC, target=e["intent_id"], price_hint=1.5, now=NOW
+    )
+    assert c["kind"] == "cancel" and c["target_intent_id"] == e["intent_id"]
+    assert not {"order", "qty", "protection"} & set(c)
+    again = it.cancel_intent(
+        account_ref="live-main",
+        session=sc.DAY,
+        root="SPY",
+        occ=sc.OCC,
+        target=e["intent_id"],
+        price_hint=1.5,
+        now=NOW + dt.timedelta(seconds=40),
+        decided=NOW,
+    )
+    assert (
+        again["intent_id"]
+        == it.cancel_intent(
+            account_ref="live-main",
+            session=sc.DAY,
+            root="SPY",
+            occ=sc.OCC,
+            target=e["intent_id"],
+            price_hint=1.5,
+            now=NOW,
+            decided=NOW,
+        )["intent_id"]
+    )
 
 
 def test_the_same_decision_has_the_same_id_and_a_different_term_a_different_one() -> None:
@@ -272,3 +373,104 @@ def test_only_a_quote_market_data_calls_usable_may_be_entered() -> None:
         assert (got.quote is not None) is ok
         if not ok:
             assert got.reasons == {"quote-not-usable": 1}
+
+
+def test_the_chain_marks_a_quote_unusable_when_market_data_failed_it_and_follows_pages() -> None:
+    seen: list[httpx.Request] = []
+    snap = {"latestQuote": {"bp": 1, "ap": 1.1, "t": NOW.isoformat()}}
+
+    def h(r: httpx.Request) -> httpx.Response:
+        seen.append(r)
+        if "page_token" in r.url.params:
+            return httpx.Response(
+                200,
+                json={"snapshots": {"SPY261202P00100000": snap}, "next_page_token": None},
+                headers={"x-qd-feed": "opra"},
+            )
+        return httpx.Response(
+            200,
+            json={"snapshots": {sc.OCC: snap}, "quality_failures": {sc.OCC: ["QUOTE_STALE"]}, "next_page_token": "t2"},
+            headers={"x-qd-feed": "opra"},
+        )
+
+    got = HttpMarketData("http://md", client=client(h)).chain("SPY", sc.DAY)
+    assert got[sc.OCC]["usable"] is False and got["SPY261202P00100000"]["usable"] is True
+    assert seen[0].url.params["expiry"] == "2026-12-02" and seen[1].url.params["page_token"] == "t2"
+
+
+def test_usable_is_read_from_the_contracts_own_quote_and_only_true_counts() -> None:
+    for body, want in (({"usable": True}, True), ({"usable": False}, False), ({}, False), ({"usable": "true"}, False)):
+        md = HttpMarketData(
+            "http://md", client=client(lambda r, b=body: httpx.Response(200, json=b, headers={"x-qd-feed": "opra"}))
+        )
+        assert md.usable(sc.OCC) is want
+
+
+def test_contracts_ask_for_the_range_with_expiry_gte_and_expiry_lte() -> None:
+    seen: list[httpx.Request] = []
+
+    def h(r: httpx.Request) -> httpx.Response:
+        seen.append(r)
+        return httpx.Response(
+            200, json={"root": "SPY", "contracts": [], "open_interest": {sc.OCC: 12}, "next_page_token": None}
+        )
+
+    md = HttpMarketData("http://md", client=client(h))
+    assert md.contracts("SPY", sc.DAY) == {sc.OCC: 12.0}
+    md.contracts("SPY", sc.DAY, dt.date(2026, 12, 9))
+    assert seen[0].url.params["expiry"] == "2026-12-02" and "expiry_lte" not in seen[0].url.params
+    assert seen[1].url.params["expiry_gte"] == "2026-12-02" and seen[1].url.params["expiry_lte"] == "2026-12-09"
+
+
+def test_the_calendar_is_asked_for_a_window_and_a_missing_broker_time_is_refused() -> None:
+    seen: list[httpx.Request] = []
+
+    def h(r: httpx.Request) -> httpx.Response:
+        seen.append(r)
+        return httpx.Response(200, json={"start": "2026-11-01", "end": "2026-12-31", "days": [], "broker_time": None})
+
+    with pytest.raises(DataError):
+        HttpMarketData("http://md", client=client(h)).calendar()
+    assert {"start", "end"} <= set(seen[0].url.params)
+
+
+def test_the_pipeline_get_routes_the_brokers_paths_and_translates_the_contracts_answer() -> None:
+    from quantdesk_options_clone.marketdata import PipelineGet
+
+    seen: list[httpx.Request] = []
+
+    def h(r: httpx.Request) -> httpx.Response:
+        seen.append(r)
+        if r.url.path.startswith("/option/contracts/"):
+            return httpx.Response(
+                200,
+                json={"contracts": [{"expiration_date": "2026-12-02"}], "open_interest": {}, "next_page_token": None},
+            )
+        return httpx.Response(200, json={"bars": {}}, headers={"x-qd-feed": "sip"})
+
+    g = PipelineGet("http://md", client=client(h))
+    r = g(
+        "/v2/options/contracts",
+        {"underlying_symbols": "SPY", "expiration_date_gte": "2026-12-02", "expiration_date_lte": "2026-12-09"},
+    )
+    assert r.json()["option_contracts"] == [{"expiration_date": "2026-12-02"}]
+    assert seen[0].url.path == "/option/contracts/SPY" and seen[0].url.params["expiry_gte"] == "2026-12-02"
+    g("/v2/stocks/bars", {"symbols": "SPY", "timeframe": "1Day"})
+    assert seen[1].url.path == "/bars" and "feed" not in seen[1].url.params
+    unstamped = PipelineGet("http://md", client=client(lambda r: httpx.Response(200, json={"bars": {}})))
+    with pytest.raises(DataError):
+        unstamped("/v2/stocks/bars", {"symbols": "SPY"})
+
+
+def test_the_api_reads_an_edition_of_a_kind_with_a_signed_request_line() -> None:
+    from pydantic import SecretStr
+
+    seen: list[httpx.Request] = []
+
+    def h(r: httpx.Request) -> httpx.Response:
+        seen.append(r)
+        return httpx.Response(200, json={"kind": "radar", "session": "2026-12-02", "edition": {"tickers": []}})
+
+    api = HttpApi("http://api", client=client(h), key_id="options-clone", key=SecretStr("k"))
+    assert api.edition(sc.DAY, "radar") == {"tickers": []}
+    assert seen[0].url.path == "/api/edition/2026-12-02" and seen[0].url.params["kind"] == "radar"

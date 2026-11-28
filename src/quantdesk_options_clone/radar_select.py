@@ -636,9 +636,10 @@ def _now() -> dt.datetime:
 
 
 def _read_radar() -> Any:
-    from quantdesk_options_clone.pipeline_check import read_edition
+    from quantdesk_options_clone import pipeline_check
 
-    return read_edition("radar")
+    today = dt.datetime.now(pipeline_check.NEW_YORK).date().isoformat()  # the job runs on the session it selects for
+    return pipeline_check.read_edition("radar", today)
 
 
 def _alerts() -> Any:

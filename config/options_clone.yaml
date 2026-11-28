@@ -7,10 +7,13 @@ engine: options_clone
 
 # The three services this engine talks to. Base URLs only; secrets are never read here.
 gateway:
-  base_url: "http://execution:8080"
-  intents_path: /intents            # POST: an intent document (core intent schema); GET {path}/{intent_id}: its status
-  reconcile_path: /reconcile        # GET: the account as the gateway reads it (see docs/gateway-contract.md)
-  account_ref: live-main            # the opaque label of the one live account, never its number
+  base_url: "http://execution:8000"   # execution's engine API (quantdesk-execution docs/engine-api.md), on qd-engines
+  intents_path: /v1/intents           # POST an intent; GET {path}/{intent_id} its lifecycle
+  heartbeat_path: /v1/heartbeat       # POST {} at least every 10 s (30 s of silence is kill state 1)
+  state_path: /v1/state/options_clone
+  reconcile_path: /v1/reconcile/options_clone
+  key_id: options-clone-1             # the machine key id execution maps to this engine (secret file qd_publish_key)
+  account_ref: live-main              # the opaque label of the one live account, never its number
   timeout_s: 5
 market_data:
   base_url: "http://market-data:8081"

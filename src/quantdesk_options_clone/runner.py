@@ -560,6 +560,10 @@ class Runner:
         self.account_holds = self.acct.held()
         if not self.acct.ledger_ok:
             self.off["evidence-chain"] = "evidence chain broken"
+        if self.acct.kill_state or self.acct.kill_unreadable:
+            self.transient_off["kill"] = "kill state on"  # the gateway's kill states are its own; entries wait for them
+        else:
+            self.transient_off.pop("kill", None)
         if self.acct.armed:
             self.transient_off.pop("not-armed", None)
         else:
@@ -905,13 +909,15 @@ class Runner:
         own = {p.symbol for p in self.plans if p.state in ("open", "exiting", "entering")}
         held = own & self.account_holds
         account: set[str] | None
+        clean: bool | None = None
         try:
             self.acct = self.gateway.account()
             account = self.acct.held() | set(self.acct.unknown_positions)
+            clean = self.gateway.reconcile().clean  # the gateway's own reconcile verdict against the broker (#717)
         except GatewayError:
             account = None  # unread is unknown, never "flat"
         unplanned = sorted(account - own) if account is not None else []
-        flat = not own and account is not None and not unplanned
+        flat = not own and account is not None and not unplanned and clean is True
         self.write(
             "verify_flat",
             flat=flat,
@@ -919,6 +925,7 @@ class Runner:
             held=sorted(held),
             unplanned=len(unplanned),
             account_read=account is not None,
+            reconcile_clean=clean,
         )
         for p in self.plans:
             if p.state in ("open", "exiting") and self.expiry_day(p.symbol):
@@ -1103,6 +1110,14 @@ class Runner:
         sig, choice = out.sig, out.choice
         q = choice.quote
         assert q is not None and q.ask is not None and tape is not None
+        try:  # market-data's `usable` on the contract's own quote is the only "may enter" word (halt state included)
+            usable = self.data.usable(q.contract.symbol)
+        except DataError:
+            usable = False
+        if not usable:
+            out.one.update({"reason": "quote-not-usable", "failed": ["contract"], "why": {}})
+            rec["action"] = "entry-refused"
+            return
         age = q.age_s(now)
         if age is not None:
             self.quote_ages.append((now, age))

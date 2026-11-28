@@ -41,6 +41,7 @@ class FakeGateway:
     ok: bool = True
     ledger_ok: bool = True
     refuse: str = ""
+    kill_state: str | None = None
     lose_sends: bool = False
     account_down: bool = False
     now: dt.datetime = field(default_factory=lambda: dt.datetime(2026, 12, 2, 15, 0, tzinfo=dt.UTC))
@@ -59,7 +60,17 @@ class FakeGateway:
     def account(self) -> it.AccountView:
         if self.account_down:
             raise it.GatewayError("down")
-        return it.AccountView(self.now, self.armed, self.ok, self.ledger_ok, tuple(self.positions), tuple(self.unknown))
+        return it.AccountView(
+            self.now, self.armed, self.ok, self.ledger_ok, tuple(self.positions), tuple(self.unknown), self.kill_state
+        )
+
+    def reconcile(self) -> it.Reconcile:
+        if self.account_down:
+            raise it.GatewayError("down")
+        return it.Reconcile(self.ok, () if self.ok else ("RECONCILE_MISMATCH",))
+
+    def heartbeat(self) -> bool:
+        return True
 
     def kinds(self) -> list[str]:
         return [str(d["kind"]) for d in self.sent]
@@ -77,6 +88,7 @@ class FakeData:
     broker_time: dt.datetime = field(default_factory=lambda: dt.datetime(2026, 12, 2, 15, 0, tzinfo=dt.UTC))
     down: bool = False
     halt_down: bool = False
+    usable_flag: bool = True
 
     def minutes(self, symbols: Sequence[str], start: dt.datetime, end: dt.datetime) -> dict[str, list[dict[str, Any]]]:
         if self.down:
@@ -102,6 +114,9 @@ class FakeData:
             raise DataError("down")
         return self.halts.get(symbol, HaltState(False))
 
+    def usable(self, occ: str) -> bool:
+        return self.usable_flag
+
     def calendar(self) -> tuple[Calendar, dt.datetime]:
         return self.cal, self.broker_time
 
@@ -114,10 +129,7 @@ class FakeApi:
     def focus(self) -> tuple[Mapping[str, Any] | None, str | None]:
         return self.focus_doc, self.edition_name
 
-    def edition(self, session: dt.date) -> Mapping[str, Any] | None:
-        return None
-
-    def latest_edition(self, kind: str) -> Mapping[str, Any] | None:
+    def edition(self, session: dt.date, kind: str = "options") -> Mapping[str, Any] | None:
         return None
 
 

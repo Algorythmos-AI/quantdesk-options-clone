@@ -56,20 +56,33 @@ REASON_ORDER: Final = (
 REASON_CODE: Final = {"off": "entries-off", "stalled": "stock-feed-stalled", "expiry-day": "expiry-day-cutoff"}
 # A 2-minute bar is judged once its second minute is in, or this long after its end when that minute never comes.
 LAST_MINUTE_GRACE: Final = dt.timedelta(seconds=15)
-# H8: on a contract's last trading day nothing opens in the last hour (15:00 New York, 12:00 on a half day) and the book
-# is flat ten minutes after that (15:10, 12:10). Code, not config: a config value may only be earlier than these.
-EXPIRY_NO_OPEN_BEFORE_CLOSE: Final = dt.timedelta(minutes=60)
-EXPIRY_FLATTEN_BEFORE_CLOSE: Final = dt.timedelta(minutes=50)
+# H8: Alpaca's do-not-exercise instruction must be in before 15:00 New York on a contract's last trading day. So on that day
+# nothing opens after 14:30 and the book is flat by 14:45 (the gateway's do-not-exercise sweep runs at 14:55). On a half day
+# the same offsets from the close apply when they are earlier (12:00 and 12:10). Code, not config: a config value may only
+# be earlier than these. Days that are not an expiry day keep the configured times.
+EXPIRY_NO_OPEN_AT: Final = dt.time(14, 30)
+EXPIRY_FLAT_AT: Final = dt.time(14, 45)
+HALF_DAY_NO_OPEN_BEFORE_CLOSE: Final = dt.timedelta(minutes=60)
+HALF_DAY_FLAT_BEFORE_CLOSE: Final = dt.timedelta(minutes=50)
 
 
 def expiry_no_open_from(ck: session.Clock) -> dt.datetime:
-    return ck.close - EXPIRY_NO_OPEN_BEFORE_CLOSE
+    return min(
+        dt.datetime.combine(ck.close.date(), EXPIRY_NO_OPEN_AT, ck.close.tzinfo),
+        ck.close - HALF_DAY_NO_OPEN_BEFORE_CLOSE,
+    )
+
+
+def expiry_flat_by(ck: session.Clock) -> dt.datetime:
+    return min(
+        dt.datetime.combine(ck.close.date(), EXPIRY_FLAT_AT, ck.close.tzinfo), ck.close - HALF_DAY_FLAT_BEFORE_CLOSE
+    )
 
 
 def flatten_at(ck: session.Clock, expiry_day: bool) -> dt.datetime:
-    """The time the book must be flat: the configured flatten time, or on an expiry day ten minutes after the last
-    opening time if that is earlier."""
-    return min(ck.flatten, ck.close - EXPIRY_FLATTEN_BEFORE_CLOSE) if expiry_day else ck.flatten
+    """The time the book must be flat: the configured flatten time, or on an expiry day 14:45 (earlier on a half day) if
+    that is earlier."""
+    return min(ck.flatten, expiry_flat_by(ck)) if expiry_day else ck.flatten
 
 
 # ---------------------------------------------------------------- pauses read from the recorded bars and halts

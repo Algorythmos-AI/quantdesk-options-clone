@@ -17,6 +17,7 @@ fallback, no guess). The shapes of the answers are in docs/market-data-contract.
 from __future__ import annotations
 
 import datetime as dt
+import json
 from collections.abc import Mapping, Sequence
 from typing import Any, Final, Protocol
 
@@ -52,6 +53,7 @@ class MarketData(Protocol):
     def quotes(self, symbols: Sequence[str]) -> dict[str, Any]: ...
     def contracts(self, root: str, expiry: dt.date, last: dt.date | None = None) -> dict[str, float]: ...
     def halt(self, symbol: str) -> HaltState: ...
+    def usable(self, occ: str) -> bool: ...
     def calendar(self) -> tuple[Calendar, dt.datetime]: ...
 
 
@@ -128,7 +130,28 @@ class HttpMarketData:
         return self._bars(symbols, "1Day", start, end, "split")
 
     def chain(self, root: str, expiry: dt.date) -> dict[str, Any]:
-        return dict(self._paged(f"/option/chain/{root}", {"expiry": expiry.isoformat()}, "snapshots"))
+        """The chain's snapshots, each marked `usable` unless market-data's quote checks failed it (`quality_failures`).
+        Not the entry flag: the contract's own `/option/quote` says `usable` (halt state included) and is read again just
+        before an entry (`usable`)."""
+        out: dict[str, Any] = {}
+        params: dict[str, str] = {"expiry": expiry.isoformat()}
+        for _ in range(MAX_PAGES):
+            got = self._get(f"/option/chain/{root}", params)
+            failed = got.get("quality_failures") if isinstance(got, dict) else None
+            snaps = got.get("snapshots") if isinstance(got, dict) else None
+            for occ, snap in (snaps if isinstance(snaps, dict) else {}).items():
+                if isinstance(snap, dict):
+                    out[occ] = {**snap, "usable": not (isinstance(failed, dict) and failed.get(occ))}
+            token = got.get("next_page_token") if isinstance(got, dict) else None
+            if not token:
+                return out
+            params = {**params, "page_token": str(token)}
+        raise DataError("too-many-pages")
+
+    def usable(self, occ: str) -> bool:
+        """market-data's `usable` on one option quote: true only for a fit quote on a name that is trading."""
+        got = self._get(f"/option/quote/{occ}")
+        return isinstance(got, dict) and got.get("usable") is True
 
     def quotes(self, symbols: Sequence[str]) -> dict[str, Any]:
         out: dict[str, Any] = {}
@@ -140,9 +163,12 @@ class HttpMarketData:
         return out
 
     def contracts(self, root: str, expiry: dt.date, last: dt.date | None = None) -> dict[str, float]:
-        p = {"expiry": expiry.isoformat()}
-        if last is not None:
-            p["last"] = last.isoformat()
+        """Open interest per listed contract of `root`: those expiring on `expiry`, or from `expiry` to `last`."""
+        p = (
+            {"expiry": expiry.isoformat()}
+            if last is None
+            else {"expiry_gte": expiry.isoformat(), "expiry_lte": last.isoformat()}
+        )
         got = self._get(f"/option/contracts/{root}", p)
         raw = got.get("open_interest") if isinstance(got, dict) else None
         out: dict[str, float] = {}
@@ -161,7 +187,11 @@ class HttpMarketData:
 
     def calendar(self) -> tuple[Calendar, dt.datetime]:
         """The broker's calendar as a core Calendar, and the broker's own clock (for the skew check)."""
-        got = self._get("/calendar")
+        today = dt.datetime.now(ET).date()  # a window around today: the calendar defaults to two weeks ahead only
+        got = self._get(
+            "/calendar",
+            {"start": (today - dt.timedelta(days=21)).isoformat(), "end": (today + dt.timedelta(days=21)).isoformat()},
+        )
         try:
             cal = Calendar(
                 got["days"], dt.date.fromisoformat(str(got["start"])), dt.date.fromisoformat(str(got["end"]))
@@ -211,7 +241,20 @@ class PipelineGet:
         q = {k: str(v) for k, v in dict(params or {}).items()}
         if "feed" in q:
             raise DataError("the engine does not name a feed")
-        path = route(url)
+        contracts = url == "/v2/options/contracts"
+        if contracts:  # market-data's relay route is per root and names the range expiry_gte / expiry_lte
+            root = q.pop("underlying_symbols", "")
+            q = {
+                {
+                    "expiration_date_gte": "expiry_gte",
+                    "expiration_date_lte": "expiry_lte",
+                    "expiration_date": "expiry",
+                }.get(k, k): v
+                for k, v in q.items()
+            }
+            path = f"/option/contracts/{root}"
+        else:
+            path = route(url)
         try:
             r = self._c.get(self.base + path, params=q, timeout=_timeout(timeout))
         except httpx.TimeoutException as e:
@@ -222,7 +265,16 @@ class PipelineGet:
         data_route = path in ("/bars", "/snapshots") or path.startswith("/option/chain/")
         if (feed is not None and feed not in ALLOWED_FEEDS) or (feed is None and data_route):
             raise FeedRefused("feed-not-allowed")
-        return netcompat.Response(r.status_code, r.content, dict(r.headers))
+        content = r.content
+        if contracts and r.status_code == 200:  # the broker's own shape, which the pipeline check reads
+            try:
+                body = json.loads(content)
+                content = json.dumps(
+                    {"option_contracts": body.get("contracts", []), "next_page_token": body.get("next_page_token")}
+                ).encode()
+            except (ValueError, AttributeError) as e:
+                raise netcompat.RequestException("contracts answer unreadable") from e
+        return netcompat.Response(r.status_code, content, dict(r.headers))
 
     def get_response(
         self,
