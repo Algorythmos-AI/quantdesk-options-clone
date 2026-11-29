@@ -1,0 +1,2 @@
+# Ported from trading-lab-research@96b66c09 config/options_desk.yaml; changes: the desk's name list only
+names: [SPY, QQQ, AAPL, MSFT, NVDA, AMZN, GOOGL, META, TSLA, PLTR, AVGO, AMD]

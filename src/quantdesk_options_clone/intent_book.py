@@ -1,0 +1,374 @@
+# Ported from trading-lab-research@96b66c09 src/wt/oms/options.py; changes: OptionsOMS without a broker: every order is an intent posted to the gateway, the entry carries the resting stop (C2), a missing stop is re-sent as a protect intent (#716), an exit is a collared limit, an outcome that is not known stays pending (C1)
+"""The engine's bookkeeping of what it asked the gateway for, per trade.
+
+Rules this module keeps, whatever the runner asks:
+  * The plan is saved before an intent is sent and after every change, so a restart resumes from what was last true and
+    sends the same intent (same terms, same id) rather than a new one.
+  * An intent whose outcome is not known (a timeout, a lost answer, a 404 on its status) stays pending. It is read again
+    by its id on the next call and never taken for "not placed" (C1).
+  * The entry carries the stop that rests at the broker once it fills. The engine only checks that it is resting and, if
+    it is not, sends a protect intent (#716), at most `exits.protect_max_rerest` times; after that the position is closed.
+  * Every exit is one collared limit sell of the engine's own lots. The gateway cancels the resting stop first.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+from collections.abc import Callable, Mapping
+from typing import Any, Final
+
+from quantdesk_core.clock import ET
+
+from quantdesk_options_clone import intents as it
+from quantdesk_options_clone.limits import Context, EntryRefused, Limits, check_entry
+from quantdesk_options_clone.plan import DONE, OptionPlan, PlanStore
+
+PROTECT_GRACE_S: Final = 15.0  # after a fill the gateway needs this long to rest the stop before it counts as missing
+FORCED_REASONS: Final = ("flatten", "protect-failed", "operational", "day-loss")
+
+
+def _t(s: str) -> dt.datetime:
+    return dt.datetime.fromisoformat(s).astimezone(ET)
+
+
+class IntentBook:
+    def __init__(
+        self,
+        gateway: it.Gateway,
+        store: PlanStore,
+        limits: Limits,
+        ctx: Callable[[], Context],
+        now: Callable[[], dt.datetime],
+        cfg: Mapping[str, Any],
+        session: dt.date,
+    ) -> None:
+        self.g = gateway
+        self.store = store
+        self.lim = limits
+        self.ctx = ctx
+        self.now = now
+        self.cfg = cfg
+        self.session = session
+        self.account_ref = str(cfg["gateway"]["account_ref"])
+        self.ex = cfg["exits"]
+        self.sent = 0
+        self.refused: dict[str, Any] | None = None  # why the last entry was refused before it left (the decision log)
+        self.unknown: set[str] = set()  # intents whose send outcome is unknown: resolved by id before anything else
+
+    # ---- plumbing ----------------------------------------------------------------------------
+    def note(self, p: OptionPlan, *what: Any) -> None:
+        p.notes.append([self.now().isoformat(), *what])
+        self.store.save(p)
+
+    def _resend(self, p: OptionPlan, intent_id: str) -> it.Ack | None:
+        """Post the intent the plan sent under `intent_id`, unchanged and signed anew. Same terms, same id: the gateway answers
+        a re-post from its record (a duplicate, the same refusal, or the outcome now) and never sends anything twice."""
+        doc = p.sent_docs.get(intent_id)
+        return self._post(p, dict(doc), save=False) if doc else None
+
+    def _post(self, p: OptionPlan, doc: dict[str, Any], save: bool = True) -> it.Ack | None:
+        """Post once. None when the outcome is unknown (401, 503, a lost answer): the intent is read by its id, or posted
+        again unchanged, and never replaced by a new one."""
+        if save:
+            p.sent_docs[str(doc["intent_id"])] = dict(doc)
+            self.store.save(p)
+        self.sent += 1
+        try:
+            ack = self.g.submit(doc)
+        except it.GatewayUnknown as e:
+            self.unknown.add(str(doc["intent_id"]))
+            self.note(p, "submit-unknown", str(doc["intent_id"]), str(e)[:80])
+            return None
+        self.unknown.discard(str(doc["intent_id"]))
+        return ack
+
+    # ---- entry -------------------------------------------------------------------------------
+    def enter(self, p: OptionPlan, deadline: dt.datetime, decided: dt.datetime) -> None:
+        """Send the entry intent. The plan is saved with the intent's id before it leaves."""
+        now = self.now()
+        c = self.ctx()
+        self.refused = None
+        qty = int(self.cfg["order"]["contracts"])
+        try:
+            check_entry(qty, p.limit, c, self.lim, p.symbol, p.root)
+        except EntryRefused as e:
+            p.state = "rejected"
+            self.refused = {"by": "guard", "code": e.code, **e.detail}
+            self.note(p, "entry-refused", e.code)
+            return
+        p.stop_price = round(p.limit * (1 - float(self.ex["premium_stop_pct"]) / 100), 2)
+        doc = it.entry_intent(
+            account_ref=self.account_ref,
+            session=self.session,
+            root=p.root,
+            occ=p.symbol,
+            setup=p.setup,
+            qty=qty,
+            limit=p.limit,
+            stop=p.stop_price,
+            ask=p.quoted_ask or p.limit,
+            ttl_s=max(1, int((deadline - now).total_seconds())),
+            decided=decided,
+            now=now,
+        )
+        p.entry_id = str(doc["intent_id"])
+        p.entry_sent_at = now.isoformat()
+        p.state = "entering"
+        p.seq += 1
+        self.store.save(p)
+        ack = self._post(p, doc)
+        if ack is not None and ack.refused:
+            p.state = "rejected"
+            self.refused = {"by": "gateway", "code": ack.code or "refused"}
+            self.note(p, "entry-refused", ack.code)
+
+    def _filled(self, p: OptionPlan, s: it.IntentStatus) -> None:
+        if p.fill is None and s.filled_qty > 0 and s.avg_fill_price is not None:
+            p.fill = float(s.avg_fill_price)
+            p.filled_at = (_t(s.filled_at) if s.filled_at else self.now()).isoformat()
+            p.own_qty = int(s.filled_qty)
+            p.best_bid = p.worst_bid = p.fill
+            p.state = "open"
+            self.store.save(p)
+
+    def sync_entry(self, p: OptionPlan) -> None:
+        """Resolve an entry by its id: filled, still working, or ended without a fill. Unknown stays pending (C1)."""
+        if p.state != "entering":
+            return
+        s = self.g.status(p.entry_id)
+        if s.state == "unknown":
+            # Not "never placed" (C1): a 404, or an outcome the gateway is still resolving. The same intent is posted again,
+            # re-signed: the gateway answers its outcome and never sends the entry twice. Until it is known the entry stays
+            # pending, which keeps every new entry off (outcome-unknown).
+            ack = self._resend(p, p.entry_id)
+            if ack is not None and ack.refused:
+                p.state = "rejected"
+                self.note(p, "entry-refused", ack.code)
+            return
+        if s.filled_qty > 0 and (s.state == "filled" or s.terminal):
+            self._filled(p, s)
+        elif s.terminal:
+            p.state = "cancelled" if s.state != "rejected" else "rejected"
+            self.note(p, "entry-unfilled", s.state, s.code)
+
+    def entry_overrun(self, p: OptionPlan) -> bool:
+        """The entry's time to live is up and the gateway still reports it working: the engine cannot cancel (the
+        gateway owns the order), so it says so. True when that is the case."""
+        if p.state != "entering":
+            return False
+        s = self.g.status(p.entry_id)
+        if s.filled_qty > 0 and (s.state == "filled" or s.terminal):
+            self._filled(p, s)
+            return False
+        if s.terminal:
+            p.state = "cancelled"
+            self.note(p, "entry-unfilled", s.state)
+            return False
+        self.note(p, "entry-cancel-unconfirmed")
+        doc = it.cancel_intent(
+            account_ref=self.account_ref,
+            session=self.session,
+            root=p.root,
+            occ=p.symbol,
+            target=p.entry_id,
+            price_hint=p.limit,
+            now=self.now(),
+            decided=_t(p.entry_sent_at),
+        )
+        ack = self._post(
+            p, doc, save=False
+        )  # `ttl_s` stays the backstop; a refused cancel is noted, never retried in a loop
+        self.note(p, "entry-cancel-sent", None if ack is None else ack.status)
+        return True
+
+    # ---- protection --------------------------------------------------------------------------
+    def sync_open(self, p: OptionPlan) -> str | None:
+        """Read the trade's stop. A stop that filled closes the trade. A stop that is missing is sent again as a
+        protect intent (#716). Returns 'protect-failed' when it cannot be rested any more, so the runner closes the
+        position; None otherwise."""
+        if p.state not in ("open", "exiting") or not p.entry_id or p.fill is None:
+            return None
+        s = self.g.status(p.entry_id)
+        pr = s.protection
+        if pr.state == "filled" and pr.filled_qty > 0:
+            p.own_qty = max(p.own_qty - pr.filled_qty, 0)
+            if p.own_qty == 0:
+                p.exit_fill = pr.avg_fill_price
+                p.exit_at = (_t(pr.filled_at) if pr.filled_at else self.now()).isoformat()
+                p.exit_reason = p.exit_reason or "broker-stop"
+                p.state = "closed"
+            self.store.save(p)
+            return None
+        if p.protect_deferred:
+            return None  # a deferred stop move is the gateway's to finish; it is never posted again
+        if p.protect_id:  # a protect intent was sent: it is the stop now, and its own status is the one to read
+            ps = self.g.status(p.protect_id)
+            if ps.filled_qty > 0 and (ps.state == "filled" or ps.terminal):
+                p.own_qty = max(p.own_qty - ps.filled_qty, 0)
+                if p.own_qty == 0:
+                    p.exit_fill = ps.avg_fill_price
+                    p.exit_at = (_t(ps.filled_at) if ps.filled_at else self.now()).isoformat()
+                    p.exit_reason = p.exit_reason or "broker-stop"
+                    p.state = "closed"
+                self.store.save(p)
+                return None
+            if ps.state in ("pending", "working") or (
+                ps.state == "rejected" and any(c in it.STOP_ALREADY_THERE for c in ps.codes)
+            ):
+                return None  # the re-sent stop is resting (or on its way, or already stands): not missing
+        if p.state != "open":
+            return None
+        now = self.now()
+        age = (now - _t(p.filled_at)).total_seconds()
+        since_protect = (now - _t(p.protect_sent_at)).total_seconds() if p.protect_sent_at else None
+        if since_protect is not None and since_protect <= PROTECT_GRACE_S:
+            return None  # a protect intent was just sent: give the gateway time to rest it
+        missing = pr.state in ("missing", "given_up") or (pr.state == "none" and age > PROTECT_GRACE_S)
+        if not missing and p.protect_id:
+            missing = self.g.status(p.protect_id).terminal  # the re-sent stop itself ended unfilled
+        if not missing:
+            return None
+        if pr.state == "given_up" or p.protect_sent >= int(self.ex["protect_max_rerest"]):
+            self.note(p, "protect-given-up", p.protect_sent)
+            return "protect-failed"
+        return self._protect(p)
+
+    def _protect(self, p: OptionPlan) -> str | None:
+        assert p.fill is not None
+        now = self.now()
+        doc = it.protect_intent(
+            account_ref=self.account_ref,
+            session=self.session,
+            root=p.root,
+            occ=p.symbol,
+            qty=p.own_qty,
+            stop=round(p.fill * (1 - float(self.ex["premium_stop_pct"]) / 100), 2),
+            fill=p.fill,
+            attempt=p.protect_sent,
+            now=now,
+        )
+        p.protect_id = str(doc["intent_id"])
+        p.protect_sent += 1
+        p.protect_sent_at = now.isoformat()
+        self.store.save(p)
+        ack = self._post(p, doc)
+        if ack is not None and (
+            ack.status == "already_protected" or any(c in it.STOP_ALREADY_THERE for c in ack.codes)
+        ):
+            p.protect_sent -= 1  # the stop already stands at that level: not a failed attempt
+            self.note(p, "protect-already")
+        elif ack is not None and "STOP_MOVE_DEFERRED" in ack.codes:
+            p.protect_deferred = True  # remembered by the gateway and rested once the old stop's cancel is confirmed
+            self.note(p, "protect-deferred")
+        elif ack is not None and ack.refused:
+            self.note(p, "protect-refused", ack.code)
+        else:
+            self.note(p, "protect-sent", p.protect_sent)
+        return None
+
+    # ---- the one way out ---------------------------------------------------------------------
+    def exit_now(
+        self,
+        p: OptionPlan,
+        reason: str,
+        reference: float | None,
+        held_qty: int | None,
+        expiry_day: bool,
+        blind: bool = False,
+    ) -> bool:
+        """Ask for the engine's own lots to be sold at a collared limit. True once closed (or unresolved); False to try
+        again next poll. `reference`: the bid the limit is priced on, or the last known price when there is none (then `blind` widens the collar)."""
+        if p.state not in ("open", "exiting"):
+            return p.state in DONE
+        now = self.now()
+        if p.state == "open":
+            p.state, p.exit_reason = "exiting", reason
+            self.store.save(p)
+        # 1. an earlier exit is read by its OWN id (it lists only the legs it caused) and never replaced while it works
+        if p.exit_ids:
+            last = p.exit_ids[-1]
+            s = self.g.status(last)
+            credited = p.exit_credited_qty if p.exit_credited_id == last else 0
+            if s.filled_qty > credited:
+                p.own_qty = max(p.own_qty - (s.filled_qty - credited), 0)
+                p.exit_credited_id, p.exit_credited_qty = last, s.filled_qty
+                if p.own_qty == 0:
+                    p.exit_fill = s.avg_fill_price
+                    p.exit_at = (_t(s.filled_at) if s.filled_at else now).isoformat()
+                    p.state = "closed"
+                self.store.save(p)
+                if p.state == "closed":
+                    return True
+            if s.state == "unknown":
+                ack = self._resend(p, last)  # never "not placed" on a 404 (C1): the same exit, unchanged and re-signed
+                if ack is not None and ack.refused and not ack.passing:
+                    self.note(p, "exit-refused", ack.code)
+                return False
+            if s.state == "rejected":
+                if any(c in it.PASSING_CODES or c.startswith("LEASE_") for c in s.codes):
+                    self._resend(p, last)  # a passing refusal is run again when the same exit is re-posted
+                    return False
+                if "NO_TRADE" in s.codes and held_qty == 0:
+                    p.state = "unresolved"  # the gateway has no trade and the account holds nothing of it
+                    self.note(p, "lot-taken-by-hand", {"account": held_qty, "own": p.own_qty})
+                    return True
+                self.note(p, "exit-refused", s.code)
+                return False
+            if s.state in ("working", "pending", "partially_filled"):
+                return (
+                    False  # live, or accepted with "flat": false (it could not go out yet): read it again, never widen
+                )
+            # done: it ended. Whatever it sold is credited above; what is left is a new exit, one collar wider.
+        # 2. the engine's own lots, checked against the account when it could be read
+        if p.own_qty <= 0:
+            p.state = "closed"
+            self.store.save(p)
+            return True
+        if held_qty is not None and held_qty < p.own_qty:
+            p.state = "unresolved"
+            self.note(p, "lot-taken-by-hand", {"account": held_qty, "own": p.own_qty})
+            return True
+        # 3. one collared limit sell, its id saved first
+        base = p.fill or 0.0
+        ref = reference if reference is not None and reference > 0 else base
+        doc = it.exit_intent(
+            account_ref=self.account_ref,
+            session=self.session,
+            root=p.root,
+            occ=p.symbol,
+            qty=p.own_qty,
+            reference=ref,
+            collar_pct=self._collar(blind, len(p.exit_ids)),
+            why=reason,
+            attempt=len(p.exit_ids),
+            forced=reason in FORCED_REASONS,
+            now=now,
+            expiry_day=expiry_day,
+            decided=_t(p.exit_sent_at) if p.exit_sent_at and not p.exit_ids else None,
+        )
+        p.exit_ids.append(str(doc["intent_id"]))
+        p.exit_sent_at = now.isoformat()
+        self.store.save(p)
+        ack = self._post(p, doc)
+        if ack is not None and ack.refused:
+            self.note(p, "exit-refused", ack.code)
+        elif ack is not None and ack.flat is False:
+            self.note(p, "exit-not-out-yet")  # accepted, nothing sent yet: its own record says what it did
+        return False  # resolved by its own id on the next call
+
+    def _collar(self, blind: bool, attempt: int) -> float:
+        """The collar of an exit: wider on every resend, so an exit priced on a stale reference still becomes marketable."""
+        base = float(self.ex["blind_collar_pct" if blind else "collar_pct"])
+        return min(base * (1 + attempt), 50.0)
+
+    def reconcile_plans(self, plans: list[OptionPlan]) -> list[str]:
+        """After a restart: resolve every active plan's intents by id (read-only). Returns the trade ids still pending."""
+        pending: list[str] = []
+        for p in plans:
+            if p.state == "entering":
+                self.sync_entry(p)
+            if p.state in ("open", "exiting"):
+                self.sync_open(p)
+            if p.active:
+                pending.append(p.trade_id)
+        return pending

@@ -1,0 +1,250 @@
+# Ported from trading-lab-research@96b66c09 src/wt/live/runner_o.py (run, reset_latch); changes: no mode or role switches, keys and the broker are gone, the gateway and market-data are reached over HTTP, pages through the api relay, no dead-man ping, the owner's latch reset stays
+"""The production session job: `python -m quantdesk_options_clone session` (jobs.yaml: 09:00 New York).
+
+Exits 0 on a day with no session, and on a finished session; 2 when it could not start (configuration, calendar, pages);
+3 when another session of this engine holds the lock.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import fcntl
+import json
+import sys
+import threading
+import time
+from pathlib import Path
+from typing import Any, TextIO
+
+from pydantic import SecretStr
+from quantdesk_core import alerts as core_alerts
+from quantdesk_core.clock import CalendarError
+from quantdesk_core.config import read_secret
+from quantdesk_core.errors import FailClosedError
+
+from quantdesk_options_clone import clone_names, events
+from quantdesk_options_clone.apiclient import HttpApi
+from quantdesk_options_clone.config import load_config, load_yaml
+from quantdesk_options_clone.intents import HttpGateway
+from quantdesk_options_clone.journal import Journal
+from quantdesk_options_clone.limits import Limits
+from quantdesk_options_clone.marketdata import DataError, HttpMarketData
+from quantdesk_options_clone.regime import NEW_YORK
+from quantdesk_options_clone.runner import ARM_AT, Runner
+
+CONNECT_TRIES, CONNECT_WAIT_S = 5, 60.0
+LOCK_NAME = "options-clone-session.lock"
+
+
+def log(event: str, **kw: Any) -> None:
+    print(json.dumps({"event": event, **kw}), flush=True)
+
+
+def lock(state: Path) -> TextIO | None:
+    state.mkdir(parents=True, exist_ok=True)
+    fh = (state / LOCK_NAME).open("w")
+    try:
+        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        fh.close()
+        return None
+    return fh
+
+
+def make_api(cfg: dict[str, Any]) -> HttpApi:
+    """The api client, signing with the machine key in the secret file `qd_publish_key`. Without the secret the client reads
+    unsigned, is refused, and the runner trades its fallback names."""
+    key: SecretStr | None
+    try:
+        key = read_secret("qd_publish_key")
+    except FailClosedError:
+        key = None
+    a = cfg["api"]
+    return HttpApi(a["base_url"], float(a.get("timeout_s", 5)), key_id=str(a["key_id"]), key=key)
+
+
+def read_key() -> SecretStr:
+    """The machine key (secret file `qd_publish_key`): it signs the gateway calls, the api reads and the page relay."""
+    return read_secret("qd_publish_key")
+
+
+class Heartbeat:
+    """Posts the gateway heartbeat every few seconds from its own thread, so a slow poll never lets it lapse (30 s of silence
+    is kill state 1 on the gateway)."""
+
+    def __init__(self, gateway: HttpGateway, every_s: float = 5.0) -> None:
+        self._g, self._every = gateway, every_s
+        self._stop = threading.Event()
+        self._t = threading.Thread(target=self._run, name="heartbeat", daemon=True)
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            self._g.heartbeat()
+            self._stop.wait(self._every)
+
+    def start(self) -> None:
+        self._t.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+
+
+def run(
+    config: Path, risk: Path, data_dir: Path, config_dir: Path, exits_only: bool = False, day: dt.date | None = None
+) -> int:
+    """The session. `config_dir` holds options_desk.yaml and events/ (the repository's config/ in the image)."""
+    try:
+        cfg = load_config(config)
+        lim = Limits.from_risk(load_yaml(risk))
+    except (FailClosedError, KeyError, ValueError) as e:
+        log("not_configured", error=e.__class__.__name__)
+        return 2
+    state = data_dir / "state"
+    journal = Journal(data_dir / "journal" / "options_clone.jsonl")
+    if not journal.exists():
+        log("journal_missing", hint="run init-journal once")
+        return 2
+    held = lock(state)
+    if held is None:
+        log("another_session_holds_the_lock")
+        return 3
+    try:
+        data = HttpMarketData(cfg["market_data"]["base_url"], float(cfg["market_data"].get("timeout_s", 5)))
+        api = make_api(cfg)
+        g = cfg["gateway"]
+        try:
+            key = read_key()
+        except FailClosedError as e:
+            log("key_not_configured", codes=list(getattr(e, "codes", ())))
+            return 2
+        gateway = HttpGateway(
+            g["base_url"],
+            g["intents_path"],
+            g["heartbeat_path"],
+            g["state_path"],
+            g["reconcile_path"],
+            str(g["key_id"]),
+            key,
+            float(g.get("timeout_s", 5)),
+        )
+        beat = Heartbeat(gateway)
+        # The engine has no egress: its pages go to the api's internal relay, and it sends no dead-man ping (the
+        # off-host check watches the api's snapshots and the host timers).
+        pager = core_alerts.Pager(
+            core_alerts.Alerts.for_relay(
+                state / "alerts", cfg["api"]["alert_relay_url"], key_id=str(cfg["api"]["key_id"]), key=key
+            )
+        )
+        now = dt.datetime.now(NEW_YORK)
+        day = day or now.date()
+        calendar = None
+        for attempt in range(CONNECT_TRIES):
+            try:
+                calendar, _ = data.calendar()
+                break
+            except DataError as e:
+                log("calendar_read_failed", attempt=attempt + 1, error=e.__class__.__name__)
+                time.sleep(CONNECT_WAIT_S)
+        if calendar is None:
+            pager.fire("options-clone:calendar", "Options clone could not read the calendar", "Five tries failed.", 5)
+            pager.close()
+            return 2
+        try:
+            if calendar.session_for(day) is None:
+                journal.write("no_session", session=day.isoformat())
+                pager.close()
+                return 0
+        except CalendarError:
+            pager.fire(
+                "options-clone:calendar", "Options clone: the calendar does not cover today", "Entries are off.", 5
+            )
+            pager.close()
+            return 2
+        files_ok = True
+        macro: list[dict[str, str]] = []
+        earnings: list[dict[str, str]] = []
+        try:
+            macro = events.load_rows(config_dir / "events" / "macro_events.csv", "macro")
+            earnings = events.load_rows(config_dir / "events" / "earnings.csv", "earnings")
+        except FailClosedError as e:  # a malformed row refuses the file, and entries stay off (#725)
+            files_ok = False
+            journal.write("event_files_unreadable", codes=list(e.codes))
+        arm_at = dt.datetime.combine(day, ARM_AT, NEW_YORK)
+        while (left := (arm_at - dt.datetime.now(NEW_YORK)).total_seconds()) > 0:
+            time.sleep(min(60.0, left))
+        r = Runner(
+            day,
+            cfg,
+            lim,
+            data,
+            api,
+            gateway,
+            calendar,
+            lambda: dt.datetime.now(NEW_YORK),
+            time.sleep,
+            pager,
+            journal,
+            state,
+            clone_names.read_desk(config_dir / "options_desk.yaml"),
+            macro,
+            earnings,
+            files_ok,
+            "exits-only launch" if exits_only else None,
+            None,
+        )
+        beat.start()
+        r.arm()
+        poll = float(cfg["feeds"]["poll_s"])
+        while not r.done():
+            started = time.monotonic()
+            try:
+                r.step()
+            except Exception as e:
+                journal.write("loop_error", error=f"{e.__class__.__name__}: {str(e)[:160]}")
+            time.sleep(max(0.5, poll - (time.monotonic() - started)))
+        day_pnl, _, _ = r.pnl_view()
+        journal.write(
+            "session_end",
+            trades=sum(p.fill is not None for p in r.today()),
+            day=round(day_pnl, 2),
+            open=[p.trade_id for p in r.plans if p.active],
+        )
+        beat.stop()
+        pager.close()
+        return 0
+    finally:
+        held.close()
+
+
+def init_journal(data_dir: Path) -> int:
+    """OWNER or infra, once: create the journal's genesis line. Refused when a journal already exists."""
+    j = Journal(data_dir / "journal" / "options_clone.jsonl")
+    try:
+        j.init()
+    except FailClosedError as e:
+        print(f"init-journal refused: {','.join(e.codes)}", file=sys.stderr)
+        return 1
+    print("journal created")
+    return 0
+
+
+def reset_latch(state: Path, kind: str, reason: str, journal: Journal) -> int:
+    """OWNER: remove a loss latch. Refused while a session runs."""
+    held = lock(state)
+    if held is None:
+        print("refused: the options clone is running; reset the latch after the close", file=sys.stderr)
+        return 1
+    try:
+        p = state / "latches" / kind
+        if kind not in ("day", "week", "drawdown") or not reason.strip():
+            print("usage: reset-latch day|week|drawdown REASON", file=sys.stderr)
+            return 2
+        if not p.exists():
+            print(f"no {kind} latch")
+            return 0
+        p.unlink()
+        journal.write("latch_reset", kind=kind, reason=reason[:200])
+        print(f"{kind} latch removed")
+        return 0
+    finally:
+        held.close()

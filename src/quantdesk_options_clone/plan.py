@@ -1,0 +1,140 @@
+# Ported from trading-lab-research@96b66c09 src/wt/oms/options.py; changes: the plan record, its store and the booking only; every broker call is gone (the plan now follows intents, see intent_book.py)
+"""One plan per trade: the engine's own record of a trade, saved before an intent is sent and after every change, so a
+restart resumes from what was last true and never sends a different intent for the same decision.
+
+The clone's position is the sum of its own fills as the gateway reports them, never the account's row, so a lot the
+engine did not open is never managed (unknown positions are the gateway's to refuse, and the engine's to page).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from collections.abc import Callable
+from dataclasses import asdict, dataclass, field, fields
+from pathlib import Path
+from typing import Any
+
+ACTIVE = ("entering", "open", "exiting")
+DONE = ("closed", "cancelled", "rejected", "unresolved")
+
+
+@dataclass
+class OptionPlan:
+    trade_id: str  # <date>-O-<n>
+    date: str
+    root: str
+    symbol: str  # the OCC contract
+    side: str  # call | put
+    setup: str
+    level: str
+    level_price: float
+    invalidation: float  # the stock price whose 2-minute close ends the trade
+    next_level: float | None
+    limit: float  # the entry limit, per share
+    quoted_ask: float | None
+    quote_age_s: float | None
+    signal_bar: str  # HH:MM, the bar that completed the setup
+    state: str = "new"  # new | entering | open | exiting | closed | cancelled | rejected | unresolved
+    seq: int = 0
+    entry_id: str = ""  # the entry intent's id
+    entry_sent_at: str = ""
+    stop_price: float = 0.0  # the resting stop that rides on the entry intent
+    fill: float | None = None
+    filled_at: str = ""
+    own_qty: int = 0  # the engine's lots, from its own fills as the gateway reports them
+    protect_id: str = ""  # the latest protect intent, "" while the entry's own stop stands
+    protect_sent: int = 0  # protect intents sent for a stop that was missing
+    protect_sent_at: str = ""
+    protect_deferred: bool = False  # the gateway deferred a stop move: it is remembered there and never re-posted
+    exit_credited_id: str = ""  # the exit whose fills have been taken off own_qty, and how much
+    exit_credited_qty: int = 0
+    exit_pending_codes: list[str] = field(default_factory=list)
+    exit_ids: list[str] = field(default_factory=list)
+    exit_sent_at: str = ""
+    exit_fill: float | None = None
+    exit_at: str = ""
+    exit_reason: str = ""
+    best_bid: float | None = None  # the highest bid seen in the trade (favourable excursion)
+    worst_bid: float | None = None
+    breakeven: bool = False
+    sent_docs: dict[str, dict[str, Any]] = field(
+        default_factory=dict
+    )  # every intent sent, kept to re-post it unchanged
+    notes: list[list[Any]] = field(default_factory=list)
+    recorded: bool = False  # booked into the journal (trade_closed), exactly once
+
+    @property
+    def active(self) -> bool:
+        return self.state in ACTIVE
+
+    def pnl(self, fee_each_way: float) -> float | None:
+        """Dollars, after fees, from the fills. None until both fills exist."""
+        if self.fill is None or self.exit_fill is None:
+            return None
+        return round((self.exit_fill - self.fill) * 100 - 2 * fee_each_way, 2)
+
+    def return_on_premium(self, fee_each_way: float) -> float | None:
+        p = self.pnl(fee_each_way)
+        return None if p is None or not self.fill else round(p / (self.fill * 100 + fee_each_way), 4)
+
+
+class PlanStore:
+    """One JSON file per trade under `root`, written atomically and fsynced."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+
+    def path(self, trade_id: str) -> Path:
+        return self.root / f"plan_{trade_id}.json"
+
+    def save(self, p: OptionPlan) -> None:
+        self.root.mkdir(parents=True, exist_ok=True)
+        dst = self.path(p.trade_id)
+        tmp = dst.with_name(f".{dst.name}.tmp")
+        with tmp.open("w") as fh:
+            fh.write(json.dumps(asdict(p), indent=1, default=str))
+            fh.flush()
+            os.fsync(fh.fileno())
+        tmp.replace(dst)
+
+    def load_all(self) -> list[OptionPlan]:
+        """Every plan on disk, oldest first. A file that cannot be read raises: the runner must not guess."""
+        known = {f.name for f in fields(OptionPlan)}
+        out = []
+        for f in sorted(self.root.glob("plan_*.json")) if self.root.exists() else []:
+            raw: dict[str, Any] = json.loads(f.read_text())
+            out.append(OptionPlan(**{k: v for k, v in raw.items() if k in known}))
+        return out
+
+
+def trade_row(p: OptionPlan, fee_each_way: float) -> dict[str, Any]:
+    """A finished trade as the journal books it."""
+    return {
+        "trade_id": p.trade_id,
+        "setup": p.setup,
+        "root": p.root,
+        "side": p.side,
+        "symbol": p.symbol,
+        "state": p.state,
+        "fill": p.fill,
+        "exit_fill": p.exit_fill,
+        "exit_reason": p.exit_reason,
+        "pnl": p.pnl(fee_each_way),
+        "rop": p.return_on_premium(fee_each_way),
+        "best_bid": p.best_bid,
+        "worst_bid": p.worst_bid,
+        "counts": p.state == "closed",
+    }
+
+
+def book(p: OptionPlan, journaled: set[str], write: Callable[..., bool], fee_each_way: float) -> bool:
+    """Journal a finished trade exactly once. True once it is on the journal."""
+    if p.trade_id in journaled or p.state in ("cancelled", "rejected"):
+        return True  # booked already, or never a trade (no fill)
+    if p.state not in DONE:
+        return False
+    ok = write("trade_closed", **trade_row(p, fee_each_way))
+    if ok:
+        journaled.add(p.trade_id)
+    return ok

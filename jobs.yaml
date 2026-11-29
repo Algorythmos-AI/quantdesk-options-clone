@@ -1,0 +1,40 @@
+# Scheduled work of quantdesk-options-clone, in the shape quantdesk-infra renders into qd-*.timer units: `calendar` is a
+# systemd OnCalendar in New York time (no zone suffix), `service` is the compose service of a batch repository (`job`),
+# `args` follow the image's entry point, output goes under /data. The session job waits for its own arm time (09:25 New
+# York) and refuses to start on a closed day; a job that finds its inputs missing exits 2, never 0.
+jobs:
+  - name: radar-select
+    calendar: "Mon..Fri *-*-* 06:45:00"
+    project: options-clone
+    service: job
+    timeout_s: 6600
+    memory_max: 1G
+    args: [radar-select]
+  - name: pipeline-check-pre-open
+    calendar: "Mon..Fri *-*-* 08:55:00"
+    project: options-clone
+    service: job
+    timeout_s: 600
+    memory_max: 512M
+    args: [pipeline-check, pre-open]
+  - name: session
+    calendar: "Mon..Fri *-*-* 09:00:00"
+    project: options-clone
+    service: job
+    timeout_s: 27000
+    memory_max: 1G
+    args: [session]
+  - name: review
+    calendar: "Mon..Fri *-*-* 16:30:00"
+    project: options-clone
+    service: job
+    timeout_s: 600
+    memory_max: 512M
+    args: [review]
+  - name: pipeline-check-after-close
+    calendar: "Mon..Fri *-*-* 18:30:00"
+    project: options-clone
+    service: job
+    timeout_s: 600
+    memory_max: 512M
+    args: [pipeline-check, after-close]

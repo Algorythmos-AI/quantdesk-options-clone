@@ -1,0 +1,1202 @@
+# Ported from trading-lab-research@96b66c09 src/wt/live/runner_o.py; changes: decision logic moved to decide.py, every broker call is an intent (intent_book.py), data from market-data, focus and edition from quantdesk-api, the flat check reads the gateway's reconcile answer, the kill-file reads become a local entries_off file, the chain-broken flag reads core's ledger verification, blocking quote age, halt and shock pauses, clock skew and expiry-day rules enforced, research arms and dashboard publishing not ported
+"""The options clone's session loop: one same-day or nearest-expiry call or put at a time, by the registered rules.
+
+One session, from arm (09:25 New York) to the close. Every 10 seconds it reads the account from the gateway, the stock bars
+and the quotes of what it holds; it manages an open trade first and looks for an entry only on a 2-minute bar that has
+just finished. Its own checks run while it trades: a failed check narrows what it may do (no new entries, exits only,
+flatten) and pages, and never waits for an answer. It places no order: it posts intents (`intents.py`), and the gateway
+alone decides whether and how they reach the broker.
+
+Records: the hash-chained journal `<data>/journal/options_clone.jsonl` (arm, intents, fills, exits, trades, latches,
+feed checks, pages) and one decision line per name per finished bar in `<state>/decisions/<date>.jsonl`.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import statistics
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Final
+
+from quantdesk_core import sanitise as pg
+from quantdesk_core.clock import Calendar, ClockError, SkewMonitor, is_expiry_day
+
+from quantdesk_options_clone import chain, clone_names, decide, regime, session, setups
+from quantdesk_options_clone import levels as lv
+from quantdesk_options_clone.apiclient import Api
+from quantdesk_options_clone.halt import HaltState
+from quantdesk_options_clone.intent_book import IntentBook
+from quantdesk_options_clone.intents import AccountView, Gateway, GatewayError
+from quantdesk_options_clone.intraday import daily_raw
+from quantdesk_options_clone.journal import Journal
+from quantdesk_options_clone.limits import KINDS as LATCH_KINDS
+from quantdesk_options_clone.limits import Context, Latches, Limits, week_key
+from quantdesk_options_clone.marketdata import DataError, MarketData
+from quantdesk_options_clone.plan import OptionPlan, PlanStore, book
+from quantdesk_options_clone.regime import NEW_YORK
+
+SIDES: Final = ("call", "put")  # what a page may say about a position
+FEED_UNFIT: Final = ("quote age", "entry slippage")
+ARM_AT: Final = dt.time(9, 25)
+EXPIRY_POLICIES: Final = ("same_day", "nearest")
+LAST_MINUTE_GRACE: Final = decide.LAST_MINUTE_GRACE
+# The consolidated tape is the clone's only stock feed (market-data names it). The pre-market high and low are those of
+# 04:00 to 09:30 New York; the clone arms before 09:30, so it reads the range once more after the open, no sooner than it
+# would read any minute bar (3 s, or `feeds.bar_settle_s` when that is longer), and that read is final for the day.
+PREMARKET_FINAL_AFTER_S: Final = 3.0
+PREMARKET_MARKS: Final = ("PMKH", "PMKL")
+# A gateway or levels failure at arm is tried again this often until this long before `day.first_entry`, then paged.
+ARM_RETRY_EVERY: Final = dt.timedelta(seconds=60)
+ARM_RETRY_STOP_BEFORE: Final = dt.timedelta(minutes=2)
+EXIT_STUCK_S: Final = 300.0  # an exit that has not filled after this long is paged, never replaced while it works
+SKEW_EVERY: Final = dt.timedelta(seconds=30)
+EXIT_REASONS_DEFERRED_BY_HALT: Final = frozenset(
+    {"blind", "premium", "breakeven", "time", "chart", "next-level", "target", "stock-feed-stalled"}
+)
+
+
+def ny(t: dt.datetime) -> dt.datetime:
+    return t.astimezone(NEW_YORK)
+
+
+@dataclass
+class Name:
+    root: str
+    marks: list[setups.Mark]
+    oi: dict[str, float]  # open interest of the contracts of `expiry`
+    expiry: dt.date | None = None  # the expiry it trades today; None: the session's
+    last_bar: str = ""  # the end (HH:MM) of the last finished bar looked at
+    last_close: float | None = None  # that bar's close when it was looked at (a later change is logged)
+    revised: str = ""  # the end (HH:MM) of the last bar whose close was logged as revised
+    cooldown_until: dt.datetime | None = None
+
+
+@dataclass
+class Runner:
+    day: dt.date
+    cfg: Mapping[str, Any]
+    lim: Limits
+    data: MarketData
+    api: Api
+    gateway: Gateway
+    calendar: Calendar
+    now: Callable[[], dt.datetime]
+    sleep: Callable[[float], None]
+    pager: Any
+    journal: Journal
+    state: Path
+    desk: Sequence[str] = ()
+    macro: Sequence[Mapping[str, Any]] = ()
+    earnings: Sequence[Mapping[str, Any]] = ()
+    event_files_ok: bool = True
+    exits_only: str | None = None
+    hc: Any = None
+    names: dict[str, Name] = field(default_factory=dict)
+    plans: list[OptionPlan] = field(default_factory=list)
+    journaled: set[str] = field(default_factory=set)
+    account_holds: set[str] = field(default_factory=set)
+    off: dict[str, str] = field(default_factory=dict)  # why entries are off for the rest of the session
+    quote_ages: list[tuple[dt.datetime, float]] = field(default_factory=list)
+    mark_seen: dict[str, tuple[float, dt.datetime]] = field(default_factory=dict)
+    gateway_faults: int = 0
+    gateway_down_since: dt.datetime | None = None
+    last_bid: dict[str, float] = field(default_factory=dict)
+    last_ref: dict[str, float] = field(default_factory=dict)
+    paged_exit: set[str] = field(default_factory=set)
+    verified: bool = False
+    sending: str = ""
+    paged_critical: bool = False
+    names_source: str | None = None
+    arm_failed: dict[str, Exception] = field(default_factory=dict)
+    arm_tries: int = 0
+    next_arm_try: dt.datetime | None = None
+    arm_gave_up: bool = False
+    pm_final: bool = False
+    pm_paged: bool = False
+    acct: AccountView | None = None
+    halts: dict[str, HaltState | None] = field(default_factory=dict)
+    transient_off: dict[str, str] = field(default_factory=dict)
+    last_skew_at: dt.datetime | None = None
+    exit_held: set[str] = field(default_factory=set)
+
+    def __post_init__(self) -> None:
+        self.session = self.day.isoformat()
+        cal_day = self.calendar.session_for(self.day)  # CalendarError outside the covered range (M4): no guess
+        self.cal_day = cal_day
+        half = None if cal_day is None else cal_day.half_day
+        self.ck = session.clock(self.session, self.cfg["day"], half)
+        self.store = PlanStore(self.state / "plans")
+        self.latches = Latches(self.state / "latches")
+        self.fee = float(self.cfg["costs"]["fee_per_contract_each_way"])
+        self.book = IntentBook(self.gateway, self.store, self.lim, self.context, self.now, self.cfg, self.day)
+        self.policy = str(self.cfg["names"].get("expiry", "same_day"))
+        if self.policy not in EXPIRY_POLICIES:
+            raise ValueError(f"names.expiry: {self.policy!r} is not one of {EXPIRY_POLICIES}")
+        self.skew = SkewMonitor(max_s=float(self.cfg["feeds"]["max_skew_s"]), max_age_s=SKEW_EVERY.total_seconds() * 4)
+        self.write = self.journal.write
+
+    # ---- helpers -----------------------------------------------------------------------------
+    def today(self) -> list[OptionPlan]:
+        return [p for p in self.plans if p.date == self.session]
+
+    def fire(self, key: str, title: str, msg: str, prio: int = 4) -> None:
+        """Page once per key and session: the key carries the New York date, because core's alert state keeps a key
+        firing until it is resolved and nothing here resolves one (a bare key would page once, ever)."""
+        self.pager.fire(f"options-clone:{key}:{self.session}", title, msg, prio)
+
+    def page(self, key: str, title: str, msg: str, prio: int = 4) -> None:
+        self.fire(key, title, msg, prio)
+        self.write("page", key=key, title=title)
+
+    def decision(self, rec: dict[str, Any]) -> None:
+        p = self.state / "decisions" / f"{self.session}.jsonl"
+        try:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            with p.open("a") as fh:
+                fh.write(json.dumps(rec, default=str) + "\n")
+        except OSError:
+            pass
+
+    @property
+    def entries_off_path(self) -> Path:
+        return self.state / "entries_off"
+
+    def entries_off_file(self) -> bool:
+        """The local entries-off file: any content or none, its presence turns new entries off. The kill states are the
+        gateway's; this is the engine's own switch (the owner or a runbook touches it)."""
+        return self.entries_off_path.exists()
+
+    def expiry_day(self, symbol: str) -> bool:
+        c = chain.parse_occ(symbol)
+        return c is not None and is_expiry_day(c.expiry, self.day, self.calendar)
+
+    def flatten_for(self, p: OptionPlan) -> dt.datetime:
+        return decide.flatten_at(self.ck, self.expiry_day(p.symbol))
+
+    def pnl_view(self) -> tuple[float, float, float]:
+        """(today's dollars incl. the open trade's mark, this week's, the distance from the high-water mark)."""
+        closed = sorted(
+            (p for p in self.plans if p.state == "closed" and p.pnl(self.fee) is not None), key=lambda p: p.exit_at
+        )
+        open_now = sum(
+            (self.last_bid[p.trade_id] - p.fill) * 100 - self.fee
+            for p in self.plans
+            if p.state in ("open", "exiting") and p.fill is not None and p.trade_id in self.last_bid
+        )
+        day = sum(p.pnl(self.fee) or 0.0 for p in closed if p.date == self.session) + open_now
+        wk = week_key(self.day)
+        week = sum(p.pnl(self.fee) or 0.0 for p in closed if week_key(dt.date.fromisoformat(p.date)) == wk) + open_now
+        cum, peak = 0.0, 0.0
+        for p in closed:
+            cum += p.pnl(self.fee) or 0.0
+            peak = max(peak, cum)
+        return day, week, cum + open_now - peak
+
+    def losing_streak(self) -> tuple[int, dt.datetime | None]:
+        done = sorted((p for p in self.today() if p.state == "closed"), key=lambda p: p.exit_at)
+        n, last = 0, None
+        for p in reversed(done):
+            if (p.pnl(self.fee) or 0.0) < 0:
+                n += 1
+                last = last or dt.datetime.fromisoformat(p.exit_at)
+            else:
+                break
+        return n, last
+
+    def all_off(self) -> dict[str, str]:
+        return {**self.off, **self.transient_off}
+
+    def context(self) -> Context:
+        today = self.today()
+        filled = [p for p in today if p.fill is not None]
+        attempts: dict[str, int] = {}
+        for p in filled:
+            attempts[p.root] = attempts.get(p.root, 0) + 1
+        off = self.all_off()
+        return Context(
+            now=self.now(),
+            names_today=set(self.names),
+            entries_today=len(filled),
+            attempts=attempts,
+            orders_today=sum(p.seq for p in today),
+            open_positions=sum(p.state in ("open", "exiting") for p in self.plans),
+            unknown_outstanding=any(p.state == "entering" and p.trade_id != self.sending for p in self.plans),
+            account_holds=set(self.account_holds),
+            entries_off_file=self.entries_off_file(),
+            latched=self.latches.active(self.day),
+            entries_off="; ".join(sorted(set(off.values()))) or None,
+            market_open=self.ck.open <= self.now() < self.ck.close,
+            last_entry=self.last_entry_for_names(),
+        )
+
+    def last_entry_for_names(self) -> dt.datetime:
+        return self.ck.last_entry
+
+    # ---- arm ---------------------------------------------------------------------------------
+    def arm(self) -> bool:
+        """Verify the evidence, reconcile with the gateway, book anything finished, choose today's names, mark their
+        levels. False: no entries today (exits are still managed by `step`)."""
+        breaks = self.journal.broken()
+        if breaks:  # the journal's chain is broken: core's verification result turns entries off (#717)
+            self.off["evidence-chain"] = "evidence chain broken"
+            self.page(
+                "chain-broken",
+                "Options clone: journal chain broken",
+                f"{pg.count(len(breaks))} break(s); entries are off.",
+                5,
+            )
+        try:
+            self.plans = self.store.load_all()
+        except (OSError, ValueError, TypeError) as e:
+            self.off["plans"] = "plans unreadable"
+            self.page("plans-unreadable", "Options clone: plan files unreadable", pg.exc_name(e), 5)
+            return False
+        self.journaled = self.journal.booked_trades()
+        for p in self.plans:
+            if not p.recorded and book(p, self.journaled, self.write, self.fee):
+                p.recorded = True
+                self.store.save(p)
+        if self.exits_only:
+            self.off["exits-only"] = self.exits_only
+        if not self.event_files_ok:
+            self.off["events"] = "event files unreadable"
+        if self.entries_off_file():
+            self.off["entries-off-file"] = "entries-off file"
+        bad = calendar_disagreements(self.calendar, self.day)
+        if bad:
+            self.off["calendar"] = "calendar differs from the broker's"
+            self.page(
+                "calendar",
+                "Options clone: calendar differs",
+                f"{pg.count(len(bad))} day(s) differ from the broker's.",
+                5,
+            )
+        if self.journal.failed:
+            self.off["journal"] = "journal write failed"
+        self.arm_tries = 1
+        self.next_arm_try = self.now() + ARM_RETRY_EVERY
+        if self.connect_at_arm():
+            self.finish_arm()
+        if self.arm_failed and self.now() >= self.arm_deadline():
+            self.give_up_arm()
+        return not self.all_off()
+
+    def connect_at_arm(self) -> bool:
+        """Read the account from the gateway, resolve the loaded plans by id, and check the clock. False, with
+        `off["gateway"]` set and the failure kept for `retry_arm`, when the gateway cannot be reached."""
+        try:
+            self.acct = self.gateway.account()
+            self.book.reconcile_plans(self.plans)
+            self.observe_skew(force=True)
+        except (GatewayError, DataError) as e:
+            self.off["gateway"] = "gateway unreachable at arm"
+            self.arm_failed["gateway"] = e
+            print(json.dumps({"event": "gateway_unreachable_at_arm", "error": e.__class__.__name__}), flush=True)
+            return False
+        a = self.acct
+        self.account_holds = a.held()
+        if not a.ledger_ok:
+            self.off["evidence-chain"] = "evidence chain broken"
+            self.page("chain-broken", "Options clone: gateway journal chain broken", "Entries are off.", 5)
+        if not a.ok:
+            self.off["reconcile"] = "reconcile mismatch"
+        stock = [x for x in a.positions if x.asset_class == "stock" and x.qty]
+        if stock or a.unknown_positions:
+            self.off["position-at-arm"] = "a position no plan knows"
+            self.page(
+                "flatten-required",
+                "Options clone: a position no plan knows",
+                "Entries are off today. See docs/runbooks/options-clone.md.",
+                5,
+            )
+        return True
+
+    def observe_skew(self, force: bool = False) -> None:
+        """The host clock against the broker's, read from market-data. Over `feeds.max_skew_s` (or unread) entries are
+        off until it is back inside: a transient block, never a latch."""
+        now = self.now()
+        if not force and self.last_skew_at is not None and now - self.last_skew_at < SKEW_EVERY:
+            return
+        self.last_skew_at = now
+        try:
+            _, broker_time = self.data.calendar()
+            self.skew.observe(broker_time, now)
+        except ClockError:
+            if "clock-skew" not in self.transient_off:
+                self.write("clock_skew", limit_s=float(self.cfg["feeds"]["max_skew_s"]))
+                self.pager.fire(
+                    "options-clone:clock-skew",
+                    "Options clone: clock skew",
+                    "Entries are off until the clocks agree.",
+                    4,
+                )
+            self.transient_off["clock-skew"] = "clock skew over the limit"
+            return
+        except DataError:
+            self.transient_off["clock-skew"] = "clock not comparable"
+            return
+        self.transient_off.pop("clock-skew", None)
+
+    def finish_arm(self) -> None:
+        """Mark today's names and write the armed line: once, after the gateway part of arm has succeeded."""
+        self.prepare()
+        a = self.acct
+        self.write(
+            "armed",
+            session=self.session,
+            names=sorted(self.names),
+            off=sorted(self.all_off()),
+            armed=a.armed if a else None,
+            plans_open=[p.trade_id for p in self.plans if p.active],
+            half_day=self.ck.half_day,
+        )
+        if self.hc is not None:
+            self.hc.ping_async("qd-options-clone-armed", "", f"names {len(self.names)}")
+
+    def arm_deadline(self) -> dt.datetime:
+        return self.ck.first_entry - ARM_RETRY_STOP_BEFORE
+
+    def retry_arm(self, now: dt.datetime) -> None:
+        """Try again what failed at arm: once a minute until `arm_deadline`, only the part that failed, never re-reading or
+        re-booking a plan. A success removes only the off-switch the failure set; still failing at the deadline, one page
+        and entries stay off for the day."""
+        if not self.arm_failed or self.arm_gave_up or self.next_arm_try is None or now < self.next_arm_try:
+            return
+        before_failed, before_off = dict(self.arm_failed), dict(self.off)
+        try:
+            self.arm_tries += 1
+            self.next_arm_try = now + ARM_RETRY_EVERY
+            was = sorted(self.arm_failed)
+            if "gateway" in self.arm_failed:
+                del self.arm_failed["gateway"]
+                self.off.pop("gateway", None)
+                if self.connect_at_arm():
+                    self.finish_arm()
+            elif "levels" in self.arm_failed:
+                del self.arm_failed["levels"]
+                self.off.pop("levels", None)
+                self.prepare()
+            back = [k for k in was if k not in self.arm_failed]
+            if back:
+                self.write(
+                    "arm_retry",
+                    tries=self.arm_tries,
+                    recovered=back,
+                    still=sorted(self.arm_failed),
+                    names=sorted(self.names),
+                    off=sorted(self.all_off()),
+                )
+            if self.arm_failed and now >= self.arm_deadline():
+                self.give_up_arm()
+        except Exception as e:
+            for k, v in before_failed.items():
+                self.arm_failed.setdefault(k, v)
+                self.off.setdefault(k, before_off.get(k, "failure at arm"))
+            self.write("arm_retry_fault", error=e.__class__.__name__)
+            self.give_up_arm()
+
+    def give_up_arm(self) -> None:
+        self.arm_gave_up = True
+        self.write(
+            "arm_retry",
+            tries=self.arm_tries,
+            recovered=[],
+            still=sorted(self.arm_failed),
+            names=sorted(self.names),
+            off=sorted(self.all_off()),
+            gave_up=True,
+        )
+        if "gateway" in self.arm_failed:
+            self.page(
+                "arm-gateway",
+                "Options clone: gateway unreachable at arm",
+                f"{pg.exc_name(self.arm_failed['gateway'])}; entries are off today.",
+                4,
+            )
+        if "levels" in self.arm_failed:
+            self.page("levels", "Options clone: no levels today", pg.exc_name(self.arm_failed["levels"]), 4)
+
+    def expiry_for(self, root: str) -> tuple[dt.date | None, dict[str, float]]:
+        """The expiry `root` trades today and its contracts' open interest, or (None, {}) if it has none. Today's when one
+        is listed; under `nearest`, otherwise the first listed within `names.nearest_within_days`."""
+        oi = self.data.contracts(root, self.day)
+        if oi:
+            return self.day, oi
+        if self.policy != "nearest":
+            return None, {}
+        last = self.day + dt.timedelta(days=int(self.cfg["names"]["nearest_within_days"]))
+        listed = self.data.contracts(root, self.day + dt.timedelta(days=1), last)
+        by_expiry: dict[dt.date, dict[str, float]] = {}
+        for sym, n in listed.items():
+            c = chain.parse_occ(sym)
+            if c is not None and c.root == root and self.day < c.expiry <= last:
+                by_expiry.setdefault(c.expiry, {})[sym] = n
+        if not by_expiry:
+            return None, {}
+        first = min(by_expiry)
+        return first, by_expiry[first]
+
+    def prepare(self) -> None:
+        """Today's names: the focus names that can be traded today (an expiry under `names.expiry`, readable levels), then
+        the standing names, topped up from `names.top_up` in order until at least `names.min_names` can be traded."""
+        focus, edition = self.api.focus()
+        cfg_n = self.cfg["names"]
+        cap = int(cfg_n["max_names"])
+        focus, off_desk = clone_names.on_desk(focus, self.desk)  # only the desk's names; an unreadable desk leaves none
+        wanted, source = session.names(focus, edition, self.session, cfg_n["fallback"], cap)
+        off_desk = off_desk if edition == self.session else []
+        standing = [r for r in dict.fromkeys(str(x).upper() for x in cfg_n.get("standing", [])) if r not in wanted]
+        wanted = [*wanted, *standing]  # outside the cap: a standing name never displaces a focus name
+        top_up = [r for r in cfg_n.get("top_up", []) if r not in wanted]
+        start = dt.datetime.combine(self.day - dt.timedelta(days=420), dt.time(0), dt.UTC)
+        end = dt.datetime.combine(self.day, dt.time(0), dt.UTC) - dt.timedelta(seconds=1)
+        every = list(dict.fromkeys([*wanted, *top_up]))
+        try:
+            daily = self.data.daily(every, start, end)
+            pre_start = dt.datetime.combine(self.day, dt.time(4, 0), NEW_YORK)
+            pre = self.data.minutes(every, pre_start, min(self.now(), self.ck.open))
+        except DataError as e:
+            self.off["levels"] = "levels unavailable"
+            self.arm_failed["levels"] = e  # retried until arm_deadline, paged there
+            return
+        dropped: dict[str, str] = {}
+        ed = self.api.edition(self.day)
+        from_edition = (
+            {str(x.get("symbol")): x for x in (ed or {}).get("tickers") or [] if isinstance(x, Mapping)}
+            if isinstance(ed, Mapping) and ed.get("session") == self.session
+            else {}
+        )
+        level_source: dict[str, str] = {}
+        level_diffs: dict[str, list[str]] = {}
+        expiries: dict[str, str] = {}
+
+        def add(root: str) -> bool:
+            try:
+                expiry, oi = self.expiry_for(root)
+                if expiry is None:
+                    dropped[root] = (
+                        "no same-day expiry"
+                        if self.policy == "same_day"
+                        else f"no expiry within {cfg_n['nearest_within_days']} days"
+                    )
+                    return False
+                loaded = lv.load_ibkr(daily_raw([b for b in daily.get(root, []) if isinstance(b, dict)]))
+                if loaded.problems or not loaded.bars:
+                    dropped[root] = "daily bars"
+                    return False
+                own = lv.levels_for(loaded.bars, self.session)
+                theirs = session.levelset_from_edition(from_edition[root]) if root in from_edition else None
+                levels = theirs or own
+                level_source[root] = "edition" if theirs else "tape"
+                if theirs:  # the cross-check the edition asks for, journaled
+                    mine = {x.name: x.price for x in own["levels"]}
+                    level_diffs[root] = [
+                        f"{x.name} {round(x.price, 2)} vs {round(mine[x.name], 2)}"
+                        for x in theirs["levels"]
+                        if x.name in self.cfg["levels"]["names"]
+                        and x.name in mine
+                        and abs(x.price - mine[x.name]) > 0.05
+                    ]
+                pm = (
+                    session.premarket_range(pre.get(root, []), self.day)
+                    if self.cfg["levels"].get("premarket")
+                    else None
+                )
+                marks = session.marks(levels, self.cfg["levels"]["names"], self.cfg["levels"]["strong"], pm)
+                self.names[root] = Name(root, marks, oi, expiry)
+                expiries[root] = expiry.isoformat()
+                return True
+            except (ValueError, TypeError, KeyError, DataError) as e:
+                dropped[root] = e.__class__.__name__
+                return False
+
+        for root in wanted:
+            add(root)
+        topped: list[str] = []
+        for root in top_up:
+            if len(self.names) >= min(int(cfg_n.get("min_names", 0)), cap):
+                break
+            if add(root):
+                topped.append(root)
+        if topped:
+            source = f"{source}+top-up"
+        self.names_source = source
+        self.write(
+            "names",
+            source=source,
+            names=sorted(self.names),
+            dropped=dropped,
+            topped_up=topped,
+            off_desk=off_desk,
+            standing=[r for r in standing if r in self.names],
+            policy=self.policy,
+            expiries=expiries,
+            level_source=level_source,
+            level_diffs={k: v for k, v in level_diffs.items() if v},
+        )
+        if not self.names:
+            self.off["names"] = "no name to trade"
+
+    # ---- one poll ----------------------------------------------------------------------------
+    def read_account(self, now: dt.datetime) -> dict[str, float] | None:
+        """The account from the gateway. None when it cannot be read (the poll then only counts the fault)."""
+        try:
+            self.acct = self.gateway.account()
+        except GatewayError:
+            self.gateway_faults += 1
+            self.gateway_down_since = self.gateway_down_since or now
+            if self.gateway_faults == 3:
+                self.page("gateway", "Options clone: gateway unreachable", "Three polls in a row.", 4)
+            if any(p.state in ("open", "exiting") for p in self.plans) and now - self.gateway_down_since > dt.timedelta(
+                minutes=5
+            ):
+                self.critical("gateway unreachable for five minutes with a position open")
+            return None
+        if self.gateway_down_since is not None:
+            self.write("gateway_back")
+        self.gateway_faults, self.gateway_down_since = 0, None
+        self.account_holds = self.acct.held()
+        if not self.acct.ledger_ok:
+            self.off["evidence-chain"] = "evidence chain broken"
+        if self.acct.kill_state > 0 or self.acct.kill_unreadable:
+            self.transient_off["kill"] = "kill state on"  # the gateway's kill states are its own; entries wait for them
+        else:
+            self.transient_off.pop("kill", None)
+        if (
+            self.acct.entries_off_codes
+        ):  # a pause that ends by itself (ENTITLEMENT_LOST, PAGE_LOST): not a disarm, not a latch
+            self.transient_off["gateway-pause"] = "entries paused: " + ",".join(self.acct.entries_off_codes)
+        else:
+            self.transient_off.pop("gateway-pause", None)
+        if self.acct.armed:
+            self.transient_off.pop("not-armed", None)
+        else:
+            self.transient_off["not-armed"] = "gateway not armed"
+        return self.acct.marks()
+
+    def step(self) -> None:
+        now = self.now()
+        self.retry_arm(now)  # first: it must run while the gateway is still down
+        marks = self.read_account(now)
+        if marks is None:
+            return
+        self.observe_skew()
+        if self.journal.failed:
+            self.off["journal"] = "journal write failed"  # H4: entries stop until the journal is back; exits go on
+        for sym, px in marks.items():
+            if self.mark_seen.get(sym, (None, now))[0] != px:
+                self.mark_seen[sym] = (px, now)
+        self.read_halts()
+        self.finalise_premarket(now)
+        bars, tapes, stalled = self.read_tape(now)
+        for p in [p for p in self.plans if p.active]:
+            self.manage(p, now, bars, tapes, stalled)
+        day_pnl, week_pnl, from_peak = self.pnl_view()
+        latched = self.latches.check(self.day, now, self.lim, day_pnl, week_pnl, from_peak)
+        if latched and "latch" not in self.off:
+            self.off["latch"] = f"{latched} latch"
+            self.write(
+                "latched", kind=latched, day=round(day_pnl, 2), week=round(week_pnl, 2), from_peak=round(from_peak, 2)
+            )
+            self.pager.fire(
+                f"options-clone:latched-{latched}",
+                "Options clone latched",
+                f"The {pg.word(latched, LATCH_KINDS, 'loss')} loss latch is on; no new entries.",
+                4,
+            )
+        if now >= self.ck.verify_flat and not self.verified:
+            self.verify(now)
+        if now >= self.ck.critical:
+            held = [p for p in self.plans if p.state in ("open", "exiting")]
+            if held:
+                self.critical(f"{pg.count(len(held))} position still open at {pg.hhmm(self.ck.critical)}")
+        if self.ck.first_entry <= now <= self.ck.last_entry:
+            if self.pm_final:
+                self.look_for_entries(now, bars, tapes, stalled)
+            elif not self.pm_paged:  # a failed data read: no entry on levels that are not final
+                self.pm_paged = True
+                self.write("premarket_unavailable")
+                self.page(
+                    "premarket-unavailable",
+                    "Options clone: pre-market levels unavailable",
+                    "The 04:00 to 09:30 range could not be read. No entries until it is.",
+                    4,
+                )
+
+    def read_halts(self) -> None:
+        """The halt state of every name traded or held, once per poll. A name whose state cannot be read is unknown:
+        entries in it stay off; an exit in it is still tried."""
+        roots = set(self.names) | {p.root for p in self.plans if p.active}
+        for root in roots:
+            try:
+                self.halts[root] = self.data.halt(root)
+            except DataError:
+                self.halts[root] = None
+
+    def critical(self, why: str) -> None:
+        if not self.paged_critical:
+            self.paged_critical = True
+            self.page(
+                "flatten-required",
+                "Options clone: FLATTEN REQUIRED",
+                why + ". Close it by hand in the Alpaca app (docs/runbooks/options-clone.md).",
+                5,
+            )
+
+    def finalise_premarket(self, now: dt.datetime) -> None:
+        """Once, after the open, replace each name's pre-market high and low with those of the whole 04:00 to 09:30 range.
+        A failed read is tried again at the next poll and no entry is looked for until one succeeds; a name with no
+        pre-market bar is left without those two marks, and the journal says so."""
+        if self.pm_final:
+            return
+        if not self.cfg["levels"].get("premarket") or not self.names:
+            self.pm_final = True
+            return
+        wait = max(float(self.cfg["feeds"].get("bar_settle_s", 0.0)), PREMARKET_FINAL_AFTER_S)
+        if now < self.ck.open + dt.timedelta(seconds=wait):
+            return
+        roots = sorted(self.names)
+        try:
+            pre = self.data.minutes(roots, dt.datetime.combine(self.day, dt.time(4, 0), NEW_YORK), self.ck.open)
+        except DataError:
+            return
+        found: dict[str, list[float] | None] = {}
+        minutes: dict[str, int] = {}
+        for root in roots:
+            rows = [r for r in pre.get(root, []) if isinstance(r, Mapping)]
+            pm = session.premarket_range(rows, self.day)
+            nm = self.names[root]
+            kept = [m for m in nm.marks if m.name not in PREMARKET_MARKS]
+            if pm is not None:
+                kept += [setups.Mark(PREMARKET_MARKS[0], pm[0], False), setups.Mark(PREMARKET_MARKS[1], pm[1], False)]
+            nm.marks = sorted(kept, key=lambda m: m.price)
+            found[root] = [round(pm[0], 4), round(pm[1], 4)] if pm is not None else None
+            minutes[root] = len(rows)
+        self.pm_final = True
+        self.write("premarket", window="04:00-09:30", high_low=found, minutes=minutes)
+
+    def read_tape(self, now: dt.datetime) -> tuple[dict[str, list[regime.Bar]], dict[str, regime.Tape], set[str]]:
+        roots = sorted(set(self.names) | {"SPY"})
+        bars: dict[str, list[regime.Bar]] = {}
+        tapes: dict[str, regime.Tape] = {}
+        stalled: set[str] = set()
+        if now < self.ck.open:
+            return bars, tapes, stalled
+        try:
+            rows = self.data.minutes(roots, self.ck.open, now)
+        except DataError:
+            return bars, tapes, set(roots)
+        b = self.cfg["bars"]
+        stall = dt.timedelta(seconds=float(self.cfg["feeds"]["bar_stall_s"]))
+        settle = dt.timedelta(seconds=float(self.cfg["feeds"].get("bar_settle_s", 0.0)))
+        for root in roots:
+            ms = regime.minute_bars(rows.get(root, []), self.day)
+            if settle:
+                ms = [m for m in ms if m.end + settle <= now]
+            if not ms or now - ms[-1].end > stall:
+                stalled.add(root)
+            two = regime.resample(ms, int(b["minutes"]), now, LAST_MINUTE_GRACE)
+            bars[root] = two
+            t = regime.read(
+                two,
+                int(b["atr_period"]),
+                int(b["ema_fast"]),
+                int(b["ema_slow"]),
+                float(self.cfg["gates"]["shock_bar_atr"]),
+            )
+            if t is not None:
+                tapes[root] = t
+        return bars, tapes, stalled
+
+    # ---- managing a trade --------------------------------------------------------------------
+    def manage(
+        self,
+        p: OptionPlan,
+        now: dt.datetime,
+        bars: Mapping[str, list[regime.Bar]],
+        tapes: Mapping[str, regime.Tape],
+        stalled: set[str],
+    ) -> None:
+        try:
+            if p.state == "entering":
+                self.book.sync_entry(p)
+                if p.state == "entering" and now >= self.entry_deadline(p) + dt.timedelta(seconds=30):
+                    if self.book.entry_overrun(p):
+                        self.page(
+                            "entry-overrun",
+                            "Options clone: an entry is still working",
+                            "Past its time to live; entries stay off until it ends.",
+                            4,
+                        )
+                if p.state == "open":
+                    self.on_fill(p)
+                elif p.state in ("cancelled", "rejected"):
+                    self.write("entry_unfilled", trade_id=p.trade_id, state=p.state)
+                return
+            failed = self.book.sync_open(p)
+            if p.state == "closed":
+                self.finish(p)
+                return
+            if p.fill is None:
+                return
+            bid, age = self.bid(p, now)
+            if bid is not None:
+                self.last_bid[p.trade_id] = bid
+                self.last_ref[p.trade_id] = bid
+                p.best_bid = max(p.best_bid or bid, bid)
+                p.worst_bid = min(p.worst_bid if p.worst_bid is not None else bid, bid)
+                if not p.breakeven and p.best_bid >= p.fill * (
+                    1 + float(self.cfg["exits"]["breakeven_after_pct"]) / 100
+                ):
+                    p.breakeven = True
+                    self.write("breakeven", trade_id=p.trade_id)
+                self.store.save(p)
+            if failed:
+                self.pager.fire(
+                    f"options-clone:protect-failed-{p.trade_id}",
+                    "Options clone: stop could not be rested",
+                    "The position is being closed.",
+                    5,
+                )
+                self.write("protect_failed", trade_id=p.trade_id)
+            reason = failed or self.exit_reason(
+                p, now, bid, age, bars.get(p.root, []), tapes.get(p.root), p.root in stalled
+            )
+            if reason or p.state == "exiting":
+                self.exit(p, reason or p.exit_reason or "retry", now, bid)
+        except GatewayError as e:
+            self.write("manage_fault", trade_id=p.trade_id, error=str(e)[:80])
+
+    def entry_deadline(self, p: OptionPlan) -> dt.datetime:
+        h, m = (int(x) for x in p.signal_bar.split(":"))
+        ttl = int(self.cfg["order"]["entry_ttl_bars"]) * int(self.cfg["bars"]["minutes"])
+        return dt.datetime.combine(self.day, dt.time(h, m), NEW_YORK) + dt.timedelta(minutes=ttl)
+
+    def on_fill(self, p: OptionPlan) -> None:
+        slip = None if not p.quoted_ask or p.fill is None else round((p.fill - p.quoted_ask) / p.quoted_ask * 100, 2)
+        self.write(
+            "filled",
+            trade_id=p.trade_id,
+            symbol=p.symbol,
+            setup=p.setup,
+            side=p.side,
+            fill=p.fill,
+            quoted_ask=p.quoted_ask,
+            slippage_pct=slip,
+        )
+        self.pager.fire(
+            f"options-clone:entry-{p.trade_id}",
+            "Options clone entered",
+            f"A {pg.word(p.side, SIDES, 'option')} entry filled. The journal's filled record and the plan file have the name, the setup and the level.",
+            3,
+        )
+        if p.fill is not None and p.fill > float(self.cfg["contract"]["max_ask"]) + 1e-9:
+            self.off["fill-over-cap"] = "a fill above the premium cap"
+            self.exit(p, "operational", self.now(), p.fill)
+        self.check_feed_fit()
+
+    def bid(self, p: OptionPlan, now: dt.datetime) -> tuple[float | None, float | None]:
+        """The price a seller gets now, and its age in seconds: the live quote's bid when fresh (not older than
+        `feeds.quote_max_age_s`, not stamped ahead of the clock: #725), else the gateway's position mark when it moved
+        recently."""
+        try:
+            raw = self.data.quotes([p.symbol])
+        except DataError:
+            raw = {}
+        q = next(iter(chain.parse_snapshots(raw)), None)
+        age = q.age_s(now) if q is not None else None
+        if q is not None and q.bid is not None and age is not None:
+            self.quote_ages.append((now, age))
+            if q.fresh(now, float(self.cfg["feeds"]["quote_max_age_s"])):
+                return q.bid, max(age, 0.0)
+        seen = self.mark_seen.get(p.symbol)
+        if seen is not None:
+            m_age = (now - seen[1]).total_seconds()
+            usable = (
+                age if age is not None and age >= -chain.FUTURE_QUOTE_S else None
+            )  # a future-dated quote has no age
+            return seen[0], m_age if usable is None else min(max(usable, 0.0), m_age)
+        return None, None
+
+    def exit_reason(
+        self,
+        p: OptionPlan,
+        now: dt.datetime,
+        bid: float | None,
+        age: float | None,
+        bars: Sequence[regime.Bar],
+        tape: regime.Tape | None,
+        stalled: bool,
+    ) -> str | None:
+        """The first exit rule that applies, in the registered order."""
+        assert p.fill is not None
+        day_pnl, _, _ = self.pnl_view()
+        return decide.exit_reason(
+            decide.ExitInputs(
+                now,
+                p.side,
+                p.fill,
+                dt.datetime.fromisoformat(p.filled_at),
+                p.breakeven,
+                p.invalidation,
+                p.next_level,
+                bid,
+                age,
+                bars,
+                tape,
+                stalled,
+                day_pnl,
+                self.lim.day_loss_latch,
+                self.flatten_for(p),
+            ),
+            self.cfg,
+        )
+
+    def exit(self, p: OptionPlan, reason: str, now: dt.datetime, bid: float | None) -> None:
+        h = self.halts.get(p.root)
+        if h is not None and h.halted and reason != "flatten":
+            # Nothing exits into a halt: the resting stop stays, and the exit is tried again once it resumes (collared).
+            if p.trade_id not in self.exit_held:
+                self.exit_held.add(p.trade_id)
+                self.write("exit_held_halt", trade_id=p.trade_id, reason=reason)
+            return
+        self.exit_held.discard(p.trade_id)
+        ref = bid if bid is not None else self.last_ref.get(p.trade_id) or (self.mark_seen.get(p.symbol) or (None,))[0]
+        held = None
+        if self.acct is not None:
+            held = sum(x.qty for x in self.acct.positions if x.symbol == p.symbol)
+        done = self.book.exit_now(p, reason, ref, held, self.expiry_day(p.symbol), blind=bid is None)
+        tries = len(p.exit_ids)
+        if done:
+            self.finish(p)
+            return
+        waited = (now - dt.datetime.fromisoformat(p.exit_sent_at)).total_seconds() if p.exit_sent_at else 0.0
+        if p.trade_id not in self.paged_exit and (tries >= 3 or waited >= EXIT_STUCK_S):
+            self.paged_exit.add(p.trade_id)
+            self.book.note(p, "exit-failed-paged")
+            self.page(
+                "exit-failed",
+                "Options clone: an exit has not filled",
+                f"A {pg.word(p.side, SIDES, 'option')} exit: {pg.count(tries)} tries. The plan file names the position.",
+                4,
+            )
+
+    def finish(self, p: OptionPlan) -> None:
+        if book(p, self.journaled, self.write, self.fee):  # first: the pages below point at this record
+            p.recorded = True
+            self.store.save(p)
+        if p.state == "unresolved":
+            self.page(
+                "lot-taken-by-hand",
+                "Options clone: a lot was sold by hand",
+                "The account holds less of one name than the engine bought. Booked as unresolved; the journal's trade_closed record and its plan file name it.",
+                4,
+            )
+        rop = p.return_on_premium(self.fee)
+        self.pager.fire(
+            f"options-clone:exit-{p.trade_id}",
+            "Options clone exited",
+            f"A {pg.word(p.side, SIDES, 'option')} position closed"
+            + ("" if rop is None else f", {pg.pct(rop)} on premium")
+            + ". The journal's trade_closed record has the name and the reason.",
+            3,
+        )
+        if p.state == "closed" and (p.pnl(self.fee) or 0.0) < 0 and p.root in self.names:
+            self.names[p.root].cooldown_until = self.now() + dt.timedelta(
+                minutes=float(self.cfg["day"]["name_cooldown_after_loss_min"])
+            )
+
+    def verify(self, now: dt.datetime) -> None:
+        """The flat check (#717): the account's own word, from the gateway's reconcile answer, never the plans alone. A
+        plan that could not be loaded, or a fill no plan saw, must never read as flat; an account that cannot be read is
+        not flat. On an expiry day anything still held is sent as a do-not-exercise flatten (H8)."""
+        self.verified = True
+        own = {p.symbol for p in self.plans if p.state in ("open", "exiting", "entering")}
+        held = own & self.account_holds
+        account: set[str] | None
+        clean: bool | None = None
+        try:
+            self.acct = self.gateway.account()
+            account = self.acct.held() | set(self.acct.unknown_positions)
+            clean = self.gateway.reconcile().clean  # the gateway's own reconcile verdict against the broker (#717)
+        except GatewayError:
+            account = None  # unread is unknown, never "flat"
+        unplanned = sorted(account - own) if account is not None else []
+        flat = not own and account is not None and not unplanned and clean is True
+        self.write(
+            "verify_flat",
+            flat=flat,
+            own_open=sorted(own),
+            held=sorted(held),
+            unplanned=len(unplanned),
+            account_read=account is not None,
+            reconcile_clean=clean,
+        )
+        for p in self.plans:
+            if p.state in ("open", "exiting") and self.expiry_day(p.symbol):
+                self.exit(p, "flatten", now, self.last_bid.get(p.trade_id))  # a do-not-exercise flatten intent (H8)
+        if own:
+            self.page(
+                "not-flat", "Options clone NOT FLAT", f"{pg.count(len(own))} open at {pg.hhmm(now)}; retrying.", 5
+            )
+        elif not flat:
+            self.page(
+                "not-flat-unplanned",
+                "Options clone NOT FLAT: positions no plan holds",
+                f"{pg.count(len(unplanned))} position(s) in the account at {pg.hhmm(now)} that no loaded plan holds, or the account could not be read. See docs/runbooks/options-clone.md.",
+                5,
+            )
+
+    def check_feed_fit(self) -> None:
+        now = self.now()
+        recent = [a for t, a in self.quote_ages if now - t <= dt.timedelta(minutes=10)]
+        slips = [
+            (p.fill - p.quoted_ask) / p.quoted_ask * 100 for p in self.today() if p.fill is not None and p.quoted_ask
+        ][-10:]
+        f = self.cfg["feeds"]
+        why, what, value = None, "", 0.0
+        if len(recent) >= 5 and statistics.median(recent) > float(f["unfit_median_quote_age_s"]):
+            what, value = "quote age", statistics.median(recent)
+            why = f"median quote age {value:.1f}s"
+        elif len(slips) >= 3 and statistics.median(slips) > float(f["unfit_median_slippage_pct"]):
+            what, value = "entry slippage", statistics.median(slips)
+            why = f"median entry slippage {value:.1f}%"
+        if why and "quotes" not in self.off:
+            self.off["quotes"] = "quotes-unfit"
+            self.write("feed_unfit", why=why)
+            self.pager.fire(
+                "options-clone:feed-unfit",
+                "Options clone: feed unfit, entries off",
+                f"Median {pg.word(what, FEED_UNFIT, 'feed measure')} over its limit.",
+                4,
+            )
+
+    # ---- entries -----------------------------------------------------------------------------
+    def look_for_entries(
+        self,
+        now: dt.datetime,
+        bars: Mapping[str, list[regime.Bar]],
+        tapes: Mapping[str, regime.Tape],
+        stalled: set[str],
+    ) -> None:
+        self.check_feed_fit()
+        streak, last_loss = self.losing_streak()
+        dcfg = self.cfg["day"]
+        if streak >= int(dcfg["done_after_losses"]):
+            self.off.setdefault("losses", f"{streak} losses in a row")
+        paused = (
+            streak >= int(dcfg["loss_pause_after"])
+            and last_loss is not None
+            and now < last_loss + dt.timedelta(minutes=float(dcfg["loss_pause_min"]))
+        )
+        late = now.astimezone(NEW_YORK).strftime("%H:%M") >= str(self.cfg["contract"]["late_from"])
+        self.entries(now, bars, tapes, stalled, streak, last_loss, paused, late)
+
+    def note_revised(self, nm: Name, two: Sequence[regime.Bar]) -> None:
+        """Journal once when the bar last looked at now has another close: the feed changed a bar after the engine judged
+        it. Only the last bar judged and only its close are compared, inside the entry window."""
+        if not nm.last_bar or nm.last_close is None or nm.revised == nm.last_bar:
+            return
+        for b in reversed(two):
+            end = b.end.strftime("%H:%M")
+            if end == nm.last_bar:
+                if b.c != nm.last_close:
+                    nm.revised = end
+                    self.write("bar_revised", root=nm.root, bar=end, judged=nm.last_close, now=b.c)
+                return
+            if end < nm.last_bar:
+                return
+
+    def blocks(
+        self,
+        root: str,
+        nm: Name,
+        now: dt.datetime,
+        stalled: set[str],
+        paused: bool,
+        streak: int,
+        last_loss: dt.datetime | None,
+    ) -> tuple[dict[str, str], dict[str, dict[str, Any]]]:
+        off = self.all_off()
+        blocks = {
+            k: v
+            for k, v in {
+                "off": "; ".join(sorted(set(off.values()))) or None,
+                "entries-off-file": "entries-off file" if self.entries_off_file() else None,
+                "latch": self.latches.active(self.day),
+                "open-position": "open" if any(p.active for p in self.plans) else None,
+                "loss-pause": "paused" if paused else None,
+                "cooldown": "cooldown" if nm.cooldown_until and now < nm.cooldown_until else None,
+                "stalled": "stalled" if root in stalled else None,
+            }.items()
+            if v
+        }
+        why: dict[str, dict[str, Any]] = {
+            "latch": {"kind": blocks.get("latch")},
+            "off": {"codes": sorted(off)},
+            "open-position": {"open": sum(p.active for p in self.plans), "max": self.lim.max_open_positions},
+            "stalled": {"max_s": float(self.cfg["feeds"]["bar_stall_s"])},
+        }
+        if last_loss is not None:
+            until = last_loss + dt.timedelta(minutes=float(self.cfg["day"]["loss_pause_min"]))
+            why["loss-pause"] = {"losses": streak, "until": until.astimezone(NEW_YORK).strftime("%H:%M")}
+        if nm.cooldown_until is not None:
+            why["cooldown"] = {"until": nm.cooldown_until.astimezone(NEW_YORK).strftime("%H:%M")}
+        return blocks, why
+
+    def entries(
+        self,
+        now: dt.datetime,
+        bars: Mapping[str, list[regime.Bar]],
+        tapes: Mapping[str, regime.Tape],
+        stalled: set[str],
+        streak: int,
+        last_loss: dt.datetime | None,
+        paused: bool,
+        late: bool,
+    ) -> None:
+        """The decision on each name's new bar (decide.decide_bar), and the intent for the first signal that passes."""
+        for root, nm in sorted(self.names.items()):
+            two = bars.get(root, [])
+            self.note_revised(nm, two)
+            if not two or two[-1].end.strftime("%H:%M") == nm.last_bar:
+                continue
+            nm.last_bar = two[-1].end.strftime("%H:%M")
+            nm.last_close = two[-1].c
+            tape = tapes.get(root)
+            expiry = nm.expiry or self.day
+            acted = frozenset((q.root, q.signal_bar, q.setup, q.side) for q in self.today())
+            blocks, why = self.blocks(root, nm, now, stalled, paused, streak, last_loss)
+            _, sigs = decide.find_signals(two, tape, nm.marks, self.cfg)
+            quotes: list[chain.Quote] | None = None
+            if tape is not None and sigs:
+                try:
+                    quotes = chain.with_model(chain.parse_snapshots(self.data.chain(root, expiry)), tape.close, now)
+                except DataError:
+                    quotes = None
+            dec = decide.decide_bar(
+                decide.BarInputs(
+                    now,
+                    root,
+                    two,
+                    tape,
+                    tapes.get("SPY"),
+                    nm.marks,
+                    expiry,
+                    is_expiry_day(expiry, self.day, self.calendar),
+                    quotes,
+                    nm.oi,
+                    frozenset(self.account_holds),
+                    acted,
+                    blocks,
+                    why,
+                    self.halts.get(root),
+                    self.macro,
+                    self.earnings,
+                    self.ck,
+                    self.cfg,
+                    late,
+                )
+            )
+            rec = dec.rec
+            if dec.entered is not None:
+                self.send_entry(dec.entered, root, nm, now, tape, rec)
+            self.decision(rec)
+
+    def send_entry(
+        self,
+        out: decide.SignalOutcome,
+        root: str,
+        nm: Name,
+        now: dt.datetime,
+        tape: regime.Tape | None,
+        rec: dict[str, Any],
+    ) -> None:
+        sig, choice = out.sig, out.choice
+        q = choice.quote
+        assert q is not None and q.ask is not None and tape is not None
+        try:  # market-data's `usable` on the contract's own quote is the only "may enter" word (halt state included)
+            usable = self.data.usable(q.contract.symbol)
+        except DataError:
+            usable = False
+        if not usable:
+            out.one.update({"reason": "quote-not-usable", "failed": ["contract"], "why": {}})
+            rec["action"] = "entry-refused"
+            return
+        age = q.age_s(now)
+        if age is not None:
+            self.quote_ages.append((now, age))
+        nxt = setups.next_level(sig.side, sig.entry, nm.marks, sig.level.price)
+        n = len(self.today()) + 1
+        p = OptionPlan(
+            f"{self.session}-O-{n}",
+            self.session,
+            root,
+            q.contract.symbol,
+            sig.side,
+            sig.setup,
+            sig.level.name,
+            sig.level.price,
+            sig.invalidation,
+            nxt.price if nxt else None,
+            chain.entry_limit(
+                q.ask, float(self.cfg["order"]["entry_buffer_pct"]), float(self.cfg["contract"]["max_ask"])
+            ),
+            q.ask,
+            age,
+            sig.bar_end,
+        )
+        self.plans.append(p)
+        self.sending = p.trade_id
+        try:
+            self.book.enter(p, self.entry_deadline(p), now)
+        finally:
+            self.sending = ""
+        self.write(
+            "entry_sent",
+            trade_id=p.trade_id,
+            symbol=p.symbol,
+            setup=p.setup,
+            side=p.side,
+            level=p.level,
+            limit=p.limit,
+            stop=p.stop_price,
+            quoted_ask=p.quoted_ask,
+            quoted_bid=q.bid,
+            quote_age_s=age,
+            state=p.state,
+            intent=p.entry_id,
+        )
+        if p.state == "rejected" and self.book.refused is not None:  # the guard or the gateway said no
+            why = dict(self.book.refused)
+            by, code = why.pop("by"), why.pop("code")
+            out.one.update({"reason": code if by == "gateway" else f"guard-{code}", "failed": [by], "why": why})
+            rec["action"] = "entry-refused"
+        if p.state == "open":
+            self.on_fill(p)
+
+    # ---- the session -------------------------------------------------------------------------
+    def done(self) -> bool:
+        now = self.now()
+        return now >= self.ck.close + dt.timedelta(minutes=5) or (
+            now >= self.ck.verify_flat and not any(p.active for p in self.plans)
+        )
+
+
+def calendar_disagreements(cal: Calendar, day: dt.date, span: int = 10) -> list[dt.date]:
+    """Days within `span` of `day` on which the broker's calendar and the engine's level table disagree about whether
+    the market was open or closed early. The table (`levels.HOLIDAYS`, `levels.HALF_DAYS`) orders the daily bars the levels
+    are built from; a day on which it differs from the broker's would put a wrong prior session under every level."""
+    out: list[dt.date] = []
+    for i in range(-span, span + 1):
+        d = day + dt.timedelta(days=i)
+        if not cal.covers(d):
+            continue
+        s = cal.session_for(d)
+        table_open = lv.is_session(d.isoformat())
+        if (s is not None) != table_open or (s is not None and s.half_day != (d.isoformat() in lv.HALF_DAYS)):
+            out.append(d)
+    return out

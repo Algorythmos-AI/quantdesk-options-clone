@@ -1,0 +1,2 @@
+# Test-only: the replay contract the engine implements, from quantdesk-research at the commit that holds it. Not in the image.
+quantdesk-research @ git+https://github.com/Algorythmos-AI/quantdesk-research.git@d2169be689676c16682b9d6b6d437cddcdbc3212
