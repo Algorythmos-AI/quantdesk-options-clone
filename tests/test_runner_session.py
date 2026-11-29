@@ -256,7 +256,7 @@ def test_half_day_clock_and_expiry_times_follow_the_broker_calendar(tmp_path: Pa
     assert g.r.ck.half_day and g.r.ck.close == sc.at("13:00")
     from quantdesk_options_clone import decide
 
-    assert decide.expiry_no_open_from(g.r.ck) == sc.at("12:00")
+    assert decide.expiry_no_open_from(g.r.ck) == sc.at("11:30") and decide.expiry_flat_by(g.r.ck) == sc.at("11:45")
     assert g.r.ck.flatten == sc.at("12:10")
     g.minute_rows("12:11")
     p = g.open_plan()
@@ -478,3 +478,18 @@ def entering_one(g: Rig) -> str:
     assert out.entered is not None
     g.r.send_entry(out.entered, "SPY", g.r.names["SPY"], g.clock.t, sc.tape(), out.rec)
     return g.r.plans[0].entry_id
+
+
+def test_half_day_expiry_flattens_at_11_45_not_at_the_configured_12_10(tmp_path: Path) -> None:
+    g = Rig(tmp_path, "11:44", half=True)
+    g.minute_rows("11:44")
+    p = g.open_plan()
+    g.quote(1.4)
+    g.r.step()
+    assert g.gw.sent == []
+    g.clock.advance(100)
+    g.sync()
+    g.minute_rows("11:46")
+    g.quote(1.4)
+    g.r.step()
+    assert g.gw.kinds() == ["flatten"] and g.gw.sent[0]["reason_code"] == "DNE_EXPIRY" and p.state == "exiting"

@@ -58,12 +58,14 @@ REASON_CODE: Final = {"off": "entries-off", "stalled": "stock-feed-stalled", "ex
 LAST_MINUTE_GRACE: Final = dt.timedelta(seconds=15)
 # H8: Alpaca's do-not-exercise instruction must be in before 15:00 New York on a contract's last trading day. So on that day
 # nothing opens after 14:30 and the book is flat by 14:45 (the gateway's do-not-exercise sweep runs at 14:55). On a half day
-# the same offsets from the close apply when they are earlier (12:00 and 12:10). Code, not config: a config value may only
+# the close-relative offsets (90 and 75 minutes) apply when they are earlier (11:30 and 11:45). Code, not config: a config value may only
 # be earlier than these. Days that are not an expiry day keep the configured times.
 EXPIRY_NO_OPEN_AT: Final = dt.time(14, 30)
 EXPIRY_FLAT_AT: Final = dt.time(14, 45)
-HALF_DAY_NO_OPEN_BEFORE_CLOSE: Final = dt.timedelta(minutes=60)
-HALF_DAY_FLAT_BEFORE_CLOSE: Final = dt.timedelta(minutes=50)
+HALF_DAY_NO_OPEN_BEFORE_CLOSE: Final = dt.timedelta(
+    minutes=90
+)  # execution's close-relative rule: 11:30 on a 13:00 close
+HALF_DAY_FLAT_BEFORE_CLOSE: Final = dt.timedelta(minutes=75)  # 11:45; execution's do-not-exercise sweep is 11:55
 
 
 def expiry_no_open_from(ck: session.Clock) -> dt.datetime:

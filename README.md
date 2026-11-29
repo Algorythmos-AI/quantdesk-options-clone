@@ -35,6 +35,9 @@ the lock. A job that finds an input missing never exits 0.
 
 ## How it is deployed
 
+One machine key id, `options-clone-1`, serves the gateway and the api's page relay (secret `qd_publish_key`). The owner registers it in
+execution's `qd_engine_keys` and in the api's `scopes.json` with the `alerts` scope plus the ingest scopes.
+
 An image, `ghcr.io/algorythmos-ai/quantdesk-options-clone`, built by CI and pinned by digest in the job summary.
 `quantdesk-infra` renders `jobs.yaml` into systemd timers and runs the image with the mounted data folder `/data` and the
 one compose secret, `qd_publish_key` (the machine key: it signs the gateway calls, the api reads and the page relay). The image runs as uid 10031. The engine has no internet: it reaches the gateway,

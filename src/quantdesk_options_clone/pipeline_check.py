@@ -5,7 +5,7 @@
     python -m quantdesk_options_clone.pipeline_check after-close    before the clone arms; and 18:30, after the evening edition)
 
 The radar and the options edition are built in the cloud from IBKR; the options clone trades from them. Nothing
-checked their claims. This reads both back from the site (signed GET /api/editions/<kind>), recomputes what they
+checked their claims. This reads both back from the site (signed GET /api/edition/{day}?kind=<kind>), recomputes what they
 claim from the consolidated tape (closes, the day, week and month levels, the moving averages) and the broker's
 option listings (the expiries the clone may trade), and writes one report per run to var/pipeline-check/. A failed
 check pages the owner once a day per run with counts per check family only (ntfy is a public topic: no symbol, price

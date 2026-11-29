@@ -42,7 +42,7 @@ decision field fails a replay whatever it is called, so the unregistered decisio
 
 ### `flat_deadline`
 - Expiry-day rules (H8), in code and not loosenable by config: on a contract's last trading day (core `is_expiry_day`) no
-  opening after 14:30 and flat by 14:45 (12:00 and 12:10 on a half day), because Alpaca needs the do-not-exercise instruction
+  opening after 14:30 and flat by 14:45 (11:30 and 11:45 on a half day, close minus 90 and 75 minutes; execution's sweep is 11:55), because Alpaca needs the do-not-exercise instruction
   before 15:00 (the gateway's sweep runs 14:55); every forced close of such a contract carries `DNE_EXPIRY`. Other days keep
   flatten 15:10 and the 15:20 check.
 - The session's calendar and half day come from the broker's calendar (core `Calendar`); a day outside it is refused. The
