@@ -18,6 +18,14 @@ class Journal:
         self._now = now or (lambda: dt.datetime.now(dt.UTC))
         self.failed = False  # a write has failed: no new entries until the journal is back (H4)
 
+    def init(self) -> str:
+        """Start the journal: its genesis line, written once by an explicit command (`init-journal`), never on a start. A
+        journal that is missing at session time is a refusal to trade, not a file to create."""
+        return ledger.create(self.path, {"ts": self._now().isoformat(), "event": "journal_created"})
+
+    def exists(self) -> bool:
+        return self.path.exists()
+
     def write(self, event: str, **kw: Any) -> bool:
         """Append one record. Never raises: a full disk must not stop an engine that holds a position. A failure sets
         `failed`, and the runner turns entries off."""

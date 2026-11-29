@@ -53,6 +53,7 @@ def gw(handler: Any) -> it.HttpGateway:
         SecretStr("k"),
         client=client(handler),
         clock=lambda: 1_700_000_000,
+        today=lambda: sc.DAY,
     )
 
 

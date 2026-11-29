@@ -1,4 +1,4 @@
-"""`python -m quantdesk_options_clone <command>`: session | review | reset-latch | radar-select | pipeline-check."""
+"""`python -m quantdesk_options_clone <command>`: session | review | init-journal | reset-latch | radar-select | pipeline-check."""
 
 from __future__ import annotations
 
@@ -21,6 +21,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     lt = sub.add_parser("reset-latch")
     lt.add_argument("kind")
     lt.add_argument("reason", nargs="+")
+    sub.add_parser("init-journal")
     sub.add_parser("radar-select")
     sub.add_parser("pipeline-check").add_argument("slot", choices=("pre-open", "after-close"))
     a = ap.parse_args(argv)
@@ -29,6 +30,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         from quantdesk_options_clone.session_job import run
 
         return run(cfg_dir / "options_clone.yaml", cfg_dir / "risk.yaml", a.data, cfg_dir, a.exits_only, a.date)
+    if a.cmd == "init-journal":
+        from quantdesk_options_clone.session_job import init_journal
+
+        return init_journal(a.data)
     if a.cmd == "reset-latch":
         from quantdesk_options_clone.journal import Journal
         from quantdesk_options_clone.session_job import reset_latch

@@ -468,7 +468,9 @@ class HttpGateway:
         timeout_s: float = 5.0,
         client: httpx.Client | None = None,
         clock: Callable[[], float] = time.time,
+        today: Callable[[], dt.date] = lambda: dt.datetime.now(ET).date(),
     ) -> None:
+        self._today = today
         self.base = base_url.rstrip("/")
         self.intents_path = "/" + intents_path.strip("/")
         self.heartbeat_path = "/" + heartbeat_path.strip("/")
@@ -492,6 +494,7 @@ class HttpGateway:
 
     def submit(self, intent: Mapping[str, Any]) -> Ack:
         contracts.validate("intent", dict(intent))
+        ids.verify_intent_id(intent, session_date=self._today())  # the id matches its terms and is today's session
         iid = str(intent["intent_id"])
         body = ids.canonical_json(dict(intent)).encode("utf-8")
         try:

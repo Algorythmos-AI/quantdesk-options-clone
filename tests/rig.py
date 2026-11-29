@@ -37,6 +37,8 @@ class Rig:
         self.api = d.FakeApi()
         self.pages = d.Pages()
         self.journal = Journal(tmp / "journal" / "options_clone.jsonl")
+        if not self.journal.exists():
+            self.journal.init()
         lim = Limits.from_risk(yaml.safe_load((sc.ROOT / "config" / "risk.yaml").read_text()))
         self.r = Runner(
             day,

@@ -111,7 +111,6 @@ def test_h4_a_journal_that_cannot_be_written_turns_entries_off_and_exits_go_on(t
     g = Rig(tmp_path)
     g.minute_rows("11:00")
     p = g.open_plan()
-    g.journal.path.parent.mkdir(parents=True)
     g.journal.path.write_bytes(b'{"torn')  # a torn last line: the ledger refuses to write after it
     assert g.journal.write("probe") is False and g.journal.failed
     g.quote(0.9)
@@ -224,3 +223,42 @@ def test_the_resting_stop_filling_closes_the_trade_as_a_broker_stop(tmp_path: Pa
     g.quote(1.1)
     g.r.step()
     assert p.state == "closed" and p.exit_reason == "broker-stop" and g.gw.sent == []
+
+
+def test_the_journal_is_created_once_by_an_explicit_init_and_never_by_a_write(tmp_path: Path) -> None:
+    from quantdesk_core.errors import FailClosedError
+
+    from quantdesk_options_clone.journal import Journal
+    from quantdesk_options_clone.session_job import init_journal, run
+
+    j = Journal(tmp_path / "journal" / "options_clone.jsonl")
+    assert j.write("armed") is False and j.failed and not j.exists()  # a write never creates it
+    assert init_journal(tmp_path) == 0 and j.exists()
+    assert init_journal(tmp_path) == 1  # a second init is refused: a journal is never silently restarted
+    assert j.write("armed") is True and ledger.verify_chain(j.path) == []
+    empty = Journal(tmp_path / "x" / "options_clone.jsonl")
+    empty.path.parent.mkdir()
+    empty.path.write_bytes(b"")
+    with pytest.raises(FailClosedError):
+        empty.init()
+    assert (
+        run(
+            sc.ROOT / "config" / "options_clone.yaml",
+            sc.ROOT / "config" / "risk.yaml",
+            tmp_path / "none",
+            sc.ROOT / "config",
+        )
+        == 2
+    )
+
+
+def test_an_intent_dated_another_day_is_never_posted() -> None:
+    import datetime as dt2
+
+    from tests.test_clients import entry, gw
+
+    g = gw(lambda r: __import__("httpx").Response(202, json={"status": "accepted", "codes": []}))
+    assert g.submit(entry()).status == "accepted"
+    g._today = lambda: dt2.date(2026, 12, 3)
+    with pytest.raises(Exception, match="ID_DATE_MISMATCH"):
+        g.submit(entry())

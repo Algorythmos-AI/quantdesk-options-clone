@@ -101,6 +101,9 @@ def run(
         return 2
     state = data_dir / "state"
     journal = Journal(data_dir / "journal" / "options_clone.jsonl")
+    if not journal.exists():
+        log("journal_missing", hint="run init-journal once")
+        return 2
     held = lock(state)
     if held is None:
         log("another_session_holds_the_lock")
@@ -129,7 +132,7 @@ def run(
         # off-host check watches the api's snapshots and the host timers).
         pager = core_alerts.Pager(
             core_alerts.Alerts.for_relay(
-                state / "alerts", cfg["api"]["alert_relay_url"], str(cfg["api"]["key_id"]), key
+                state / "alerts", cfg["api"]["alert_relay_url"], key_id=str(cfg["api"]["key_id"]), key=key
             )
         )
         now = dt.datetime.now(NEW_YORK)
@@ -211,6 +214,18 @@ def run(
         return 0
     finally:
         held.close()
+
+
+def init_journal(data_dir: Path) -> int:
+    """OWNER or infra, once: create the journal's genesis line. Refused when a journal already exists."""
+    j = Journal(data_dir / "journal" / "options_clone.jsonl")
+    try:
+        j.init()
+    except FailClosedError as e:
+        print(f"init-journal refused: {','.join(e.codes)}", file=sys.stderr)
+        return 1
+    print("journal created")
+    return 0
 
 
 def reset_latch(state: Path, kind: str, reason: str, journal: Journal) -> int:

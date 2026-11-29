@@ -1260,10 +1260,10 @@ class Recording:
         outer = self
 
         class _A(alerts_mod.Alerts):
-            def notify(self, title, message, priority=3, key="page"):
+            def _deliver(self, title, message, priority, key):
                 if "calendar." in message:  # the slot's own page (the fixtures are a
                     outer.got.append((title, message))  # morning's editions) is another key
-                return True
+                return "sent"
 
         self.alerts = _A(root, SecretStr("x"))
         self.got: list[tuple[str, str]] = []

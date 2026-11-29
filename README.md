@@ -29,7 +29,7 @@ make ci          # ruff, mypy --strict, pytest (network blocked), contract lock,
 make image-check # docker build (needs ../quantdesk-core at core.pin), then the check that the image holds no test double
 ```
 
-Commands (the image's entry point): `session`, `review`, `reset-latch KIND REASON`, `radar-select`,
+Commands (the image's entry point): `init-journal` (once: writes the journal's genesis line; a session refuses to start without it), `session`, `review`, `reset-latch KIND REASON`, `radar-select`,
 `pipeline-check pre-open|after-close`. Exit codes: 0 done or no session today, 2 could not start, 3 another session holds
 the lock. A job that finds an input missing never exits 0.
 

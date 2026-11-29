@@ -32,7 +32,7 @@ def make_alerts() -> Any:
 
     if _relay is None:
         raise RuntimeError("no alert relay is configured")
-    return Alerts.for_relay(var("alerts"), _relay[0], _relay[1], _relay[2])
+    return Alerts.for_relay(var("alerts"), _relay[0], key_id=_relay[1], key=_relay[2])
 
 
 def data_dir() -> Path:
