@@ -13,13 +13,42 @@ from pathlib import Path
 from typing import Any
 
 from quantdesk_core import ledger
+from quantdesk_core.errors import FailClosedError
 
 from quantdesk_options_clone.regime import NEW_YORK
 
 
+def _failed(day: dt.date, reason: str, breaks: int = 0) -> dict[str, Any]:
+    """A review of evidence that cannot be read: no counts, a reason code, never a traceback."""
+    return {
+        "schema": "quantdesk/options-clone-review@1",
+        "session": day.isoformat(),
+        "chain_ok": False,
+        "reason": reason,
+        "chain_breaks": breaks,
+        "anchor": None,
+        "events": {},
+        "trades": 0,
+        "trades_counted": 0,
+        "wins": 0,
+        "losses": 0,
+        "exit_reasons": {},
+    }
+
+
 def build(journal: Path, day: dt.date) -> dict[str, Any]:
+    if not journal.exists():
+        return _failed(day, "journal_missing")
     breaks = ledger.verify_chain(journal)
-    rows = [] if breaks else ledger.read(journal)
+    if breaks:
+        text = " ".join(breaks)
+        code = "journal_torn" if "torn" in text else "journal_unreadable" if "unreadable" in text else "journal_broken"
+        return _failed(day, code, len(breaks))
+    try:
+        anchor = ledger.anchor(journal)
+        rows = ledger.read(journal)
+    except FailClosedError:
+        return _failed(day, "journal_empty")
     key = day.isoformat()
     todays = [r for r in rows if str(r.get("ts", ""))[:10] >= key or str(r.get("trade_id", "")).startswith(key)]
     events = Counter(
@@ -31,9 +60,10 @@ def build(journal: Path, day: dt.date) -> dict[str, Any]:
     return {
         "schema": "quantdesk/options-clone-review@1",
         "session": key,
-        "chain_ok": not breaks,
-        "chain_breaks": len(breaks),
-        "anchor": ledger.anchor(journal),
+        "chain_ok": True,
+        "reason": None,
+        "chain_breaks": 0,
+        "anchor": anchor,
         "events": dict(sorted(events.items())),
         "trades": len(trades),
         "trades_counted": sum(1 for r in trades if r.get("counts")),
@@ -49,5 +79,7 @@ def main(data: Path, day: dt.date | None = None) -> int:
     out = data / "review" / f"{day.isoformat()}.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n", encoding="utf-8")
-    print(json.dumps({"event": "review", "session": doc["session"], "chain_ok": doc["chain_ok"]}))
+    print(
+        json.dumps({"event": "review", "session": doc["session"], "chain_ok": doc["chain_ok"], "reason": doc["reason"]})
+    )
     return 0 if doc["chain_ok"] else 1
