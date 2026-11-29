@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # Batch and session image of the options clone. It has no listening port and holds no key. quantdesk-core comes from a
 # named build context (`--build-context core=<checkout at core.pin>`); the rest is hash-locked.
-FROM python:3.12-slim AS build
+FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS build
 ENV PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_CACHE_DIR=1
 WORKDIR /build
 COPY requirements.txt ./
@@ -17,7 +17,9 @@ RUN python -m venv /opt/venv \
  && /opt/venv/bin/pip uninstall -y hatchling pathspec pluggy trove-classifiers packaging editables || true \
  && find /opt/venv -type d -name tests -prune -exec rm -r {} +
 
-FROM python:3.12-slim
+FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+# Security updates for the final image (Trivy gate: libzstd1 CVE-2026-124851).
+RUN apt-get update && apt-get -y --no-install-recommends upgrade && rm -rf /var/lib/apt/lists/*
 # uid 10031 is the options clone's in quantdesk-infra's table
 RUN useradd --system --uid 10031 --no-create-home --shell /usr/sbin/nologin qd
 COPY --from=build /opt/venv /opt/venv
