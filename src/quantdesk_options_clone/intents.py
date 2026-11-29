@@ -32,6 +32,8 @@ ENGINE: Final = "options_clone"
 STOCK_ROOT_RE: Final = re.compile(r"[A-Z][A-Z0-9.]{0,9}")
 REASON_RE: Final = re.compile(r"[A-Z0-9_]{2,32}")
 DNE_REASON: Final = "DNE_EXPIRY"
+PASSING_CODES: Final = frozenset({"BROKER_UNREADABLE", "EXIT_FAILED"})
+STOP_ALREADY_THERE: Final = frozenset({"STOP_NOT_RAISED"})
 
 
 class GatewayError(RuntimeError):
@@ -45,13 +47,21 @@ class GatewayUnknown(GatewayError):
 
 @dataclass(frozen=True)
 class Ack:
-    status: str  # accepted | duplicate | refused
+    status: str  # accepted | duplicate | already_protected | refused
     intent_id: str
-    code: str = ""  # the refusal's reason code, "" when accepted
+    code: str = ""  # the first refusal code, "" when accepted
+    codes: tuple[str, ...] = ()
+    flat: bool | None = None  # an exit or flatten accepted with flat false could not go out yet: read the intent
 
     @property
     def refused(self) -> bool:
         return self.status == "refused"
+
+    @property
+    def passing(self) -> bool:
+        """A refusal that is only passing: an exit, flatten or protect refused for one of these is run again when the same
+        intent is re-posted (re-signed), so the engine re-posts it unchanged instead of widening the collar."""
+        return self.refused and any(c in PASSING_CODES or c.startswith("LEASE_") for c in self.codes)
 
 
 @dataclass(frozen=True)
@@ -71,6 +81,8 @@ class IntentStatus:
     filled_at: str | None = None
     code: str = ""
     protection: ProtectionView = ProtectionView()
+    codes: tuple[str, ...] = ()
+    answer: str = ""  # the answer the intent got: accepted | refused | unknown | already_protected
 
     @property
     def terminal(self) -> bool:
@@ -98,7 +110,8 @@ class AccountView:
     ledger_ok: bool
     positions: tuple[HeldPosition, ...]
     unknown_positions: tuple[str, ...]
-    kill_state: str | None = None
+    kill_state: int = 0
+    entries_off_codes: tuple[str, ...] = ()
     kill_unreadable: bool = False
 
     def held(self) -> set[str]:
@@ -371,17 +384,25 @@ def _leg_state(leg: Mapping[str, Any]) -> str:
 
 
 def parse_status(intent_id: str, body: Mapping[str, Any], protected: bool | None = None) -> IntentStatus:
-    """An intent's lifecycle (GET /v1/intents/{id}) in the engine's words.
+    """An intent's own record (GET /v1/intents/{id}) in the engine's words. Every intent lists only the legs it caused.
 
-    Entry intents: `entering` is working (partially_filled once something filled), `open` and `exiting` are filled,
-    `closed` is filled whose stop or exit filled, `aborted` is cancelled, `absent` and anything unreadable stay unknown (a
-    late fill reopens an absent entry: never "not placed", C1). `protected` is the position's `protected_at_broker`
-    from the engine state; a filled stop leg is `protection.filled`. Other kinds read their one leg."""
+    Entry: `entering` is working (partially_filled once something filled), `open` and `exiting` are filled, `closed` is
+    filled whose stop or exit filled, `aborted` is cancelled, a refused entry is rejected with its first code, `absent` and
+    an unknown outcome stay unknown (a late fill reopens an absent entry: never "not placed", C1). The entry's stop is its
+    leg of kind `protect` (state `oto_leg` for an OTO stop; a filled one is `protection.filled`), and `protected` is the
+    position's `protected_at_broker` from the engine state.
+
+    Exit, flatten, protect, cancel: `working` while one of its legs is live, `done` once they have all ended (filled when
+    they sold or rested something, cancelled when not), otherwise the answer's status (accepted, refused, unknown,
+    already_protected) with nothing sent yet: pending. `filled_qty` is what its own legs sold."""
     state = str(body.get("state", "unknown"))
+    answer = str(body.get("status", ""))
+    codes = tuple(str(c) for c in body.get("codes", []) if isinstance(c, str))
     legs = [x for x in body.get("legs", []) if isinstance(x, Mapping)]
     filled_qty = int(body.get("filled_qty") or 0)
     avg = _num(body.get("avg_entry"))
     kind = str(body.get("kind", ""))
+    first = codes[0] if codes else ""
     protection = ProtectionView()
     stop_leg = next((x for x in legs if x.get("kind") == "protect" and _leg_state(x) == "filled"), None)
     if stop_leg is not None:
@@ -393,11 +414,24 @@ def parse_status(intent_id: str, body: Mapping[str, Any], protected: bool | None
     elif state in ("open", "exiting"):
         protection = ProtectionView("none")
     if kind != "entry":
-        leg = legs[-1] if legs else {}
-        s = _leg_state(leg) if leg else "pending"
-        return IntentStatus(
-            intent_id, s, int(leg.get("filled_qty") or 0), _num(leg.get("avg_price")), None, "", protection
-        )
+        sold = [x for x in legs if int(x.get("filled_qty") or 0) > 0 and x.get("kind") != "protect"] or [
+            x for x in legs if int(x.get("filled_qty") or 0) > 0
+        ]
+        qty = sum(int(x.get("filled_qty") or 0) for x in sold)
+        px = sum(float(x.get("avg_price") or 0) * int(x.get("filled_qty") or 0) for x in sold) / qty if qty else None
+        if answer == "refused":
+            mapped = "rejected"
+        elif state == "working":
+            mapped = "working"
+        elif state == "done":
+            mapped = "filled" if qty > 0 else "cancelled"
+        elif answer == "already_protected":
+            mapped = "working"  # the stop stands at that level
+        else:
+            mapped = "pending"
+        return IntentStatus(intent_id, mapped, qty, px, None, first, protection, codes, answer)
+    if answer == "refused":
+        return IntentStatus(intent_id, "rejected", 0, None, None, first, protection, codes, answer)
     mapped = {
         "entering": "partially_filled" if filled_qty else "working",
         "open": "filled",
@@ -408,7 +442,9 @@ def parse_status(intent_id: str, body: Mapping[str, Any], protected: bool | None
         "received": "pending",
         "sent": "working",
     }.get(state, "unknown")
-    return IntentStatus(intent_id, mapped, filled_qty, avg, None, "", protection)
+    if answer == "unknown":
+        mapped = "unknown"
+    return IntentStatus(intent_id, mapped, filled_qty, avg, None, first, protection, codes, answer)
 
 
 @dataclass(frozen=True)
@@ -443,7 +479,8 @@ def parse_state(body: Mapping[str, Any]) -> AccountView:
             ledger_ok=bool(body["ledger_ok"]),
             positions=positions,
             unknown_positions=tuple(str(c) for c in rec.get("codes", [])) if not rec["clean"] else (),
-            kill_state=None if body.get("kill_state") in (None, "") else str(body["kill_state"]),
+            kill_state=int(body.get("kill_state") or 0),
+            entries_off_codes=tuple(str(c) for c in body.get("entries_off_codes", [])),
             kill_unreadable=bool(body.get("kill_unreadable", False)),
         )
     except (KeyError, TypeError, ValueError) as e:
@@ -501,12 +538,21 @@ class HttpGateway:
             r = self._post(self.intents_path, body)
         except httpx.HTTPError as e:
             raise GatewayUnknown(f"send outcome unknown ({e.__class__.__name__})") from e
-        data = _json(r) if r.content else {}
-        codes = [str(c) for c in data.get("codes", []) if isinstance(c, str)]
+        try:
+            data = _json(r) if r.content else {}
+        except GatewayError:
+            data = {}
+        codes = tuple(str(c) for c in data.get("codes", []) if isinstance(c, str))
         if r.status_code in (200, 202):
-            return Ack("duplicate" if r.status_code == 200 else "accepted", iid)
-        if r.status_code in (400, 401, 403, 409, 422):
-            return Ack("refused", iid, (codes[0] if codes else f"HTTP_{r.status_code}")[:40])
+            word = str(data.get("status") or ("duplicate" if r.status_code == 200 else "accepted"))
+            flat = data.get("flat")
+            return Ack(word, iid, "", codes, flat if isinstance(flat, bool) else None)
+        if r.status_code == 401 or r.status_code == 503:
+            # 401 REPLAYED or UNAUTHENTICATED (a stale clock), 503 OUTCOME_UNKNOWN: never a final answer. The same intent is
+            # posted again later, signed at a later second; a new entry for the same idea is never made meanwhile.
+            raise GatewayUnknown(f"send outcome unknown (http {r.status_code} {codes[0] if codes else ''})".strip())
+        if r.status_code in (400, 403, 409, 413, 422):
+            return Ack("refused", iid, (codes[0] if codes else f"HTTP_{r.status_code}")[:40], codes)
         raise GatewayUnknown(f"send outcome unknown (http {r.status_code})")
 
     def heartbeat(self) -> bool:

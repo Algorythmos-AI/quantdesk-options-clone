@@ -461,10 +461,10 @@ def test_an_entry_still_working_after_its_life_is_withdrawn_with_a_cancel_intent
 def test_a_gateway_kill_state_keeps_entries_off_without_a_latch(tmp_path: Path) -> None:
     g = Rig(tmp_path)
     g.minute_rows("11:00")
-    g.gw.kill_state = "1"
+    g.gw.kill_state = 1
     g.r.step()
     assert "kill" in g.r.transient_off
-    g.gw.kill_state = None
+    g.gw.kill_state = 0
     g.r.step()
     assert "kill" not in g.r.transient_off
 

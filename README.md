@@ -54,5 +54,7 @@ market-data and the api, by name. Deploys are refused while a session runs.
 
 ## Status
 
+Core is pinned at `bf506f0` (tag `v0.1.0`).
+
 Foundation. CI on GitHub is billing-blocked: `make ci` locally is the gate. The gateway, market-data and api shapes in
 `docs/` are what this engine expects; the owning repositories have to provide them (see the PR).

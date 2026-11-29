@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import datetime as dt
 from pathlib import Path
+from typing import Any
 
 import pytest
 from quantdesk_core import ledger
@@ -175,25 +176,134 @@ def test_an_entry_that_ends_without_a_fill_is_cancelled_not_adopted(tmp_path: Pa
     assert g2.r.plans[0].state == "open" and g2.r.plans[0].own_qty == 1
 
 
-def test_an_exit_is_sent_again_only_after_it_has_had_its_time(tmp_path: Path) -> None:
+def _exit_started(tmp_path: Path) -> tuple[Rig, Any]:
     g = Rig(tmp_path)
     g.minute_rows("11:00")
     p = g.open_plan()
     g.quote(0.9)
     g.r.step()
     assert len(g.gw.sent) == 1
-    g.gw.statuses[p.exit_ids[-1]] = it.IntentStatus(p.exit_ids[-1], "working")
-    g.clock.advance(10)
+    return g, p
+
+
+def _poll(g: Rig, seconds: float = 10, bid: float = 0.9) -> None:
+    g.clock.advance(seconds)
     g.sync()
-    g.minute_rows("11:00")
-    g.quote(0.9)
+    g.minute_rows(g.clock.t.strftime("%H:%M"))
+    g.quote(bid)
     g.r.step()
-    assert len(g.gw.sent) == 1  # still inside exits.exit_resend_s
-    g.clock.advance(30)
-    g.sync()
-    g.quote(0.8)
-    g.r.step()
+
+
+def test_a_working_exit_is_never_replaced_and_a_stuck_one_is_paged(tmp_path: Path) -> None:
+    g, p = _exit_started(tmp_path)
+    xid = p.exit_ids[-1]
+    g.gw.statuses[xid] = it.IntentStatus(xid, "working")
+    for _ in range(4):
+        _poll(g, 100)
+    assert len(g.gw.sent) == 1  # 400 s later and still the one exit: never a wider one every 30 s
+    assert any(k.startswith("options-clone:exit-failed") for k in g.pages.keys())
+
+
+def test_an_exit_accepted_with_flat_false_is_read_not_resent(tmp_path: Path) -> None:
+    g, p = _exit_started(tmp_path)
+    xid = p.exit_ids[-1]
+    g.gw.statuses[xid] = it.IntentStatus(xid, "pending", answer="accepted")  # accepted, nothing sent yet
+    _poll(g, 60)
+    _poll(g, 60)
+    assert len(g.gw.sent) == 1
+
+
+def test_an_exit_that_ended_unfilled_is_replaced_one_collar_wider(tmp_path: Path) -> None:
+    g, p = _exit_started(tmp_path)
+    xid = p.exit_ids[-1]
+    first = g.gw.sent[0]["order"]["limit_price"]
+    g.gw.statuses[xid] = it.IntentStatus(xid, "cancelled")
+    _poll(g, 10, bid=0.9)
     assert len(g.gw.sent) == 2 and g.gw.sent[1]["reason_code"].endswith("_R1")
+    assert g.gw.sent[1]["order"]["limit_price"] < first
+
+
+def test_a_partial_exit_is_credited_once_and_the_rest_goes_out_again(tmp_path: Path) -> None:
+    g, p = _exit_started(tmp_path)
+    p.own_qty = 3
+    g.gw.positions = [it.HeldPosition(sc.OCC, 3, "option", 0.9, True)]
+    xid = p.exit_ids[-1]
+    g.gw.statuses[xid] = it.IntentStatus(xid, "working", 1, 0.9)
+    _poll(g)
+    _poll(g)
+    assert p.own_qty == 2  # the one lot is taken off once, not on every poll
+    g.gw.statuses[xid] = it.IntentStatus(xid, "filled", 1, 0.9)  # the exit ended with one lot sold
+    _poll(g)
+    assert p.own_qty == 2 and len(g.gw.sent) == 2 and g.gw.sent[1]["qty"] == 2
+
+
+def test_a_passing_refusal_of_an_exit_is_run_again_by_posting_the_same_intent(tmp_path: Path) -> None:
+    g, p = _exit_started(tmp_path)
+    xid = p.exit_ids[-1]
+    g.gw.statuses[xid] = it.IntentStatus(
+        xid, "rejected", code="BROKER_UNREADABLE", codes=("BROKER_UNREADABLE",), answer="refused"
+    )
+    _poll(g)
+    assert len(g.gw.sent) == 2 and g.gw.sent[1]["intent_id"] == xid and g.gw.sent[1]["order"] == g.gw.sent[0]["order"]
+    g.gw.statuses[xid] = it.IntentStatus(
+        xid, "rejected", code="LEASE_NOT_HELD", codes=("LEASE_NOT_HELD",), answer="refused"
+    )
+    _poll(g)
+    assert len(g.gw.sent) == 3 and g.gw.sent[2]["intent_id"] == xid
+
+
+def test_a_refused_exit_with_no_trade_and_an_empty_account_is_unresolved_not_resent(tmp_path: Path) -> None:
+    g, p = _exit_started(tmp_path)
+    xid = p.exit_ids[-1]
+    g.gw.statuses[xid] = it.IntentStatus(xid, "rejected", code="NO_TRADE", codes=("NO_TRADE",), answer="refused")
+    g.gw.positions = []
+    _poll(g)
+    assert p.state == "unresolved" and len(g.gw.sent) == 1
+
+
+def test_an_entry_with_an_unknown_outcome_is_reposted_whatever_the_hour_and_never_replaced(tmp_path: Path) -> None:
+    g = Rig(tmp_path, "10:58")
+    iid = entering(g)
+    first = dict(g.gw.sent[0])
+    for _ in range(3):  # 401 REPLAYED or 503 OUTCOME_UNKNOWN: the gateway answers the same intent's outcome later
+        g.clock.advance(120)
+        g.sync()
+        g.r.book.sync_entry(g.r.plans[0])
+    assert [s["intent_id"] for s in g.gw.sent] == [iid] * 4 and g.gw.sent[-1]["order"] == first["order"]
+    assert len(g.r.plans) == 1
+    g.gw.refuse = "KILL_1"  # the re-post learns it was refused: the same codes again
+    g.r.book.sync_entry(g.r.plans[0])
+    assert g.r.plans[0].state == "rejected"
+
+
+def test_a_protect_at_the_stops_level_is_not_a_new_stop_and_a_deferred_one_is_never_reposted(tmp_path: Path) -> None:
+    g = Rig(tmp_path)
+    g.minute_rows("11:00")
+    p = g.open_plan()
+    g.gw.statuses[p.entry_id] = it.IntentStatus(
+        p.entry_id, "filled", 1, 1.5, p.filled_at, "", it.ProtectionView("missing")
+    )
+    g.gw.refuse = "STOP_NOT_RAISED"
+    g.quote(1.7)
+    g.r.step()
+    assert len(g.gw.sent) == 1 and p.protect_sent == 0  # same level: not counted as an attempt
+    g.gw.refuse = "STOP_MOVE_DEFERRED"
+    _poll(g, 30, bid=1.7)
+    assert len(g.gw.sent) == 2 and p.protect_deferred
+    for _ in range(3):
+        _poll(g, 60, bid=1.7)
+    assert len(g.gw.sent) == 2  # never posted again
+
+
+def test_a_pause_that_ends_by_itself_keeps_entries_off_without_a_disarm(tmp_path: Path) -> None:
+    g = Rig(tmp_path)
+    g.minute_rows("11:00")
+    g.gw.entries_off_codes = ("ENTITLEMENT_LOST",)
+    g.r.step()
+    assert "entries paused" in (g.r.context().entries_off or "")
+    g.gw.entries_off_codes = ()
+    g.r.step()
+    assert "gateway-pause" not in g.r.transient_off
 
 
 def test_a_filled_exit_closes_and_books_the_trade_once(tmp_path: Path) -> None:

@@ -60,16 +60,17 @@ class IntentBook:
         p.notes.append([self.now().isoformat(), *what])
         self.store.save(p)
 
-    def _resend(self, p: OptionPlan, intent_id: str) -> None:
-        """Send the intent the plan last sent, unchanged. Same terms, same id: the gateway answers a duplicate with the
-        intent it already holds, or takes it if the first send never arrived."""
-        if p.last_doc and p.last_doc.get("intent_id") == intent_id:
-            self._post(p, dict(p.last_doc), save=False)
+    def _resend(self, p: OptionPlan, intent_id: str) -> it.Ack | None:
+        """Post the intent the plan sent under `intent_id`, unchanged and signed anew. Same terms, same id: the gateway answers
+        a re-post from its record (a duplicate, the same refusal, or the outcome now) and never sends anything twice."""
+        doc = p.sent_docs.get(intent_id)
+        return self._post(p, dict(doc), save=False) if doc else None
 
     def _post(self, p: OptionPlan, doc: dict[str, Any], save: bool = True) -> it.Ack | None:
-        """Send once. None when the outcome is unknown (the intent is then read by its id, or sent again unchanged)."""
+        """Post once. None when the outcome is unknown (401, 503, a lost answer): the intent is read by its id, or posted
+        again unchanged, and never replaced by a new one."""
         if save:
-            p.last_doc = dict(doc)
+            p.sent_docs[str(doc["intent_id"])] = dict(doc)
             self.store.save(p)
         self.sent += 1
         try:
@@ -136,12 +137,13 @@ class IntentBook:
             return
         s = self.g.status(p.entry_id)
         if s.state == "unknown":
-            # Not "never placed": a 404 can be a lag (C1). Within its time to live the same intent is sent again
-            # unchanged; after it the entry stays pending, which keeps every new entry off (outcome-unknown).
-            if self.now() < _t(p.entry_sent_at) + dt.timedelta(
-                seconds=float(self.cfg["order"]["entry_ttl_bars"]) * int(self.cfg["bars"]["minutes"]) * 60
-            ):
-                self._resend(p, p.entry_id)
+            # Not "never placed" (C1): a 404, or an outcome the gateway is still resolving. The same intent is posted again,
+            # re-signed: the gateway answers its outcome and never sends the entry twice. Until it is known the entry stays
+            # pending, which keeps every new entry off (outcome-unknown).
+            ack = self._resend(p, p.entry_id)
+            if ack is not None and ack.refused:
+                p.state = "rejected"
+                self.note(p, "entry-refused", ack.code)
             return
         if s.filled_qty > 0 and (s.state == "filled" or s.terminal):
             self._filled(p, s)
@@ -197,6 +199,8 @@ class IntentBook:
                 p.state = "closed"
             self.store.save(p)
             return None
+        if p.protect_deferred:
+            return None  # a deferred stop move is the gateway's to finish; it is never posted again
         if p.protect_id:  # a protect intent was sent: it is the stop now, and its own status is the one to read
             ps = self.g.status(p.protect_id)
             if ps.filled_qty > 0 and (ps.state == "filled" or ps.terminal):
@@ -208,8 +212,10 @@ class IntentBook:
                     p.state = "closed"
                 self.store.save(p)
                 return None
-            if ps.state in ("pending", "working"):
-                return None  # the re-sent stop is resting (or on its way): not missing
+            if ps.state in ("pending", "working") or (
+                ps.state == "rejected" and any(c in it.STOP_ALREADY_THERE for c in ps.codes)
+            ):
+                return None  # the re-sent stop is resting (or on its way, or already stands): not missing
         if p.state != "open":
             return None
         now = self.now()
@@ -246,7 +252,15 @@ class IntentBook:
         p.protect_sent_at = now.isoformat()
         self.store.save(p)
         ack = self._post(p, doc)
-        if ack is not None and ack.refused:
+        if ack is not None and (
+            ack.status == "already_protected" or any(c in it.STOP_ALREADY_THERE for c in ack.codes)
+        ):
+            p.protect_sent -= 1  # the stop already stands at that level: not a failed attempt
+            self.note(p, "protect-already")
+        elif ack is not None and "STOP_MOVE_DEFERRED" in ack.codes:
+            p.protect_deferred = True  # remembered by the gateway and rested once the old stop's cancel is confirmed
+            self.note(p, "protect-deferred")
+        elif ack is not None and ack.refused:
             self.note(p, "protect-refused", ack.code)
         else:
             self.note(p, "protect-sent", p.protect_sent)
@@ -270,24 +284,41 @@ class IntentBook:
         if p.state == "open":
             p.state, p.exit_reason = "exiting", reason
             self.store.save(p)
-        # 1. an earlier exit: resolve it before anything new
+        # 1. an earlier exit is read by its OWN id (it lists only the legs it caused) and never replaced while it works
         if p.exit_ids:
-            s = self.g.status(p.exit_ids[-1])
-            if s.filled_qty > 0 and (s.state == "filled" or s.terminal):
-                p.own_qty = max(p.own_qty - s.filled_qty, 0)
+            last = p.exit_ids[-1]
+            s = self.g.status(last)
+            credited = p.exit_credited_qty if p.exit_credited_id == last else 0
+            if s.filled_qty > credited:
+                p.own_qty = max(p.own_qty - (s.filled_qty - credited), 0)
+                p.exit_credited_id, p.exit_credited_qty = last, s.filled_qty
                 if p.own_qty == 0:
                     p.exit_fill = s.avg_fill_price
                     p.exit_at = (_t(s.filled_at) if s.filled_at else now).isoformat()
                     p.state = "closed"
                 self.store.save(p)
-                return p.state == "closed"
+                if p.state == "closed":
+                    return True
             if s.state == "unknown":
-                self._resend(p, p.exit_ids[-1])  # never "not placed" on a 404 (C1): the same exit, unchanged
+                ack = self._resend(p, last)  # never "not placed" on a 404 (C1): the same exit, unchanged and re-signed
+                if ack is not None and ack.refused and not ack.passing:
+                    self.note(p, "exit-refused", ack.code)
                 return False
-            if not s.terminal:
-                waited = (now - _t(p.exit_sent_at)).total_seconds() if p.exit_sent_at else 0.0
-                if waited < float(self.ex["exit_resend_s"]):
-                    return False  # still working inside its time: read again next poll
+            if s.state == "rejected":
+                if any(c in it.PASSING_CODES or c.startswith("LEASE_") for c in s.codes):
+                    self._resend(p, last)  # a passing refusal is run again when the same exit is re-posted
+                    return False
+                if "NO_TRADE" in s.codes and held_qty == 0:
+                    p.state = "unresolved"  # the gateway has no trade and the account holds nothing of it
+                    self.note(p, "lot-taken-by-hand", {"account": held_qty, "own": p.own_qty})
+                    return True
+                self.note(p, "exit-refused", s.code)
+                return False
+            if s.state in ("working", "pending", "partially_filled"):
+                return (
+                    False  # live, or accepted with "flat": false (it could not go out yet): read it again, never widen
+                )
+            # done: it ended. Whatever it sold is credited above; what is left is a new exit, one collar wider.
         # 2. the engine's own lots, checked against the account when it could be read
         if p.own_qty <= 0:
             p.state = "closed"
@@ -321,7 +352,9 @@ class IntentBook:
         ack = self._post(p, doc)
         if ack is not None and ack.refused:
             self.note(p, "exit-refused", ack.code)
-        return False  # resolved by id on the next call
+        elif ack is not None and ack.flat is False:
+            self.note(p, "exit-not-out-yet")  # accepted, nothing sent yet: its own record says what it did
+        return False  # resolved by its own id on the next call
 
     def _collar(self, blind: bool, attempt: int) -> float:
         """The collar of an exit: wider on every resend, so an exit priced on a stale reference still becomes marketable."""

@@ -41,7 +41,8 @@ class FakeGateway:
     ok: bool = True
     ledger_ok: bool = True
     refuse: str = ""
-    kill_state: str | None = None
+    kill_state: int = 0
+    entries_off_codes: tuple[str, ...] = ()
     lose_sends: bool = False
     account_down: bool = False
     now: dt.datetime = field(default_factory=lambda: dt.datetime(2026, 12, 2, 15, 0, tzinfo=dt.UTC))
@@ -51,7 +52,7 @@ class FakeGateway:
         if self.lose_sends:
             raise it.GatewayUnknown("lost")
         if self.refuse:
-            return it.Ack("refused", str(intent["intent_id"]), self.refuse)
+            return it.Ack("refused", str(intent["intent_id"]), self.refuse, (self.refuse,))
         return it.Ack("accepted", str(intent["intent_id"]))
 
     def status(self, intent_id: str) -> it.IntentStatus:
@@ -61,7 +62,14 @@ class FakeGateway:
         if self.account_down:
             raise it.GatewayError("down")
         return it.AccountView(
-            self.now, self.armed, self.ok, self.ledger_ok, tuple(self.positions), tuple(self.unknown), self.kill_state
+            self.now,
+            self.armed,
+            self.ok,
+            self.ledger_ok,
+            tuple(self.positions),
+            tuple(self.unknown),
+            self.kill_state,
+            self.entries_off_codes,
         )
 
     def reconcile(self) -> it.Reconcile:

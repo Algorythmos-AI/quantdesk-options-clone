@@ -62,7 +62,8 @@ def state_body(**kw: Any) -> dict[str, Any]:
         "as_of": NOW.isoformat(),
         "engine": "options_clone",
         "armed": True,
-        "kill_state": None,
+        "kill_state": 0,
+        "entries_off_codes": [],
         "ledger_ok": True,
         "positions": [
             {
@@ -135,25 +136,178 @@ def test_an_intent_the_contract_refuses_is_never_sent() -> None:
         gw(lambda r: httpx.Response(200, json={})).submit(bad)
 
 
-def test_a_refusal_carries_its_first_code_and_an_acceptance_its_id() -> None:
+def test_a_refusal_carries_its_codes_and_an_acceptance_its_words() -> None:
     e = entry()
-    for status in (400, 401, 409, 422):
+    for status in (400, 409, 422):
         a = gw(
             lambda r, s=status: httpx.Response(s, json={"status": "refused", "codes": ["KILL_1", "QUOTE_STALE"]})
         ).submit(e)
-        assert a.refused and a.code == "KILL_1" and a.intent_id == e["intent_id"]
+        assert (
+            a.refused and a.code == "KILL_1" and a.codes == ("KILL_1", "QUOTE_STALE") and a.intent_id == e["intent_id"]
+        )
     assert (
         gw(lambda r: httpx.Response(202, json={"status": "accepted", "codes": [], "qty": 1})).submit(e).status
         == "accepted"
     )
     assert gw(lambda r: httpx.Response(200, json={"status": "duplicate", "codes": []})).submit(e).status == "duplicate"
-    with pytest.raises(it.GatewayUnknown):
-        gw(lambda r: httpx.Response(503)).submit(e)
+    prot = gw(
+        lambda r: httpx.Response(
+            200, json={"status": "already_protected", "codes": [], "stop_price": 19.0, "state": "open"}
+        )
+    ).submit(e)
+    assert prot.status == "already_protected" and not prot.refused
+    out = gw(
+        lambda r: httpx.Response(202, json={"status": "accepted", "codes": [], "flat": False, "state": "open"})
+    ).submit(e)
+    assert out.flat is False
+
+
+def test_a_401_or_a_503_is_never_a_final_answer_and_a_passing_refusal_is_run_again() -> None:
+    e = entry()
+    for status, code in (
+        (401, "REPLAYED"),
+        (401, "UNAUTHENTICATED"),
+        (503, "OUTCOME_UNKNOWN"),
+        (503, "UPSTREAM_UNAVAILABLE"),
+    ):
+        with pytest.raises(it.GatewayUnknown):
+            gw(lambda r, s=status, c=code: httpx.Response(s, json={"status": "unknown", "codes": [c]})).submit(e)
+    for code, passing in (
+        ("BROKER_UNREADABLE", True),
+        ("EXIT_FAILED", True),
+        ("LEASE_NOT_HELD", True),
+        ("LEASE_EXPIRED", True),
+        ("NO_TRADE", False),
+        ("KILL_1", False),
+    ):
+        a = gw(lambda r, c=code: httpx.Response(422, json={"status": "refused", "codes": [c]})).submit(e)
+        assert a.passing is passing
 
 
 def test_a_404_on_a_status_is_unknown_never_absent() -> None:
     s = gw(lambda r: httpx.Response(404)).status(entry()["intent_id"])
     assert s.state == "unknown" and not s.terminal
+
+
+def test_each_intent_is_read_from_its_own_record_with_the_documented_fixtures() -> None:
+    """Fixtures from quantdesk-execution docs/engine-api.md: an entry lists its stop leg as oto_leg; an exit lists only its own
+    legs and is working or done; a refused entry shows its answer and codes."""
+    iid = entry()["intent_id"]
+    doc_entry = {
+        "intent_id": iid,
+        "kind": "entry",
+        "status": "accepted",
+        "codes": [],
+        "state": "open",
+        "filled_qty": 1,
+        "avg_entry": 1.5,
+        "held": 1,
+        "stop_order_id": "b-00002",
+        "legs": [
+            {
+                "client_order_id": iid + "-e0",
+                "broker_order_id": "b-00001",
+                "kind": "entry",
+                "state": "filled",
+                "broker_status": "filled",
+                "qty": 1,
+                "filled_qty": 1,
+                "avg_price": 1.5,
+            },
+            {
+                "client_order_id": None,
+                "broker_order_id": "b-00002",
+                "kind": "protect",
+                "state": "oto_leg",
+                "broker_status": "new",
+                "qty": 1,
+                "filled_qty": 0,
+                "avg_price": None,
+            },
+        ],
+    }
+    s = it.parse_status(iid, doc_entry, protected=True)
+    assert s.state == "filled" and s.protection.state == "resting" and s.answer == "accepted"
+    exit_doc: dict[str, Any] = {
+        "intent_id": "x",
+        "kind": "exit",
+        "status": "accepted",
+        "codes": [],
+        "state": "working",
+        "filled_qty": 0,
+        "avg_entry": None,
+        "stop_order_id": None,
+        "legs": [
+            {
+                "client_order_id": "x-x0",
+                "broker_order_id": "b-3",
+                "kind": "exit",
+                "state": "sent",
+                "broker_status": "new",
+                "qty": 1,
+                "filled_qty": 0,
+                "avg_price": None,
+            }
+        ],
+    }
+    assert it.parse_status("x", exit_doc).state == "working"
+    done = {
+        **exit_doc,
+        "state": "done",
+        "filled_qty": 1,
+        "legs": [
+            {**exit_doc["legs"][0], "state": "filled", "broker_status": "filled", "filled_qty": 1, "avg_price": 1.4}
+        ],
+    }
+    d = it.parse_status("x", done)
+    assert d.state == "filled" and d.filled_qty == 1 and d.avg_fill_price == 1.4
+    unfilled = {
+        **exit_doc,
+        "state": "done",
+        "legs": [{**exit_doc["legs"][0], "state": "cancelled", "broker_status": "canceled"}],
+    }
+    assert it.parse_status("x", unfilled).state == "cancelled"
+    not_out = {
+        "intent_id": "x",
+        "kind": "exit",
+        "status": "accepted",
+        "codes": [],
+        "state": "accepted",
+        "filled_qty": 0,
+        "legs": [],
+    }
+    assert it.parse_status("x", not_out).state == "pending"  # accepted with flat false: not out yet, never replaced
+    refused = {
+        "intent_id": iid,
+        "kind": "entry",
+        "status": "refused",
+        "codes": ["KILL_1"],
+        "state": "aborted",
+        "filled_qty": 0,
+        "legs": [],
+    }
+    r = it.parse_status(iid, refused)
+    assert r.state == "rejected" and r.code == "KILL_1"
+    unknown = {
+        "intent_id": iid,
+        "kind": "entry",
+        "status": "unknown",
+        "codes": ["OUTCOME_UNKNOWN"],
+        "state": "received",
+        "filled_qty": 0,
+        "legs": [],
+    }
+    assert it.parse_status(iid, unknown).state == "unknown"
+    stop_filled = {
+        **doc_entry,
+        "state": "closed",
+        "legs": [
+            doc_entry["legs"][0],
+            {**doc_entry["legs"][1], "state": "filled", "broker_status": "filled", "filled_qty": 1, "avg_price": 1.1},
+        ],
+    }
+    sf = it.parse_status(iid, stop_filled)
+    assert sf.protection.state == "filled" and sf.protection.avg_fill_price == 1.1
 
 
 def test_the_published_lifecycle_is_read_in_the_engines_words() -> None:
@@ -186,8 +340,15 @@ def test_the_published_lifecycle_is_read_in_the_engines_words() -> None:
 
 
 def test_the_engine_state_is_the_account() -> None:
-    a = gw(lambda r: httpx.Response(200, json=state_body(kill_state=1))).account()
-    assert a.held() == {sc.OCC} and a.armed and a.ok and a.ledger_ok and a.kill_state == "1"
+    a = gw(lambda r: httpx.Response(200, json=state_body(kill_state=1, entries_off_codes=["PAGE_LOST"]))).account()
+    assert (
+        a.held() == {sc.OCC}
+        and a.armed
+        and a.ok
+        and a.ledger_ok
+        and a.kill_state == 1
+        and a.entries_off_codes == ("PAGE_LOST",)
+    )
     dirty = gw(
         lambda r: httpx.Response(
             200, json=state_body(reconcile={"clean": False, "codes": ["UNKNOWN_POSITION"], "as_of": NOW.isoformat()})

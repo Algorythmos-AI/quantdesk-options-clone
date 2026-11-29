@@ -51,6 +51,7 @@ PREMARKET_MARKS: Final = ("PMKH", "PMKL")
 # A gateway or levels failure at arm is tried again this often until this long before `day.first_entry`, then paged.
 ARM_RETRY_EVERY: Final = dt.timedelta(seconds=60)
 ARM_RETRY_STOP_BEFORE: Final = dt.timedelta(minutes=2)
+EXIT_STUCK_S: Final = 300.0  # an exit that has not filled after this long is paged, never replaced while it works
 SKEW_EVERY: Final = dt.timedelta(seconds=30)
 EXIT_REASONS_DEFERRED_BY_HALT: Final = frozenset(
     {"blind", "premium", "breakeven", "time", "chart", "next-level", "target", "stock-feed-stalled"}
@@ -560,10 +561,16 @@ class Runner:
         self.account_holds = self.acct.held()
         if not self.acct.ledger_ok:
             self.off["evidence-chain"] = "evidence chain broken"
-        if self.acct.kill_state or self.acct.kill_unreadable:
+        if self.acct.kill_state > 0 or self.acct.kill_unreadable:
             self.transient_off["kill"] = "kill state on"  # the gateway's kill states are its own; entries wait for them
         else:
             self.transient_off.pop("kill", None)
+        if (
+            self.acct.entries_off_codes
+        ):  # a pause that ends by itself (ENTITLEMENT_LOST, PAGE_LOST): not a disarm, not a latch
+            self.transient_off["gateway-pause"] = "entries paused: " + ",".join(self.acct.entries_off_codes)
+        else:
+            self.transient_off.pop("gateway-pause", None)
         if self.acct.armed:
             self.transient_off.pop("not-armed", None)
         else:
@@ -866,7 +873,8 @@ class Runner:
         if done:
             self.finish(p)
             return
-        if p.trade_id not in self.paged_exit and tries >= 3:
+        waited = (now - dt.datetime.fromisoformat(p.exit_sent_at)).total_seconds() if p.exit_sent_at else 0.0
+        if p.trade_id not in self.paged_exit and (tries >= 3 or waited >= EXIT_STUCK_S):
             self.paged_exit.add(p.trade_id)
             self.book.note(p, "exit-failed-paged")
             self.page(

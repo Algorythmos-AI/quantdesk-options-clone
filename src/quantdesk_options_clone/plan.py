@@ -46,6 +46,10 @@ class OptionPlan:
     protect_id: str = ""  # the latest protect intent, "" while the entry's own stop stands
     protect_sent: int = 0  # protect intents sent for a stop that was missing
     protect_sent_at: str = ""
+    protect_deferred: bool = False  # the gateway deferred a stop move: it is remembered there and never re-posted
+    exit_credited_id: str = ""  # the exit whose fills have been taken off own_qty, and how much
+    exit_credited_qty: int = 0
+    exit_pending_codes: list[str] = field(default_factory=list)
     exit_ids: list[str] = field(default_factory=list)
     exit_sent_at: str = ""
     exit_fill: float | None = None
@@ -54,7 +58,9 @@ class OptionPlan:
     best_bid: float | None = None  # the highest bid seen in the trade (favourable excursion)
     worst_bid: float | None = None
     breakeven: bool = False
-    last_doc: dict[str, Any] = field(default_factory=dict)  # the last intent sent, kept to send it again unchanged
+    sent_docs: dict[str, dict[str, Any]] = field(
+        default_factory=dict
+    )  # every intent sent, kept to re-post it unchanged
     notes: list[list[Any]] = field(default_factory=list)
     recorded: bool = False  # booked into the journal (trade_closed), exactly once
 

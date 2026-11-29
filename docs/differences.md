@@ -28,7 +28,9 @@ decision field fails a replay whatever it is called, so the unregistered decisio
   operational exit, the day-loss exit) are `flatten` intents.
 - A resend widens the collar (3%, 6%, 9% ... to 50%; 10%, 20% ... for a blind exit), so an exit priced on a stale reference still
   becomes marketable; the gateway may also reprice a `flatten` against the NBBO within that collar.
-- An exit that has not filled after 30 s is sent again at the current bid (a new intent id), instead of cancel-and-confirm
+- An exit is read by its own id and never replaced while it works or while the gateway is carrying it (`flat: false`); one
+  that ended unfilled is replaced for what is left, one collar wider; a stuck one is paged after 5 minutes.
+- (superseded) An exit that has not filled after 30 s was sent again at the current bid (a new intent id), instead of cancel-and-confirm
   by the engine: the gateway cancels the resting stop and any earlier exit.
 - Nothing exits into a halt: while the name is halted the exit is held and the resting stop stays (`exit_held_halt`).
 
