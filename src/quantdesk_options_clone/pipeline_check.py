@@ -8,8 +8,8 @@ The radar and the options edition are built in the cloud from IBKR; the options 
 checked their claims. This reads both back from the site (signed GET /api/edition/{day}?kind=<kind>), recomputes what they
 claim from the consolidated tape (closes, the day, week and month levels, the moving averages) and the broker's
 option listings (the expiries the clone may trade), and writes one report per run to var/pipeline-check/. A failed
-check pages the owner once a day per run with counts per check family only (ntfy is a public topic: no symbol, price
-or level is ever in the page; the report has the detail). Market data that cannot be fetched is itself a failed
+check pages the owner once a day per run with counts per check family only (a page leaves the host for Telegram: no
+symbol, price or level is ever in the page; the report has the detail). Market data that cannot be fetched is itself a failed
 check (`data.reachable`): the editions are then unverified, which is when the owner most needs to know. It also
 judges, from the checkout's own files, how far ahead the hand-kept macro and earnings calendars reach
 (`calendar.macro`, `calendar.earnings`); those page on a key of their own, at most once a New York day. A failed
@@ -106,8 +106,8 @@ def family(check_id: str) -> str:
 
 
 def alert_text(slot: str, session_date: str, checks: Sequence[Check]) -> tuple[str, str]:
-    """The ntfy title and message for a run's failed checks. ntfy.sh is a public topic whose name is the only secret,
-    so the text is built only from fixed words, the slot, the session date and counts per family: never a check's
+    """The page title and message for a run's failed checks. A page leaves the host (Telegram, through the api's
+    relay), so the text is built only from fixed words, the slot, the session date and counts per family: never a check's
     id (ids carry symbols), its detail (prices, levels, error text) or anything read from an edition."""
     fails = [c for c in checks if not c.ok and c.severity == "fail"]
     counts = Counter(family(c.id) for c in fails)
@@ -933,7 +933,7 @@ def run(
     names: Sequence[str] | Callable[[], list[str] | None] | None = desk_names,
     clock: Clock = time.monotonic,
 ) -> int:
-    """One run. Returns 0 whether or not a check failed: a failed check pages through ntfy, and the report says
+    """One run. Returns 0 whether or not a check failed: a failed check pages (Telegram, via the api's relay), and the report says
     which. An exception of the job itself is deliberately not caught: the process exits non-zero and the job runner
     pings healthchecks' /fail and alerts "pipeline-check failed" (docs/runbooks/dead-man-switches.md).
 
