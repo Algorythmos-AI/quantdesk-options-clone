@@ -359,9 +359,10 @@ def test_guard_10_the_protect_re_rest_cap_closes_the_trade(tmp_path: Path) -> No
         p.entry_id, "filled", 1, 1.5, p.filled_at, "", it.ProtectionView("missing")
     )
     g.quote(1.6)
-    for _ in range(3):
+    for _ in range(3):  # 16 s apart: past the grace, and the three attempts end inside the 60 s unprotected timer
         g.r.step()
         assert g.gw.kinds()[-1] == "protect"
         g.gw.statuses[p.protect_id] = it.IntentStatus(p.protect_id, "cancelled")  # each re-sent stop ends unfilled
-        _poll(g, 20, bid=1.6)
+        _poll(g, 16, bid=1.6)
     assert p.protect_sent == 3 and p.exit_reason == "protect-failed" and g.gw.kinds()[-1] == "flatten"
+    assert (g.clock.t - dt.datetime.fromisoformat(p.unprotected_since)).total_seconds() < 60  # the cap, not the timer
