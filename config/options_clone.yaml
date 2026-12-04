@@ -105,7 +105,7 @@ exits:
   collar_pct: 3                 # an exit is a limit this far under the bid, so it is marketable but bounded
   blind_collar_pct: 10          # the same when no fresh bid exists: the last known price less this
   protect_max_rerest: 3         # protect intents re-sent for a stop that is missing, then the position is closed
-  exit_resend_s: 30             # an exit that has not filled by then is sent again at the current bid
+  exit_resend_s: 30             # an exit that ended unfilled or refused is replaced no sooner than this (a forced one at once)
 
 day:
   first_entry: "10:00"

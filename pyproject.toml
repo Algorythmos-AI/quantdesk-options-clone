@@ -23,7 +23,7 @@ packages = ["src/quantdesk_options_clone"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src", "."]
-addopts = "-q --strict-markers -p no:cacheprovider"
+addopts = "-q --strict-markers -p no:cacheprovider -p no:asyncio"
 filterwarnings = ["error"]
 xfail_strict = true
 

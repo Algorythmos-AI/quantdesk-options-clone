@@ -49,6 +49,27 @@ class Journal:
         """The breaks in the chain (core's verification result); empty when intact (#717)."""
         return ledger.verify_chain(self.path)
 
+    def has_event(self, event: str, day: dt.date, tz: dt.tzinfo) -> bool:
+        """True when a record of `event` was written on `day` (the record's time read in `tz`)."""
+        try:
+            with self.path.open() as fh:
+                for line in fh:
+                    try:
+                        r = json.loads(line)
+                    except ValueError:
+                        continue
+                    if r.get("event") != event:
+                        continue
+                    try:
+                        at = dt.datetime.fromisoformat(str(r.get("ts")))
+                    except ValueError:
+                        continue
+                    if at.tzinfo is not None and at.astimezone(tz).date() == day:
+                        return True
+        except FileNotFoundError:
+            pass
+        return False
+
     def booked_trades(self) -> set[str]:
         out: set[str] = set()
         try:

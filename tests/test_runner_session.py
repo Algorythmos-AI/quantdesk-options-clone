@@ -414,7 +414,7 @@ def test_blind_exit_is_a_collared_limit_priced_on_the_last_known_price(tmp_path:
     p = g.open_plan()
     g.r.last_ref[p.trade_id] = 1.5
     g.data.quote_snaps.clear()  # no quote, no mark: blind
-    g.gw.positions = [it.HeldPosition(sc.OCC, 1, "option", None, True)]
+    g.gw.positions = [it.HeldPosition(sc.OCC, 1, "option", None, True, True)]  # protected, no mark
     g.r.step()
     assert g.gw.kinds() == ["exit"]
     s = g.gw.sent[0]

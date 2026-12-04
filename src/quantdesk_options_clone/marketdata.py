@@ -18,7 +18,8 @@ from __future__ import annotations
 
 import datetime as dt
 import json
-from collections.abc import Mapping, Sequence
+import time
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Final, Protocol
 
 import httpx
@@ -73,18 +74,30 @@ def _when(v: Any) -> dt.datetime | None:
     return at
 
 
+RETRY_WAIT_S = 1.0  # one failed read is tried once more: a single dropped bars read must not stall every exit
+
+
 class HttpMarketData:
-    def __init__(self, base_url: str, timeout_s: float = 5.0, client: httpx.Client | None = None) -> None:
+    def __init__(
+        self,
+        base_url: str,
+        timeout_s: float = 5.0,
+        client: httpx.Client | None = None,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
         self.base = base_url.rstrip("/")
         self._c = client or httpx.Client(timeout=timeout_s, follow_redirects=False)
+        self._sleep = sleep
 
     def _get(self, path: str, params: Mapping[str, str] | None = None) -> Any:
         if params and "feed" in params:
             raise DataError("the engine does not name a feed")
-        try:
-            r = self._c.get(self.base + path, params=dict(params or {}))
-        except httpx.HTTPError as e:
-            raise DataError(f"unreachable ({e.__class__.__name__})") from e
+        r = self._once(path, params)
+        if r is None or r.status_code >= 500:
+            self._sleep(RETRY_WAIT_S)
+            r = self._once(path, params)
+        if r is None:
+            raise DataError("unreachable")
         if r.status_code != 200:
             raise DataError(f"http-{r.status_code}")
         feed = r.headers.get(FEED_HEADER)
@@ -94,6 +107,12 @@ class HttpMarketData:
             return r.json()
         except ValueError as e:
             raise DataError("answer is not JSON") from e
+
+    def _once(self, path: str, params: Mapping[str, str] | None) -> httpx.Response | None:
+        try:
+            return self._c.get(self.base + path, params=dict(params or {}))
+        except httpx.HTTPError:
+            return None
 
     def _paged(self, path: str, params: dict[str, str], key: str) -> Any:
         out: Any = None

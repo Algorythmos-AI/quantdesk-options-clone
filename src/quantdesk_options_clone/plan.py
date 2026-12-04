@@ -47,9 +47,12 @@ class OptionPlan:
     protect_sent: int = 0  # protect intents sent for a stop that was missing
     protect_sent_at: str = ""
     protect_deferred: bool = False  # the gateway deferred a stop move: it is remembered there and never re-posted
+    unprotected_since: str = ""  # when the stop was first found missing; cleared once one rests again
     exit_credited_id: str = ""  # the exit whose fills have been taken off own_qty, and how much
     exit_credited_qty: int = 0
-    exit_pending_codes: list[str] = field(default_factory=list)
+    exit_pending_codes: list[str] = field(
+        default_factory=list
+    )  # codes of re-posts refused before the gateway recorded them
     exit_ids: list[str] = field(default_factory=list)
     exit_sent_at: str = ""
     exit_fill: float | None = None

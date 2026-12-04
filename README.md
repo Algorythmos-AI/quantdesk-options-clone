@@ -26,6 +26,7 @@ and numbers are ported from `trading-lab-research@96b66c09` and every ported fil
 ```
 make install     # into the shared ../.venv: hash-locked requirements, then core and research at their pinned commits
 make ci          # ruff, mypy --strict, pytest (network blocked), contract lock, no-test-doubles check
+make VENV=/path/to/pinned ci   # the same against a venv built exactly as ci.yml builds it, when the shared one has drifted
 make image-check # docker build (needs ../quantdesk-core at core.pin), then the check that the image holds no test double
 ```
 

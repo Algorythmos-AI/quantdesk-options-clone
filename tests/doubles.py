@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from quantdesk_core.alerts import PageLostError
 from quantdesk_core.clock import Calendar
 
 from quantdesk_options_clone import intents as it
@@ -142,11 +143,19 @@ class FakeApi:
 
 
 class Pages:
+    """Core's Pager as the runner sees it: `fire` queues, `check` re-raises a lost priority-5 page once (set `lost`)."""
+
     def __init__(self) -> None:
         self.fired: list[tuple[str, str]] = []
+        self.lost = False
 
     def fire(self, key: str, title: str, msg: str, prio: int = 4) -> None:
         self.fired.append((key, title))
+
+    def check(self) -> None:
+        if self.lost:
+            self.lost = False
+            raise PageLostError()
 
     def keys(self) -> list[str]:
         return [k.rsplit(":", 1)[0] if k[-10:-6].isdigit() and k[-3] == "-" else k for k, _ in self.fired]

@@ -24,6 +24,9 @@ from quantdesk_options_clone.limits import Context, EntryRefused, Limits, check_
 from quantdesk_options_clone.plan import DONE, OptionPlan, PlanStore
 
 PROTECT_GRACE_S: Final = 15.0  # after a fill the gateway needs this long to rest the stop before it counts as missing
+# A position the account reports unprotected for this long, while every protect intent is answered "the stop stands"
+# (`already_protected`, STOP_NOT_RAISED), is closed: the gateway's word and the broker's disagree, and the trade has no stop.
+PROTECT_UNPROTECTED_MAX_S: Final = 60.0
 FORCED_REASONS: Final = ("flatten", "protect-failed", "operational", "day-loss")
 
 
@@ -70,6 +73,7 @@ class IntentBook:
         """Post once. None when the outcome is unknown (401, 503, a lost answer): the intent is read by its id, or posted
         again unchanged, and never replaced by a new one."""
         if save:
+            p.seq += 1  # every new intent of the trade counts: entry, protects, exits
             p.sent_docs[str(doc["intent_id"])] = dict(doc)
             self.store.save(p)
         self.sent += 1
@@ -114,7 +118,6 @@ class IntentBook:
         p.entry_id = str(doc["intent_id"])
         p.entry_sent_at = now.isoformat()
         p.state = "entering"
-        p.seq += 1
         self.store.save(p)
         ack = self._post(p, doc)
         if ack is not None and ack.refused:
@@ -182,10 +185,11 @@ class IntentBook:
         return True
 
     # ---- protection --------------------------------------------------------------------------
-    def sync_open(self, p: OptionPlan) -> str | None:
+    def sync_open(self, p: OptionPlan, protected: bool | None = None) -> str | None:
         """Read the trade's stop. A stop that filled closes the trade. A stop that is missing is sent again as a
-        protect intent (#716). Returns 'protect-failed' when it cannot be rested any more, so the runner closes the
-        position; None otherwise."""
+        protect intent (#716). Returns 'protect-failed' when it cannot be rested any more, or when the account has
+        reported the position unprotected for `PROTECT_UNPROTECTED_MAX_S` whatever the protect answers said, so the
+        runner closes the position; None otherwise. `protected`: the account's `protected_at_broker` for the position."""
         if p.state not in ("open", "exiting") or not p.entry_id or p.fill is None:
             return None
         s = self.g.status(p.entry_id)
@@ -201,6 +205,11 @@ class IntentBook:
             return None
         if p.protect_deferred:
             return None  # a deferred stop move is the gateway's to finish; it is never posted again
+        now = self.now()
+        age = (now - _t(p.filled_at)).total_seconds()
+        # the account's own word comes first: a position it reports without a resting stop past the grace is
+        # unprotected whatever the protect intent's record says ("the stop stands" is the gateway's view, not the broker's)
+        broker_unprotected = protected is False and age > PROTECT_GRACE_S
         if p.protect_id:  # a protect intent was sent: it is the stop now, and its own status is the one to read
             ps = self.g.status(p.protect_id)
             if ps.filled_qty > 0 and (ps.state == "filled" or ps.terminal):
@@ -212,22 +221,32 @@ class IntentBook:
                     p.state = "closed"
                 self.store.save(p)
                 return None
-            if ps.state in ("pending", "working") or (
-                ps.state == "rejected" and any(c in it.STOP_ALREADY_THERE for c in ps.codes)
+            if not broker_unprotected and (
+                ps.state in ("pending", "working")
+                or (ps.state == "rejected" and any(c in it.STOP_ALREADY_THERE for c in ps.codes))
             ):
                 return None  # the re-sent stop is resting (or on its way, or already stands): not missing
         if p.state != "open":
             return None
-        now = self.now()
-        age = (now - _t(p.filled_at)).total_seconds()
         since_protect = (now - _t(p.protect_sent_at)).total_seconds() if p.protect_sent_at else None
         if since_protect is not None and since_protect <= PROTECT_GRACE_S:
             return None  # a protect intent was just sent: give the gateway time to rest it
-        missing = pr.state in ("missing", "given_up") or (pr.state == "none" and age > PROTECT_GRACE_S)
+        missing = (
+            broker_unprotected or pr.state in ("missing", "given_up") or (pr.state == "none" and age > PROTECT_GRACE_S)
+        )
         if not missing and p.protect_id:
             missing = self.g.status(p.protect_id).terminal  # the re-sent stop itself ended unfilled
         if not missing:
+            if p.unprotected_since:
+                p.unprotected_since = ""
+                self.store.save(p)
             return None
+        if not p.unprotected_since:
+            p.unprotected_since = now.isoformat()
+            self.store.save(p)
+        elif (now - _t(p.unprotected_since)).total_seconds() >= PROTECT_UNPROTECTED_MAX_S:
+            self.note(p, "protect-unprotected", int((now - _t(p.unprotected_since)).total_seconds()))
+            return "protect-failed"
         if pr.state == "given_up" or p.protect_sent >= int(self.ex["protect_max_rerest"]):
             self.note(p, "protect-given-up", p.protect_sent)
             return "protect-failed"
@@ -302,6 +321,10 @@ class IntentBook:
             if s.state == "unknown":
                 ack = self._resend(p, last)  # never "not placed" on a 404 (C1): the same exit, unchanged and re-signed
                 if ack is not None and ack.refused and not ack.passing:
+                    # refused before the gateway recorded it (an invalid intent, the engine's key or account_ref, an id
+                    # not of today): a new intent would carry the same fault, so none is made; the runner pages instead
+                    p.exit_pending_codes.append(ack.code or "refused")
+                    self.store.save(p)
                     self.note(p, "exit-refused", ack.code)
                 return False
             if s.state == "rejected":
@@ -312,13 +335,21 @@ class IntentBook:
                     p.state = "unresolved"  # the gateway has no trade and the account holds nothing of it
                     self.note(p, "lot-taken-by-hand", {"account": held_qty, "own": p.own_qty})
                     return True
-                self.note(p, "exit-refused", s.code)
-                return False
-            if s.state in ("working", "pending", "partially_filled"):
+                # refused for good (a guard, the broker, the collar): nothing of it works, so it ended like a cancelled
+                # exit, and what is left goes out again below, one collar wider (paper: the next call sends anew)
+            elif s.state in ("working", "pending", "partially_filled"):
                 return (
                     False  # live, or accepted with "flat": false (it could not go out yet): read it again, never widen
                 )
-            # done: it ended. Whatever it sold is credited above; what is left is a new exit, one collar wider.
+            # done or refused: it ended. Whatever it sold is credited above; what is left is a new exit, one collar
+            # wider: no sooner than `exit_resend_s` after the last one went out, except the first forced one (the
+            # flatten, a failed stop) when the last was not, which goes at once. A flatten refused again and again
+            # is one intent every `exit_resend_s`, never one every poll.
+            last_forced = (p.sent_docs.get(last) or {}).get("kind") == "flatten"
+            if (reason not in FORCED_REASONS or last_forced) and p.exit_sent_at:
+                since = (now - _t(p.exit_sent_at)).total_seconds()
+                if since < float(self.ex["exit_resend_s"]):
+                    return False
         # 2. the engine's own lots, checked against the account when it could be read
         if p.own_qty <= 0:
             p.state = "closed"
@@ -346,6 +377,9 @@ class IntentBook:
             expiry_day=expiry_day,
             decided=_t(p.exit_sent_at) if p.exit_sent_at and not p.exit_ids else None,
         )
+        if str(doc["intent_id"]) in p.exit_ids:
+            self.note(p, "exit-same-terms", str(doc["intent_id"]))  # the same exit again: it is read, never re-sent
+            return False
         p.exit_ids.append(str(doc["intent_id"]))
         p.exit_sent_at = now.isoformat()
         self.store.save(p)

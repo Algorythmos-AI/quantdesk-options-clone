@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Final
 
 from quantdesk_core import sanitise as pg
+from quantdesk_core.alerts import PageLostError
 from quantdesk_core.clock import Calendar, ClockError, SkewMonitor, is_expiry_day
 
 from quantdesk_options_clone import chain, clone_names, decide, regime, session, setups
@@ -145,7 +146,33 @@ class Runner:
     def fire(self, key: str, title: str, msg: str, prio: int = 4) -> None:
         """Page once per key and session: the key carries the New York date, because core's alert state keeps a key
         firing until it is resolved and nothing here resolves one (a bare key would page once, ever)."""
-        self.pager.fire(f"options-clone:{key}:{self.session}", title, msg, prio)
+        try:
+            self.pager.fire(f"options-clone:{key}:{self.session}", title, msg, prio)
+        except PageLostError:
+            self.pages_lost()
+
+    def raw_fire(self, key: str, title: str, msg: str, prio: int = 4) -> None:
+        """A page under its own key (no session suffix: these resolve themselves or are per trade), lost-page aware."""
+        try:
+            self.pager.fire(key, title, msg, prio)
+        except PageLostError:
+            self.pages_lost()
+
+    def check_pages(self) -> None:
+        """Core's pager contract: a priority-5 page it could neither deliver nor spool is re-raised by `check()`, and the
+        loop must fail closed (entries off for the day, exits still managed). Doubles without `check` are left alone."""
+        check = getattr(self.pager, "check", None)
+        if check is None:
+            return
+        try:
+            check()
+        except PageLostError:
+            self.pages_lost()
+
+    def pages_lost(self) -> None:
+        if "pages-lost" not in self.off:
+            self.off["pages-lost"] = "a critical page was lost"
+            self.write("page_lost")
 
     def page(self, key: str, title: str, msg: str, prio: int = 4) -> None:
         self.fire(key, title, msg, prio)
@@ -261,6 +288,12 @@ class Runner:
                 self.store.save(p)
         if self.exits_only:
             self.off["exits-only"] = self.exits_only
+        if any(
+            p.fill is not None and p.fill > float(self.cfg["contract"]["max_ask"]) + 1e-9 for p in self.today()
+        ):  # the same latch `on_fill` set before the restart (#718)
+            self.off["fill-over-cap"] = "a fill above the premium cap"
+        if self.journal.has_event("feed_unfit", self.day, NEW_YORK):
+            self.off["quotes"] = "quotes-unfit"  # `check_feed_fit` turned entries off earlier today
         if not self.event_files_ok:
             self.off["events"] = "event files unreadable"
         if self.entries_off_file():
@@ -327,7 +360,7 @@ class Runner:
         except ClockError:
             if "clock-skew" not in self.transient_off:
                 self.write("clock_skew", limit_s=float(self.cfg["feeds"]["max_skew_s"]))
-                self.pager.fire(
+                self.raw_fire(
                     "options-clone:clock-skew",
                     "Options clone: clock skew",
                     "Entries are off until the clocks agree.",
@@ -524,6 +557,13 @@ class Runner:
         if topped:
             source = f"{source}+top-up"
         self.names_source = source
+        if source.startswith("fallback"):
+            self.page(
+                "names-fallback",
+                "Options clone: trading the fallback names",
+                "No focus edition for today could be read (the api is unreachable, unsigned, or has no edition).",
+                4,
+            )
         self.write(
             "names",
             source=source,
@@ -579,6 +619,7 @@ class Runner:
 
     def step(self) -> None:
         now = self.now()
+        self.check_pages()  # a lost critical page turns entries off before anything else is read
         self.retry_arm(now)  # first: it must run while the gateway is still down
         marks = self.read_account(now)
         if marks is None:
@@ -601,7 +642,7 @@ class Runner:
             self.write(
                 "latched", kind=latched, day=round(day_pnl, 2), week=round(week_pnl, 2), from_peak=round(from_peak, 2)
             )
-            self.pager.fire(
+            self.raw_fire(
                 f"options-clone:latched-{latched}",
                 "Options clone latched",
                 f"The {pg.word(latched, LATCH_KINDS, 'loss')} loss latch is on; no new entries.",
@@ -736,7 +777,7 @@ class Runner:
                 elif p.state in ("cancelled", "rejected"):
                     self.write("entry_unfilled", trade_id=p.trade_id, state=p.state)
                 return
-            failed = self.book.sync_open(p)
+            failed = self.book.sync_open(p, self.position_protected(p))
             if p.state == "closed":
                 self.finish(p)
                 return
@@ -755,7 +796,7 @@ class Runner:
                     self.write("breakeven", trade_id=p.trade_id)
                 self.store.save(p)
             if failed:
-                self.pager.fire(
+                self.raw_fire(
                     f"options-clone:protect-failed-{p.trade_id}",
                     "Options clone: stop could not be rested",
                     "The position is being closed.",
@@ -769,6 +810,14 @@ class Runner:
                 self.exit(p, reason or p.exit_reason or "retry", now, bid)
         except GatewayError as e:
             self.write("manage_fault", trade_id=p.trade_id, error=str(e)[:80])
+
+    def position_protected(self, p: OptionPlan) -> bool | None:
+        """`protected_at_broker` of the engine's own position in the contract; None when the account was not read or
+        holds none of it."""
+        if self.acct is None:
+            return None
+        mine = [x for x in self.acct.positions if x.symbol == p.symbol and x.qty > 0 and x.ours]
+        return any(x.protected for x in mine) if mine else None
 
     def entry_deadline(self, p: OptionPlan) -> dt.datetime:
         h, m = (int(x) for x in p.signal_bar.split(":"))
@@ -787,7 +836,7 @@ class Runner:
             quoted_ask=p.quoted_ask,
             slippage_pct=slip,
         )
-        self.pager.fire(
+        self.raw_fire(
             f"options-clone:entry-{p.trade_id}",
             "Options clone entered",
             f"A {pg.word(p.side, SIDES, 'option')} entry filled. The journal's filled record and the plan file have the name, the setup and the level.",
@@ -801,7 +850,8 @@ class Runner:
     def bid(self, p: OptionPlan, now: dt.datetime) -> tuple[float | None, float | None]:
         """The price a seller gets now, and its age in seconds: the live quote's bid when fresh (not older than
         `feeds.quote_max_age_s`, not stamped ahead of the clock: #725), else the gateway's position mark when it moved
-        recently."""
+        recently, else the latest quote's bid with its real age (the paper desk's order: fresh bid, mark, stale bid). The
+        age is what decides `blind` (`feeds.blind_exit_s`), so a quote a few seconds past fresh never closes a trade."""
         try:
             raw = self.data.quotes([p.symbol])
         except DataError:
@@ -819,6 +869,8 @@ class Runner:
                 age if age is not None and age >= -chain.FUTURE_QUOTE_S else None
             )  # a future-dated quote has no age
             return seen[0], m_age if usable is None else min(max(usable, 0.0), m_age)
+        if q is not None and q.bid is not None and age is not None and age >= -chain.FUTURE_QUOTE_S:
+            return q.bid, max(age, 0.0)  # stale, but a price: its age says when the exit goes blind
         return None, None
 
     def exit_reason(
@@ -857,8 +909,9 @@ class Runner:
 
     def exit(self, p: OptionPlan, reason: str, now: dt.datetime, bid: float | None) -> None:
         h = self.halts.get(p.root)
-        if h is not None and h.halted and reason != "flatten":
-            # Nothing exits into a halt: the resting stop stays, and the exit is tried again once it resumes (collared).
+        if h is not None and h.halted and reason in EXIT_REASONS_DEFERRED_BY_HALT:
+            # A discretionary exit waits for the halt to lift: the resting stop stays, and it is tried again once trading
+            # resumes (collared). A forced one (flatten, protect-failed, operational, day-loss) goes out regardless.
             if p.trade_id not in self.exit_held:
                 self.exit_held.add(p.trade_id)
                 self.write("exit_held_halt", trade_id=p.trade_id, reason=reason)
@@ -868,13 +921,15 @@ class Runner:
         held = None
         if self.acct is not None:
             held = sum(x.qty for x in self.acct.positions if x.symbol == p.symbol)
-        done = self.book.exit_now(p, reason, ref, held, self.expiry_day(p.symbol), blind=bid is None)
+        blind = bid is None or reason == "blind"  # no bid, or one older than `feeds.blind_exit_s`: the wider collar
+        done = self.book.exit_now(p, reason, ref, held, self.expiry_day(p.symbol), blind=blind)
         tries = len(p.exit_ids)
         if done:
             self.finish(p)
             return
         waited = (now - dt.datetime.fromisoformat(p.exit_sent_at)).total_seconds() if p.exit_sent_at else 0.0
-        if p.trade_id not in self.paged_exit and (tries >= 3 or waited >= EXIT_STUCK_S):
+        unrecorded = len(p.exit_pending_codes)  # re-posts the gateway refused without a record: a configuration fault
+        if p.trade_id not in self.paged_exit and (tries >= 3 or waited >= EXIT_STUCK_S or unrecorded >= 3):
             self.paged_exit.add(p.trade_id)
             self.book.note(p, "exit-failed-paged")
             self.page(
@@ -896,7 +951,7 @@ class Runner:
                 4,
             )
         rop = p.return_on_premium(self.fee)
-        self.pager.fire(
+        self.raw_fire(
             f"options-clone:exit-{p.trade_id}",
             "Options clone exited",
             f"A {pg.word(p.side, SIDES, 'option')} position closed"
@@ -967,7 +1022,7 @@ class Runner:
         if why and "quotes" not in self.off:
             self.off["quotes"] = "quotes-unfit"
             self.write("feed_unfit", why=why)
-            self.pager.fire(
+            self.raw_fire(
                 "options-clone:feed-unfit",
                 "Options clone: feed unfit, entries off",
                 f"Median {pg.word(what, FEED_UNFIT, 'feed measure')} over its limit.",
