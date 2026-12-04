@@ -20,6 +20,7 @@ and numbers are ported from `trading-lab-research@96b66c09` and every ported fil
 | `config/`, `jobs.yaml` | The registered numbers; the schedule `quantdesk-infra` renders into timers. |
 | `contracts/` | Core's schemas, vendored with their lock. `core.pin` is the core commit this repository builds on. |
 | `docs/` | The gateway, market-data and replay shapes this engine expects; the list of differences from the paper desk. |
+| `scripts/replay_marks.py` | Writes `marks/<date>.json` for one golden-replay session from fetched daily and pre-market bars, with the engine's own level code (the marks production never persisted). Read-only; prints counts. |
 
 ## Run
 
