@@ -280,7 +280,37 @@ def test_c13_a_stop_that_rests_again_clears_the_unprotected_timer(tmp_path: Path
     )
     for _ in range(8):
         _poll(g, 10, bid=1.6)
-    assert p.state == "open" and g.gw.kinds() == ["protect"]
+    assert p.state == "open" and g.gw.kinds() == ["protect"] and p.unprotected_since == ""
+
+
+def test_c13_a_transient_unprotected_read_does_not_arm_a_timer_for_the_life_of_the_trade(tmp_path: Path) -> None:
+    """One false read past the grace, then the stop rests again (execution keeps its `STOP_NOT_RAISED` record for the
+    protect), then one false read 70 s later: the trade stays open, because the timer cleared when the stop rested."""
+    g = Rig(tmp_path)
+    g.minute_rows("11:00")
+    p = g.open_plan(filled_secs_ago=20)
+    g.gw.statuses[p.entry_id] = it.IntentStatus(
+        p.entry_id, "filled", 1, 1.5, p.filled_at, "", it.ProtectionView("none")
+    )
+    g.gw.positions = [it.HeldPosition(sc.OCC, 1, "option", None, True, False, p.entry_id)]
+    g.gw.refuse = "STOP_NOT_RAISED"
+    g.quote(1.6)
+    g.r.step()
+    assert g.gw.kinds() == ["protect"] and p.unprotected_since
+    g.gw.statuses[p.protect_id] = _not_raised(p.protect_id)
+    g.gw.positions = [it.HeldPosition(sc.OCC, 1, "option", None, True, True, p.entry_id)]
+    g.gw.statuses[p.entry_id] = it.IntentStatus(
+        p.entry_id, "filled", 1, 1.5, p.filled_at, "", it.ProtectionView("resting")
+    )
+    for _ in range(7):
+        _poll(g, 10, bid=1.6)
+    assert p.unprotected_since == "" and p.state == "open"
+    g.gw.positions = [it.HeldPosition(sc.OCC, 1, "option", None, True, False, p.entry_id)]  # one false read, 70 s on
+    _poll(g, 10, bid=1.6)
+    assert p.state == "open" and p.exit_reason == ""
+    g.gw.positions = [it.HeldPosition(sc.OCC, 1, "option", None, True, True, p.entry_id)]
+    _poll(g, 10, bid=1.6)
+    assert p.state == "open" and p.unprotected_since == ""
 
 
 # ---- guards the review broke by hand and found without a red test -------------------------------------------------------

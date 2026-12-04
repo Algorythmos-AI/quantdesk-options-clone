@@ -210,6 +210,9 @@ class IntentBook:
         # the account's own word comes first: a position it reports without a resting stop past the grace is
         # unprotected whatever the protect intent's record says ("the stop stands" is the gateway's view, not the broker's)
         broker_unprotected = protected is False and age > PROTECT_GRACE_S
+        if protected is True and p.unprotected_since:
+            p.unprotected_since = ""  # a stop rests again: the timer clears here, before any early return below
+            self.store.save(p)
         if p.protect_id:  # a protect intent was sent: it is the stop now, and its own status is the one to read
             ps = self.g.status(p.protect_id)
             if ps.filled_qty > 0 and (ps.state == "filled" or ps.terminal):
