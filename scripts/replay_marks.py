@@ -23,7 +23,12 @@ Arguments
                                                           04:00 to 09:30 New York rows give the pre-market high and low).
                 marks/<date>.json                         the output: {root: [{"name", "price", "strong"}]}, marks
                                                           sorted by price as the engine holds them.
-  --names     the roots to mark (production's `names` row). Default: every root with a daily file.
+  --names     the roots to mark: the names whose `level_source` in production's `names` row is `tape` (production built
+              their levels from daily bars itself); names read from the edition are marked by the converter from the
+              session's edition copies, and need no file here, unless the session has no copy, when every name does.
+              Default: every root with a daily file.
+              A name listed less than 420 calendar days before the session can never satisfy the history check and is
+              refused: its production marks rested on a shorter history and are not rebuilt here.
   --config    the engine configuration (default: the package's config/options_clone.yaml).
   --daily, --minutes, --out   override the three paths above.
 
@@ -138,10 +143,14 @@ def mark_root(
     """One root's marks, by the runner's own chain: `daily_raw`, `load_ibkr`, `levels_for`, `premarket_range`, `marks`."""
     res = RootResult(root)
     first, last = history_window(day)
-    raw = daily_raw(daily_rows)
-    kept = [i for i, d in enumerate(raw["time"]) if d < day.isoformat()]
-    raw = {k: [v[i] for i in kept] for k, v in raw.items()}
-    loaded = lv.load_ibkr(raw, since=first)
+    try:
+        raw = daily_raw(daily_rows)
+        kept = [i for i, d in enumerate(raw["time"]) if d < day.isoformat()]
+        raw = {k: [v[i] for i in kept] for k, v in raw.items()}
+        loaded = lv.load_ibkr(raw, since=first)
+    except (ValueError, TypeError, KeyError):  # what the runner's `prepare` catches for one name: an unreadable row
+        res.problem("daily_rows_malformed")
+        return res
     res.daily_bars = len(loaded.bars)
     if loaded.problems:
         res.problem("daily_bars_problems", len(loaded.problems))
@@ -174,7 +183,14 @@ def mark_root(
 
 
 REFUSALS = frozenset(
-    {"daily_bars_problems", "daily_bars_missing", "daily_history_short", "daily_bars_stale", "levels_unavailable"}
+    {
+        "daily_rows_malformed",
+        "daily_bars_problems",
+        "daily_bars_missing",
+        "daily_history_short",
+        "daily_bars_stale",
+        "levels_unavailable",
+    }
 )
 
 

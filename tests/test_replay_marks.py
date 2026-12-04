@@ -194,6 +194,25 @@ def test_a_stale_daily_file_is_refused(tmp_path: Path, capsys: pytest.CaptureFix
     assert code == 1 and "daily_bars_stale=1" in out
 
 
+def test_a_malformed_daily_row_is_refused_not_a_traceback(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    _write_raw(tmp_path, DAY, {"SPY": "list", "QQQ": "list"})
+    folder = tmp_path / "fetched" / DAY.isoformat() / "daily"
+    rows = json.loads((folder / "SPY.json").read_text())
+    rows[5] = {**rows[5], "t": "not a time"}
+    (folder / "SPY.json").write_text(json.dumps(rows))
+    rows = json.loads((folder / "QQQ.json").read_text())
+    rows[5] = {"t": rows[5]["t"], "o": "x", "h": None, "l": 1, "c": 2, "v": 3}
+    (folder / "QQQ.json").write_text(json.dumps(rows))
+    code, out = _run(tmp_path, capsys=capsys)
+    assert code == 1
+    # an unreadable time drops the row (`daily_raw`), which `load_ibkr` then flags as a missing session; an unreadable
+    # price is caught where the runner's `prepare` catches it
+    assert (
+        "root=SPY" in out and "daily_bars_problems=1" in out and "root=QQQ" in out and "daily_rows_malformed=1" in out
+    )
+    assert not (tmp_path / "marks").exists()
+
+
 def test_daily_bars_dated_on_or_after_the_session_are_ignored(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
