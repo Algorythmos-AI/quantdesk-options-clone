@@ -528,6 +528,8 @@ class OptionsCloneDecider:
                     sig = first.sig if first else dec.signals[0]
                     nxt = setups.next_level(sig.side, sig.entry, marks[root], sig.level.price)
                     reason = "entered" if dec.entered else _first_reason(dec)
+                    # Production records a stop and a target only for an order it sent (the plan file); a refused
+                    # signal has none, so the trace carries them only when the decision was to enter.
                     entries.append(
                         EntryDecision(
                             root,
@@ -536,8 +538,8 @@ class OptionsCloneDecider:
                             reason,
                             "long" if sig.side == "call" else "short",
                             _dec(sig.entry),
-                            _dec(sig.invalidation),
-                            None if nxt is None else _dec(nxt.price),
+                            _dec(sig.invalidation) if dec.entered is not None else None,
+                            None if nxt is None or dec.entered is None else _dec(nxt.price),
                         )
                     )
                     if dec.entered is not None:

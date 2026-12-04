@@ -202,6 +202,9 @@ def test_recorded_state_blocks_refuse_the_bar_they_were_held_on(monkeypatch: pyt
     assert at_1030 in after and at_1032 in after
     assert (after[at_1030].enter, after[at_1030].reason) == (False, "open_position")
     assert (after[at_1032].enter, after[at_1032].reason) == (False, "kill")
+    # a refused decision carries its entry level and no stop or target, as production's decision lines do
+    assert after[at_1030].entry_level is not None
+    assert after[at_1030].stop_level is None and after[at_1030].target_level is None
     assert all(after[t] == before[t] for t in after if t not in (at_1030, at_1032))
 
 
