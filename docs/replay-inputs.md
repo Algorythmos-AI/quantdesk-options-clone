@@ -15,3 +15,25 @@ at the bar's end; one entry decision per name and bar with a signal (`enter` for
 else the first refusal code with underscores), `long` for a call and `short` for a put, the stop level being the stock
 price that ends the trade. Execution notes use only registered codes (`option_resting_stop`, `blocking_quote_check`,
 `flat_deadline`).
+
+## Where the plan's marks come from, and how the harness finds the decider
+
+Production never persisted its marks: the journal's `premarket` row keeps the pre-market high and low, nothing keeps
+the named levels. Per name, production's `names` row says where its levels came from (`level_source`): `edition`, the
+dashboard's options edition for the session, which the converter reads again from the session's edition copies; or
+`tape`, its own daily-bar levels. For the `tape` names (and for every name of a session with no edition copy)
+`scripts/replay_marks.py --session D --raw <restored>` rebuilds the marks from the daily bars the owner fetched
+(`fetched/D/daily/<ROOT>.json`, 1Day, split-adjusted, 420 calendar days back as the runner loads them) and the
+session's 1-minute bars (`fetched/D/bars/<ROOT>.json`, the converter's file) into `marks/D.json`, using
+`levels.levels_for`, `session.premarket_range` and `session.marks` with the names and `strong` set of
+`config/options_clone.yaml`. quantdesk-research's converter reads that file and refuses a session whose PMKH or PMKL
+is more than 1e-4 from the recorded pre-market high and low.
+
+`quantdesk_options_clone.replay:factory` returns `OptionsCloneDecider` on the package's configuration, so the harness
+runs with the plain argument:
+
+```bash
+cd ~/Code/quantdesk/quantdesk-research && PYTHONPATH=src:../quantdesk-options-clone/src:../quantdesk-core/src \
+  ../.venv/bin/qd-research --data <replay-inputs> --out <reports> --root . replay --engine options_clone \
+  --decider quantdesk_options_clone.replay:factory
+```
