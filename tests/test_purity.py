@@ -181,6 +181,33 @@ def test_the_decider_runs_through_the_research_harness_and_keeps_its_contract(mo
     assert codes <= {"option_resting_stop", "blocking_quote_check", "flat_deadline"}
 
 
+def test_recorded_state_blocks_refuse_the_bar_they_were_held_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A replay has no fills: the blocks the runner held (an open position, the kill switch) come in with the plan,
+    keyed by name and bar end, and refuse that bar with production's reason; every other bar is decided as before."""
+    monkeypatch.setattr(
+        decide,
+        "find_signals",
+        lambda tape_two, tape, marks, cfg: (
+            ([], [sc.signal(tape_two[-1].end.strftime("%H:%M"))]) if tape is not None and tape.atr else ([], [])
+        ),
+    )
+    dec = OptionsCloneDecider(sc.cfg())
+    plain = _session_inputs()
+    before = {e.at: e for e in replay_types.freeze(dec.decide(plain)).entries}
+    blocked = _session_inputs()
+    blocked.plan["state_blocks"] = {"SPY": {"10:30": {"open-position": "SPY"}, "10:32": {"kill": "KILL"}}}
+    after = {e.at: e for e in replay_types.freeze(dec.decide(blocked)).entries}
+    assert set(before) == set(after) and before
+    at_1030, at_1032 = sc.at("10:30").astimezone(dt.UTC), sc.at("10:32").astimezone(dt.UTC)
+    assert at_1030 in after and at_1032 in after
+    assert (after[at_1030].enter, after[at_1030].reason) == (False, "open_position")
+    assert (after[at_1032].enter, after[at_1032].reason) == (False, "kill")
+    # a refused decision carries its entry level and no stop or target, as production's decision lines do
+    assert after[at_1030].entry_level is not None
+    assert after[at_1030].stop_level is None and after[at_1030].target_level is None
+    assert all(after[t] == before[t] for t in after if t not in (at_1030, at_1032))
+
+
 def test_the_mirrored_protocol_types_match_the_research_originals() -> None:
     import dataclasses
 

@@ -36,6 +36,7 @@ ENGINE: Final = "options_clone"
 # What closes entries for everyone first, then the strategy's gates, then the contract. The decision log names the first
 # that failed; `gates` keeps every one.
 REASON_ORDER: Final = (
+    "kill",
     "entries-off-file",
     "latch",
     "off",
@@ -143,7 +144,7 @@ class BarInputs:
     ]  # (root, bar end, setup, side) already acted on: a restart sees a bar again
     blocks: Mapping[
         str, str
-    ]  # state the runner holds: entries-off-file, latch, off, open-position, loss-pause, cooldown, stalled
+    ]  # state the runner holds: kill, entries-off-file, latch, off, open-position, loss-pause, cooldown, stalled
     block_why: Mapping[str, Mapping[str, Any]]
     halt: HaltState | None
     macro: Sequence[Mapping[str, Any]]
@@ -286,7 +287,7 @@ def refusal(
     out: dict[str, Any] = {"contract": contract, "reason": None, "failed": [], "why": {}}
     if choice.quote is None and choice.miss is not None:
         out["contract_miss"] = {**choice.miss, "candidates": sum(choice.reasons.values())}
-    failed = [k for k in REASON_ORDER if k in g.checks and not g.checks[k][0]]
+    failed: list[str] = [k for k in REASON_ORDER if k in g.checks and not g.checks[k][0]]
     failed += [k for k in g.failed if k not in failed]
     if not failed:
         return out
@@ -419,9 +420,12 @@ class OptionsCloneDecider:
       halts            {root: {halted, halted_at, resumed_at}}  (absent: not halted)
       half_day         bool, from the broker calendar
       expiry_days      [root, ...] names whose expiry for the day is its last trading day
+      state_blocks     {root: {"HH:MM": {block: value}}}  the state blocks the runner held at each bar end (a kill
+                       switch, an open position, a latch, a pause, a cooldown, a stalled feed), as its decision
+                       lines recorded them; absent: no block held
     `inputs.bars[root]` are 1-minute bars (SPY included); `inputs.quotes[OCC]` are the option quotes over the day.
-    Execution state (an open position, loss latches, pauses after a loss, cooldowns) is not modelled: every bar is
-    decided as if the engine were free to enter, which is what the decision fields of a trace record."""
+    Execution state is not modelled: a replay has no fills, so the blocks the runner derived from them come in with
+    the plan, and a bar with no recorded block is decided as if the engine were free to enter."""
 
     def __init__(self, cfg: Mapping[str, Any]) -> None:
         self.cfg = cfg
@@ -442,6 +446,7 @@ class OptionsCloneDecider:
         earnings = [dict(r) for r in plan.get("earnings", [])]
         expiry_days = set(plan.get("expiry_days", []))
         halts = dict(plan.get("halts", {}))
+        state_blocks = {str(r): dict(v) for r, v in dict(plan.get("state_blocks", {})).items()}
         minutes = {r: regime.minute_bars(_minute_rows(bs), day) for r, bs in inputs.bars.items()}
         width = int(cfg["bars"]["minutes"])
         ends = sorted({b.end for r in names if r in minutes for b in regime.resample(minutes[r], width, ck.close)})
@@ -487,6 +492,7 @@ class OptionsCloneDecider:
                         dt.datetime.fromisoformat(h["resumed_at"]) if h.get("resumed_at") else None,
                     )
                 )
+                held_blocks = dict(state_blocks.get(root, {}).get(end.astimezone(NEW_YORK).strftime("%H:%M"), {}))
                 dec = decide_bar(
                     BarInputs(
                         now,
@@ -501,7 +507,7 @@ class OptionsCloneDecider:
                         oi,
                         held,
                         frozenset(acted),
-                        {},
+                        {str(k): str(v) for k, v in held_blocks.items()},
                         {},
                         halt,
                         macro,
@@ -522,6 +528,8 @@ class OptionsCloneDecider:
                     sig = first.sig if first else dec.signals[0]
                     nxt = setups.next_level(sig.side, sig.entry, marks[root], sig.level.price)
                     reason = "entered" if dec.entered else _first_reason(dec)
+                    # Production records a stop and a target only for an order it sent (the plan file); a refused
+                    # signal has none, so the trace carries them only when the decision was to enter.
                     entries.append(
                         EntryDecision(
                             root,
@@ -530,8 +538,8 @@ class OptionsCloneDecider:
                             reason,
                             "long" if sig.side == "call" else "short",
                             _dec(sig.entry),
-                            _dec(sig.invalidation),
-                            None if nxt is None else _dec(nxt.price),
+                            _dec(sig.invalidation) if dec.entered is not None else None,
+                            None if nxt is None or dec.entered is None else _dec(nxt.price),
                         )
                     )
                     if dec.entered is not None:
