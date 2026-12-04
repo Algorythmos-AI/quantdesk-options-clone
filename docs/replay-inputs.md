@@ -29,11 +29,11 @@ session's 1-minute bars (`fetched/D/bars/<ROOT>.json`, the converter's file) int
 `config/options_clone.yaml`. quantdesk-research's converter reads that file and refuses a session whose PMKH or PMKL
 is more than 1e-4 from the recorded pre-market high and low.
 
-`quantdesk_options_clone.decide:factory` returns `OptionsCloneDecider` on the package's configuration, so the harness
+`quantdesk_options_clone.replay:factory` returns `OptionsCloneDecider` on the package's configuration, so the harness
 runs with the plain argument:
 
 ```bash
 cd ~/Code/quantdesk/quantdesk-research && PYTHONPATH=src:../quantdesk-options-clone/src:../quantdesk-core/src \
   ../.venv/bin/qd-research --data <replay-inputs> --out <reports> --root . replay --engine options_clone \
-  --decider quantdesk_options_clone.decide:factory
+  --decider quantdesk_options_clone.replay:factory
 ```

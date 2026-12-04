@@ -563,16 +563,6 @@ def _first_reason(dec: BarDecision) -> str:
     return "refused"
 
 
-def factory() -> OptionsCloneDecider:
-    """`qd-research replay --engine options_clone --decider quantdesk_options_clone.decide:factory`: the decider on the
-    configuration shipped with the package (config/options_clone.yaml), read once here, before any decision. `decide`
-    itself still reads nothing."""
-    from quantdesk_options_clone import paths
-    from quantdesk_options_clone.config import load_config
-
-    return OptionsCloneDecider(load_config(paths.CONFIG_DIR / "options_clone.yaml"))
-
-
 def _chain_at(
     inputs: SessionInputs,
     info: Mapping[str, Mapping[str, Any]],
