@@ -205,6 +205,11 @@ class IntentBook:
             return None
         if p.protect_deferred:
             return None  # a deferred stop move is the gateway's to finish; it is never posted again
+        now = self.now()
+        age = (now - _t(p.filled_at)).total_seconds()
+        # the account's own word comes first: a position it reports without a resting stop past the grace is
+        # unprotected whatever the protect intent's record says ("the stop stands" is the gateway's view, not the broker's)
+        broker_unprotected = protected is False and age > PROTECT_GRACE_S
         if p.protect_id:  # a protect intent was sent: it is the stop now, and its own status is the one to read
             ps = self.g.status(p.protect_id)
             if ps.filled_qty > 0 and (ps.state == "filled" or ps.terminal):
@@ -216,20 +221,19 @@ class IntentBook:
                     p.state = "closed"
                 self.store.save(p)
                 return None
-            if ps.state in ("pending", "working") or (
-                ps.state == "rejected" and any(c in it.STOP_ALREADY_THERE for c in ps.codes)
+            if not broker_unprotected and (
+                ps.state in ("pending", "working")
+                or (ps.state == "rejected" and any(c in it.STOP_ALREADY_THERE for c in ps.codes))
             ):
                 return None  # the re-sent stop is resting (or on its way, or already stands): not missing
         if p.state != "open":
             return None
-        now = self.now()
-        age = (now - _t(p.filled_at)).total_seconds()
         since_protect = (now - _t(p.protect_sent_at)).total_seconds() if p.protect_sent_at else None
         if since_protect is not None and since_protect <= PROTECT_GRACE_S:
             return None  # a protect intent was just sent: give the gateway time to rest it
-        missing = pr.state in ("missing", "given_up") or (pr.state == "none" and age > PROTECT_GRACE_S)
-        if protected is False and age > PROTECT_GRACE_S:
-            missing = True  # the account's own word: no stop rests at the broker, whatever the intent record says
+        missing = (
+            broker_unprotected or pr.state in ("missing", "given_up") or (pr.state == "none" and age > PROTECT_GRACE_S)
+        )
         if not missing and p.protect_id:
             missing = self.g.status(p.protect_id).terminal  # the re-sent stop itself ended unfilled
         if not missing:
@@ -334,8 +338,11 @@ class IntentBook:
                     False  # live, or accepted with "flat": false (it could not go out yet): read it again, never widen
                 )
             # done or refused: it ended. Whatever it sold is credited above; what is left is a new exit, one collar
-            # wider: at once when the reason is forced, else no sooner than `exit_resend_s` after the last one went out.
-            if reason not in FORCED_REASONS and p.exit_sent_at:
+            # wider: no sooner than `exit_resend_s` after the last one went out, except the first forced one (the
+            # flatten, a failed stop) when the last was not, which goes at once. A flatten refused again and again
+            # is one intent every `exit_resend_s`, never one every poll.
+            last_forced = (p.sent_docs.get(last) or {}).get("kind") == "flatten"
+            if (reason not in FORCED_REASONS or last_forced) and p.exit_sent_at:
                 since = (now - _t(p.exit_sent_at)).total_seconds()
                 if since < float(self.ex["exit_resend_s"]):
                     return False

@@ -151,6 +151,13 @@ class Runner:
         except PageLostError:
             self.pages_lost()
 
+    def raw_fire(self, key: str, title: str, msg: str, prio: int = 4) -> None:
+        """A page under its own key (no session suffix: these resolve themselves or are per trade), lost-page aware."""
+        try:
+            self.pager.fire(key, title, msg, prio)
+        except PageLostError:
+            self.pages_lost()
+
     def check_pages(self) -> None:
         """Core's pager contract: a priority-5 page it could neither deliver nor spool is re-raised by `check()`, and the
         loop must fail closed (entries off for the day, exits still managed). Doubles without `check` are left alone."""
@@ -353,7 +360,7 @@ class Runner:
         except ClockError:
             if "clock-skew" not in self.transient_off:
                 self.write("clock_skew", limit_s=float(self.cfg["feeds"]["max_skew_s"]))
-                self.pager.fire(
+                self.raw_fire(
                     "options-clone:clock-skew",
                     "Options clone: clock skew",
                     "Entries are off until the clocks agree.",
@@ -635,7 +642,7 @@ class Runner:
             self.write(
                 "latched", kind=latched, day=round(day_pnl, 2), week=round(week_pnl, 2), from_peak=round(from_peak, 2)
             )
-            self.pager.fire(
+            self.raw_fire(
                 f"options-clone:latched-{latched}",
                 "Options clone latched",
                 f"The {pg.word(latched, LATCH_KINDS, 'loss')} loss latch is on; no new entries.",
@@ -789,7 +796,7 @@ class Runner:
                     self.write("breakeven", trade_id=p.trade_id)
                 self.store.save(p)
             if failed:
-                self.pager.fire(
+                self.raw_fire(
                     f"options-clone:protect-failed-{p.trade_id}",
                     "Options clone: stop could not be rested",
                     "The position is being closed.",
@@ -829,7 +836,7 @@ class Runner:
             quoted_ask=p.quoted_ask,
             slippage_pct=slip,
         )
-        self.pager.fire(
+        self.raw_fire(
             f"options-clone:entry-{p.trade_id}",
             "Options clone entered",
             f"A {pg.word(p.side, SIDES, 'option')} entry filled. The journal's filled record and the plan file have the name, the setup and the level.",
@@ -943,7 +950,7 @@ class Runner:
                 4,
             )
         rop = p.return_on_premium(self.fee)
-        self.pager.fire(
+        self.raw_fire(
             f"options-clone:exit-{p.trade_id}",
             "Options clone exited",
             f"A {pg.word(p.side, SIDES, 'option')} position closed"
@@ -1014,7 +1021,7 @@ class Runner:
         if why and "quotes" not in self.off:
             self.off["quotes"] = "quotes-unfit"
             self.write("feed_unfit", why=why)
-            self.pager.fire(
+            self.raw_fire(
                 "options-clone:feed-unfit",
                 "Options clone: feed unfit, entries off",
                 f"Median {pg.word(what, FEED_UNFIT, 'feed measure')} over its limit.",

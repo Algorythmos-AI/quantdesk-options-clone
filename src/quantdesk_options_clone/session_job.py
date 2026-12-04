@@ -7,6 +7,7 @@ Exits 0 on a day with no session, and on a finished session; 2 when it could not
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import fcntl
 import json
@@ -72,15 +73,17 @@ def read_key() -> SecretStr:
 
 class Heartbeat:
     """Posts the gateway heartbeat every few seconds from its own thread, so a slow poll never lets it lapse (30 s of silence
-    is kill state 1 on the gateway). It attests the loop, not the thread: the loop calls `touch()` after every completed
-    poll, and the thread stops posting once `stale_after_s` have passed without one, so a hung or crashed loop is silent on
-    the gateway's side and the gateway's own kill state takes over."""
+    is kill state 1 on the gateway: entries off and its working entries cancelled, lifted by itself once heartbeats
+    resume). It attests the loop, not the thread: the loop calls `touch()` after every completed poll, and the thread
+    stops posting once `stale_after_s` have passed without one, so a hung loop is silent on the gateway's side within
+    `stale_after_s` + 30 s. `stale_after_s` is sized to the slowest honest poll (three gateway reads of 5 s each, the
+    market-data retry), not to the poll interval, so a slow poll never cancels a working entry."""
 
     def __init__(
         self,
         gateway: HttpGateway,
         every_s: float = 5.0,
-        stale_after_s: float = 30.0,
+        stale_after_s: float = 120.0,
         monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         self._g, self._every, self._stale, self._mono = gateway, every_s, stale_after_s, monotonic
@@ -105,6 +108,7 @@ class Heartbeat:
             self._stop.wait(self._every)
 
     def start(self) -> None:
+        self.touch()  # the loop starts now, not when the object was made (the calendar wait can be long)
         self._t.start()
 
     def stop(self) -> None:
@@ -152,7 +156,7 @@ def run(
             float(g.get("timeout_s", 5)),
         )
         poll = float(cfg["feeds"]["poll_s"])
-        beat = Heartbeat(gateway, stale_after_s=max(30.0, 3 * poll))
+        beat = Heartbeat(gateway, stale_after_s=max(120.0, 6 * poll))
         # The engine has no egress: its pages go to the api's internal relay, and it sends no dead-man ping (the
         # off-host check watches the api's snapshots and the host timers).
         pager = core_alerts.Pager(
@@ -251,7 +255,8 @@ def run(
             open=[p.trade_id for p in r.plans if p.active],
         )
         beat.stop()
-        pager.close()
+        with contextlib.suppress(core_alerts.PageLostError):
+            pager.close()  # a lost page at the close is already journaled by the runner, or too late to act on
         return 0
     finally:
         held.close()

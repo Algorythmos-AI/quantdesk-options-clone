@@ -366,3 +366,65 @@ def test_guard_10_the_protect_re_rest_cap_closes_the_trade(tmp_path: Path) -> No
         _poll(g, 16, bid=1.6)
     assert p.protect_sent == 3 and p.exit_reason == "protect-failed" and g.gw.kinds()[-1] == "flatten"
     assert (g.clock.t - dt.datetime.fromisoformat(p.unprotected_since)).total_seconds() < 60  # the cap, not the timer
+
+
+# ---- the review's second pass: the fixes probed against execution-shaped records ----------------------------------------
+def _not_raised(iid: str) -> it.IntentStatus:
+    return it.IntentStatus(iid, "rejected", code="STOP_NOT_RAISED", codes=("STOP_NOT_RAISED",), answer="refused")
+
+
+def test_c13_the_accounts_word_beats_a_protect_record_that_says_the_stop_stands(tmp_path: Path) -> None:
+    """execution answers every protect with STOP_NOT_RAISED and keeps that record (fixture intent_protect_not_raised); the
+    account still says the position is unprotected: the trade closes after 60 s all the same."""
+    g = Rig(tmp_path)
+    g.minute_rows("11:00")
+    p = g.open_plan(filled_secs_ago=20)
+    g.gw.statuses[p.entry_id] = it.IntentStatus(
+        p.entry_id, "filled", 1, 1.5, p.filled_at, "", it.ProtectionView("none")
+    )
+    g.gw.positions = [it.HeldPosition(sc.OCC, 1, "option", None, True, False, p.entry_id)]
+    g.gw.refuse = "STOP_NOT_RAISED"
+    g.quote(1.6)
+    g.r.step()
+    assert g.gw.kinds() == ["protect"]
+    for _ in range(6):
+        g.gw.statuses[p.protect_id] = _not_raised(p.protect_id)  # the protect's own record, as execution keeps it
+        _poll(g, 10, bid=1.6)
+    assert p.exit_reason == "protect-failed" and p.state == "exiting" and g.gw.kinds()[-1] == "flatten"
+
+
+def test_c5_a_flatten_refused_again_and_again_is_one_intent_per_exit_resend_s_not_per_poll(tmp_path: Path) -> None:
+    g = Rig(tmp_path, "14:46")  # past the expiry-day flatten time
+    g.minute_rows("14:46")
+    p = g.open_plan()
+    g.gw.refuse = "PRICE_COLLAR"
+    g.quote(1.5)
+    g.r.step()
+    assert g.gw.kinds() == ["flatten"]
+    for _ in range(2):
+        g.gw.statuses[p.exit_ids[-1]] = _refused(p.exit_ids[-1], "PRICE_COLLAR")
+        _poll(g, 10, bid=1.5)
+    assert len(g.gw.sent) == 1  # refused at once, but not re-sent every poll
+    g.gw.statuses[p.exit_ids[-1]] = _refused(p.exit_ids[-1], "PRICE_COLLAR")
+    _poll(g, 10, bid=1.5)
+    assert g.gw.kinds() == ["flatten", "flatten"] and g.gw.sent[1]["reason_code"] == "DNE_EXPIRY"
+
+
+def test_c7_the_heartbeat_starts_fresh_when_the_loop_starts_not_when_it_was_built() -> None:
+    import threading
+
+    posted = threading.Event()
+
+    class G:
+        def heartbeat(self) -> bool:
+            posted.set()
+            return True
+
+    t = [0.0]
+    hb = Heartbeat(cast(Any, G()), every_s=60.0, stale_after_s=120.0, monotonic=lambda: t[0])
+    t[0] = 900.0  # the calendar wait and the wait for arm: far past stale_after_s since construction
+    hb.start()
+    try:
+        assert posted.wait(5.0), "the first heartbeat was withheld: the loop had only just started"
+    finally:
+        hb.stop()
