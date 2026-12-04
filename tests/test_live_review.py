@@ -428,3 +428,21 @@ def test_c7_the_heartbeat_starts_fresh_when_the_loop_starts_not_when_it_was_buil
         assert posted.wait(5.0), "the first heartbeat was withheld: the loop had only just started"
     finally:
         hb.stop()
+
+
+def test_c3_an_exit_the_gateway_refuses_without_recording_is_re_posted_and_paged_not_replaced(tmp_path: Path) -> None:
+    """execution refuses an invalid intent, a wrong key or account_ref, or an id not of today before it records anything:
+    the record stays absent (unknown) and every re-post is refused the same way. A new intent would carry the same
+    fault, so the engine re-posts the one it has and pages after three such refusals."""
+    g = Rig(tmp_path)
+    g.minute_rows("11:00")
+    p = g.open_plan()
+    g.quote(0.9)
+    g.r.step()
+    assert g.gw.kinds() == ["exit"]
+    g.gw.refuse = "ACCOUNT_REF_MISMATCH"  # from now on; the record stays unknown
+    for _ in range(3):
+        _poll(g, 10)
+    assert len(p.exit_ids) == 1 and len({d["intent_id"] for d in g.gw.sent}) == 1  # the same exit, never a new one
+    assert p.exit_pending_codes == ["ACCOUNT_REF_MISMATCH"] * 3
+    assert any(k.startswith("options-clone:exit-failed") for k in g.pages.keys())

@@ -50,7 +50,9 @@ class OptionPlan:
     unprotected_since: str = ""  # when the stop was first found missing; cleared once one rests again
     exit_credited_id: str = ""  # the exit whose fills have been taken off own_qty, and how much
     exit_credited_qty: int = 0
-    exit_pending_codes: list[str] = field(default_factory=list)
+    exit_pending_codes: list[str] = field(
+        default_factory=list
+    )  # codes of re-posts refused before the gateway recorded them
     exit_ids: list[str] = field(default_factory=list)
     exit_sent_at: str = ""
     exit_fill: float | None = None

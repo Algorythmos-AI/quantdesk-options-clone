@@ -321,6 +321,10 @@ class IntentBook:
             if s.state == "unknown":
                 ack = self._resend(p, last)  # never "not placed" on a 404 (C1): the same exit, unchanged and re-signed
                 if ack is not None and ack.refused and not ack.passing:
+                    # refused before the gateway recorded it (an invalid intent, the engine's key or account_ref, an id
+                    # not of today): a new intent would carry the same fault, so none is made; the runner pages instead
+                    p.exit_pending_codes.append(ack.code or "refused")
+                    self.store.save(p)
                     self.note(p, "exit-refused", ack.code)
                 return False
             if s.state == "rejected":

@@ -928,7 +928,8 @@ class Runner:
             self.finish(p)
             return
         waited = (now - dt.datetime.fromisoformat(p.exit_sent_at)).total_seconds() if p.exit_sent_at else 0.0
-        if p.trade_id not in self.paged_exit and (tries >= 3 or waited >= EXIT_STUCK_S):
+        unrecorded = len(p.exit_pending_codes)  # re-posts the gateway refused without a record: a configuration fault
+        if p.trade_id not in self.paged_exit and (tries >= 3 or waited >= EXIT_STUCK_S or unrecorded >= 3):
             self.paged_exit.add(p.trade_id)
             self.book.note(p, "exit-failed-paged")
             self.page(
