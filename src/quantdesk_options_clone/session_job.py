@@ -13,6 +13,7 @@ import json
 import sys
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, TextIO
 
@@ -33,6 +34,7 @@ from quantdesk_options_clone.regime import NEW_YORK
 from quantdesk_options_clone.runner import ARM_AT, Runner
 
 CONNECT_TRIES, CONNECT_WAIT_S = 5, 60.0
+LOOP_ERRORS_PAGED = 3  # polls that raised in a row before the loop pages and turns entries off
 LOCK_NAME = "options-clone-session.lock"
 
 
@@ -51,14 +53,14 @@ def lock(state: Path) -> TextIO | None:
     return fh
 
 
-def make_api(cfg: dict[str, Any]) -> HttpApi:
-    """The api client, signing with the machine key in the secret file `qd_publish_key`. Without the secret the client reads
-    unsigned, is refused, and the runner trades its fallback names."""
-    key: SecretStr | None
-    try:
-        key = read_secret("qd_publish_key")
-    except FailClosedError:
-        key = None
+def make_api(cfg: dict[str, Any], key: SecretStr | None = None) -> HttpApi:
+    """The api client, signing with the machine key in the secret file `qd_publish_key` (or the `key` already read).
+    Without the secret the client reads unsigned, is refused, and the runner trades its fallback names, paged."""
+    if key is None:
+        try:
+            key = read_secret("qd_publish_key")
+        except FailClosedError:
+            key = None
     a = cfg["api"]
     return HttpApi(a["base_url"], float(a.get("timeout_s", 5)), key_id=str(a["key_id"]), key=key)
 
@@ -70,16 +72,36 @@ def read_key() -> SecretStr:
 
 class Heartbeat:
     """Posts the gateway heartbeat every few seconds from its own thread, so a slow poll never lets it lapse (30 s of silence
-    is kill state 1 on the gateway)."""
+    is kill state 1 on the gateway). It attests the loop, not the thread: the loop calls `touch()` after every completed
+    poll, and the thread stops posting once `stale_after_s` have passed without one, so a hung or crashed loop is silent on
+    the gateway's side and the gateway's own kill state takes over."""
 
-    def __init__(self, gateway: HttpGateway, every_s: float = 5.0) -> None:
-        self._g, self._every = gateway, every_s
+    def __init__(
+        self,
+        gateway: HttpGateway,
+        every_s: float = 5.0,
+        stale_after_s: float = 30.0,
+        monotonic: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._g, self._every, self._stale, self._mono = gateway, every_s, stale_after_s, monotonic
+        self._touched = monotonic()
         self._stop = threading.Event()
         self._t = threading.Thread(target=self._run, name="heartbeat", daemon=True)
 
+    def touch(self) -> None:
+        """The loop completed a poll."""
+        self._touched = self._mono()
+
+    def beat(self) -> bool:
+        """One heartbeat, if the loop is alive; False when it was withheld."""
+        if self._mono() - self._touched > self._stale:
+            return False
+        self._g.heartbeat()
+        return True
+
     def _run(self) -> None:
         while not self._stop.is_set():
-            self._g.heartbeat()
+            self.beat()
             self._stop.wait(self._every)
 
     def start(self) -> None:
@@ -110,13 +132,15 @@ def run(
         return 3
     try:
         data = HttpMarketData(cfg["market_data"]["base_url"], float(cfg["market_data"].get("timeout_s", 5)))
-        api = make_api(cfg)
         g = cfg["gateway"]
         try:
             key = read_key()
         except FailClosedError as e:
             log("key_not_configured", codes=list(getattr(e, "codes", ())))
             return 2
+        api = make_api(
+            cfg, key
+        )  # the same machine key signs the api reads: a focus edition is never missed for a secret
         gateway = HttpGateway(
             g["base_url"],
             g["intents_path"],
@@ -127,7 +151,8 @@ def run(
             key,
             float(g.get("timeout_s", 5)),
         )
-        beat = Heartbeat(gateway)
+        poll = float(cfg["feeds"]["poll_s"])
+        beat = Heartbeat(gateway, stale_after_s=max(30.0, 3 * poll))
         # The engine has no egress: its pages go to the api's internal relay, and it sends no dead-man ping (the
         # off-host check watches the api's snapshots and the host timers).
         pager = core_alerts.Pager(
@@ -193,14 +218,30 @@ def run(
             None,
         )
         beat.start()
-        r.arm()
-        poll = float(cfg["feeds"]["poll_s"])
+        try:
+            r.arm()
+        except Exception as e:  # an arm that raises must not end the process: the loop still manages exits
+            r.off["arm"] = "arm failed"
+            journal.write("arm_error", error=f"{e.__class__.__name__}: {str(e)[:160]}")
+        errors = 0
         while not r.done():
             started = time.monotonic()
             try:
                 r.step()
-            except Exception as e:
-                journal.write("loop_error", error=f"{e.__class__.__name__}: {str(e)[:160]}")
+            except Exception as e:  # one bad poll is journaled; the next one runs
+                errors += 1
+                journal.write("loop_error", error=f"{e.__class__.__name__}: {str(e)[:160]}", run=errors)
+                if errors == LOOP_ERRORS_PAGED:
+                    r.off["loop"] = "the poll keeps failing"
+                    r.page(
+                        "loop-error",
+                        "Options clone: the poll keeps failing",
+                        "Three polls in a row; entries are off.",
+                        5,
+                    )
+            else:
+                errors = 0
+                beat.touch()  # the heartbeat attests a completed poll
             time.sleep(max(0.5, poll - (time.monotonic() - started)))
         day_pnl, _, _ = r.pnl_view()
         journal.write(

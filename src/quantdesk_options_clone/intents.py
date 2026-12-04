@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import datetime as dt
 import re
+import threading
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -333,12 +334,11 @@ def exit_intent(
     decided: dt.datetime | None = None,
 ) -> dict[str, Any]:
     """A collared limit sell. `forced` (flatten deadline, expiry day) makes it a `flatten` intent; on an expiry day the
-    reason is `DNE_EXPIRY` so the gateway also sends the do-not-exercise instruction (H8)."""
+    reason is `DNE_EXPIRY` so the gateway also sends the do-not-exercise instruction (H8). The gateway matches that reason
+    exactly, so every attempt carries it unchanged (an attempt suffix would send no do-not-exercise)."""
     what = "" if why == "flatten" else why
     code = (
-        reason(
-            "DNE", "EXPIRY", attempt
-        )  # DNE_EXPIRY, then DNE_EXPIRY_R1: every forced close of an expiring contract asks
+        "DNE_EXPIRY"  # every forced close of an expiring contract asks, attempt after attempt
         if (forced and expiry_day)
         else reason("FLATTEN" if forced else "EXIT", what, attempt)
     )
@@ -516,11 +516,17 @@ class HttpGateway:
         self._key_id, self._key, self._clock = key_id, key, clock
         self._c = client or httpx.Client(timeout=timeout_s, follow_redirects=False)
         self._last_ts = 0
+        self._ts_lock = threading.Lock()  # the heartbeat thread and the loop both sign POSTs
 
     def _headers(self, what: bytes, json_body: bool = False) -> dict[str, str]:
-        ts = max(int(self._clock()), self._last_ts + 1) if json_body else int(self._clock())
         if json_body:
-            self._last_ts = ts  # an identical POST in the same second is a replay: every send is signed at a new second
+            with self._ts_lock:
+                ts = max(int(self._clock()), self._last_ts + 1)
+                self._last_ts = (
+                    ts  # an identical POST in the same second is a replay: every send is signed at a new second
+                )
+        else:
+            ts = int(self._clock())
         h = {TS_HEADER: str(ts), KEY_HEADER: self._key_id, SIG_HEADER: sign(what, self._key, ts)}
         if json_body:
             h["content-type"] = "application/json"

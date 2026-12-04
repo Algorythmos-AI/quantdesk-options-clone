@@ -1,0 +1,14 @@
+{
+ "avg_entry": null,
+ "codes": [
+  "STOP_NOT_RAISED"
+ ],
+ "filled_qty": 0,
+ "held": null,
+ "intent_id": "qd-options_clone-20261201-077faca9139d8de3",
+ "kind": "protect",
+ "legs": [],
+ "state": "refused",
+ "status": "refused",
+ "stop_order_id": null
+}

@@ -219,6 +219,8 @@ def test_an_exit_that_ended_unfilled_is_replaced_one_collar_wider(tmp_path: Path
     first = g.gw.sent[0]["order"]["limit_price"]
     g.gw.statuses[xid] = it.IntentStatus(xid, "cancelled")
     _poll(g, 10, bid=0.9)
+    assert len(g.gw.sent) == 1  # no sooner than exits.exit_resend_s after the last one went out
+    _poll(g, 20, bid=0.9)
     assert len(g.gw.sent) == 2 and g.gw.sent[1]["reason_code"].endswith("_R1")
     assert g.gw.sent[1]["order"]["limit_price"] < first
 

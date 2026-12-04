@@ -1,0 +1,36 @@
+{
+ "arm_expires_at": "2026-12-01T21:30:00+00:00",
+ "armed": true,
+ "as_of": "2026-12-01T15:30:00.500000+00:00",
+ "budget_usd": 5000.0,
+ "disarmed_codes": [],
+ "engine": "options_clone",
+ "entries_off_codes": [],
+ "kill_state": 0,
+ "kill_unreadable": false,
+ "last_fills": [
+  {
+   "avg_price": 1.5,
+   "client_order_id": "qd-options_clone-20261201-1425be3a40b97ae3-e0",
+   "filled_qty": 1,
+   "kind": "entry"
+  },
+  {
+   "avg_price": 1.44,
+   "client_order_id": "qd-options_clone-20261201-1425be3a40b97ae3-x0",
+   "filled_qty": 1,
+   "kind": "exit"
+  }
+ ],
+ "ledger_ok": true,
+ "left_usd": 5000.0,
+ "positions": [],
+ "reconcile": {
+  "as_of": "2026-12-01T15:30:00.500000+00:00",
+  "clean": true,
+  "codes": []
+ },
+ "schema": "quantdesk-execution/engine_state@1",
+ "used_usd": 0.0,
+ "working_orders": []
+}

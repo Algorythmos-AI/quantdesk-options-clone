@@ -286,7 +286,7 @@ def refusal(
     out: dict[str, Any] = {"contract": contract, "reason": None, "failed": [], "why": {}}
     if choice.quote is None and choice.miss is not None:
         out["contract_miss"] = {**choice.miss, "candidates": sum(choice.reasons.values())}
-    failed = [k for k in REASON_ORDER if k in g.checks and not g.checks[k][0]]
+    failed: list[str] = [k for k in REASON_ORDER if k in g.checks and not g.checks[k][0]]
     failed += [k for k in g.failed if k not in failed]
     if not failed:
         return out

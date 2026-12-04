@@ -36,7 +36,7 @@ class Rig:
         self.data = d.FakeData(cal=d.calendar(day, day if half else None), broker_time=self.clock.t)
         self.api = d.FakeApi()
         self.pages = d.Pages()
-        self.journal = Journal(tmp / "journal" / "options_clone.jsonl")
+        self.journal = Journal(tmp / "journal" / "options_clone.jsonl", now=self.clock)
         if not self.journal.exists():
             self.journal.init()
         lim = Limits.from_risk(yaml.safe_load((sc.ROOT / "config" / "risk.yaml").read_text()))
@@ -112,7 +112,9 @@ class Rig:
         self.gw.statuses[p.entry_id] = it.IntentStatus(
             p.entry_id, "filled", 1, fill, p.filled_at, "", it.ProtectionView("resting")
         )
-        self.gw.positions = [it.HeldPosition(symbol, 1, "option", fill, True)]
+        self.gw.positions = [
+            it.HeldPosition(symbol, 1, "option", None, True, True, p.entry_id)
+        ]  # no mark: execution has none
         return p
 
     def quote(self, bid: float, age_s: float = 1.0, symbol: str = sc.OCC) -> None:
