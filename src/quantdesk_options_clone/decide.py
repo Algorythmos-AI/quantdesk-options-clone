@@ -352,6 +352,7 @@ class ExitInputs:
     day_loss_latch: float
     flatten: dt.datetime
     target_resting: bool = False  # the engine's trade has no resting target: the target is a software exit
+    bars_ok: bool = True  # market-data's verdict on this root's bars; false is treated as a stalled stock feed
 
 
 def exit_reason(x: ExitInputs, cfg: Mapping[str, Any]) -> str | None:
@@ -363,7 +364,7 @@ def exit_reason(x: ExitInputs, cfg: Mapping[str, Any]) -> str | None:
         return "day-loss"
     if x.bid is None or x.quote_age_s is None or x.quote_age_s > float(cfg["feeds"]["blind_exit_s"]):
         return "blind"
-    if x.stalled:
+    if x.stalled or not x.bars_ok:
         return "stock-feed-stalled"
     s = 1 if x.side == "call" else -1
     last = next((b for b in reversed(x.bars) if b.end > x.filled_at), None)

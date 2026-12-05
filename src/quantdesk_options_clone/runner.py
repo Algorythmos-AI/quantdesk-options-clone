@@ -35,7 +35,7 @@ from quantdesk_options_clone.intraday import daily_raw
 from quantdesk_options_clone.journal import Journal
 from quantdesk_options_clone.limits import KINDS as LATCH_KINDS
 from quantdesk_options_clone.limits import Context, Latches, Limits, week_key
-from quantdesk_options_clone.marketdata import DataError, MarketData
+from quantdesk_options_clone.marketdata import BarsQuality, DataError, MarketData
 from quantdesk_options_clone.plan import OptionPlan, PlanStore, book
 from quantdesk_options_clone.regime import NEW_YORK
 
@@ -117,6 +117,7 @@ class Runner:
     arm_gave_up: bool = False
     pm_final: bool = False
     pm_paged: bool = False
+    bars_quality_seen: tuple[str, tuple[str, ...]] = ("{}", ())
     acct: AccountView | None = None
     halts: dict[str, HaltState | None] = field(default_factory=dict)
     transient_off: dict[str, str] = field(default_factory=dict)
@@ -632,9 +633,9 @@ class Runner:
                 self.mark_seen[sym] = (px, now)
         self.read_halts()
         self.finalise_premarket(now)
-        bars, tapes, stalled = self.read_tape(now)
+        bars, tapes, stalled, bars_ok = self.read_tape(now)
         for p in [p for p in self.plans if p.active]:
-            self.manage(p, now, bars, tapes, stalled)
+            self.manage(p, now, bars, tapes, stalled, bars_ok)
         day_pnl, week_pnl, from_peak = self.pnl_view()
         latched = self.latches.check(self.day, now, self.lim, day_pnl, week_pnl, from_peak)
         if latched and "latch" not in self.off:
@@ -656,7 +657,7 @@ class Runner:
                 self.critical(f"{pg.count(len(held))} position still open at {pg.hhmm(self.ck.critical)}")
         if self.ck.first_entry <= now <= self.ck.last_entry:
             if self.pm_final:
-                self.look_for_entries(now, bars, tapes, stalled)
+                self.look_for_entries(now, bars, tapes, stalled, bars_ok)
             elif not self.pm_paged:  # a failed data read: no entry on levels that are not final
                 self.pm_paged = True
                 self.write("premarket_unavailable")
@@ -719,17 +720,24 @@ class Runner:
         self.pm_final = True
         self.write("premarket", window="04:00-09:30", high_low=found, minutes=minutes)
 
-    def read_tape(self, now: dt.datetime) -> tuple[dict[str, list[regime.Bar]], dict[str, regime.Tape], set[str]]:
+    def read_tape(
+        self, now: dt.datetime
+    ) -> tuple[dict[str, list[regime.Bar]], dict[str, regime.Tape], set[str], dict[str, bool]]:
+        """The 2-minute bars, tapes, the roots whose feed has stalled, and market-data's verdict on each root's bars
+        (`bars_ok`; a root whose bars it did not vouch for is false, never assumed clean). The deciders treat a root with
+        `bars_ok` false exactly as a stalled one: no entry on it, an open position on it exits `stock-feed-stalled`."""
         roots = sorted(set(self.names) | {"SPY"})
         bars: dict[str, list[regime.Bar]] = {}
         tapes: dict[str, regime.Tape] = {}
         stalled: set[str] = set()
         if now < self.ck.open:
-            return bars, tapes, stalled
+            return bars, tapes, stalled, dict.fromkeys(roots, True)  # no bars asked for yet: nothing to vouch for
         try:
-            rows = self.data.minutes(roots, self.ck.open, now)
+            rows, quality = self.data.minutes_checked(roots, self.ck.open, now)
         except DataError:
-            return bars, tapes, set(roots)
+            return bars, tapes, set(roots), dict.fromkeys(roots, False)
+        bars_ok = {root: quality.ok.get(root, False) for root in roots}
+        self.note_bars_quality(bars_ok, quality)
         b = self.cfg["bars"]
         stall = dt.timedelta(seconds=float(self.cfg["feeds"]["bar_stall_s"]))
         settle = dt.timedelta(seconds=float(self.cfg["feeds"].get("bar_settle_s", 0.0)))
@@ -750,7 +758,17 @@ class Runner:
             )
             if t is not None:
                 tapes[root] = t
-        return bars, tapes, stalled
+        return bars, tapes, stalled, bars_ok
+
+    def note_bars_quality(self, bars_ok: Mapping[str, bool], quality: BarsQuality) -> None:
+        """Journal, when it changes, the roots whose bars market-data did not vouch for (their codes) and its notes (codes
+        only)."""
+        bad = {r: list(quality.codes.get(r, ())) for r, ok in sorted(bars_ok.items()) if not ok}
+        seen = (json.dumps(bad, sort_keys=True), quality.notes)
+        if seen != self.bars_quality_seen:
+            self.bars_quality_seen = seen
+            if bad or quality.notes:
+                self.write("bars_quality", bad=bad, notes=list(quality.notes))
 
     # ---- managing a trade --------------------------------------------------------------------
     def manage(
@@ -760,6 +778,7 @@ class Runner:
         bars: Mapping[str, list[regime.Bar]],
         tapes: Mapping[str, regime.Tape],
         stalled: set[str],
+        bars_ok: Mapping[str, bool] | None = None,
     ) -> None:
         try:
             if p.state == "entering":
@@ -804,7 +823,14 @@ class Runner:
                 )
                 self.write("protect_failed", trade_id=p.trade_id)
             reason = failed or self.exit_reason(
-                p, now, bid, age, bars.get(p.root, []), tapes.get(p.root), p.root in stalled
+                p,
+                now,
+                bid,
+                age,
+                bars.get(p.root, []),
+                tapes.get(p.root),
+                p.root in stalled,
+                True if bars_ok is None else bars_ok.get(p.root, False),
             )
             if reason or p.state == "exiting":
                 self.exit(p, reason or p.exit_reason or "retry", now, bid)
@@ -882,6 +908,7 @@ class Runner:
         bars: Sequence[regime.Bar],
         tape: regime.Tape | None,
         stalled: bool,
+        bars_ok: bool = True,
     ) -> str | None:
         """The first exit rule that applies, in the registered order."""
         assert p.fill is not None
@@ -903,6 +930,7 @@ class Runner:
                 day_pnl,
                 self.lim.day_loss_latch,
                 self.flatten_for(p),
+                bars_ok=bars_ok,
             ),
             self.cfg,
         )
@@ -1036,6 +1064,7 @@ class Runner:
         bars: Mapping[str, list[regime.Bar]],
         tapes: Mapping[str, regime.Tape],
         stalled: set[str],
+        bars_ok: Mapping[str, bool] | None = None,
     ) -> None:
         self.check_feed_fit()
         streak, last_loss = self.losing_streak()
@@ -1048,7 +1077,7 @@ class Runner:
             and now < last_loss + dt.timedelta(minutes=float(dcfg["loss_pause_min"]))
         )
         late = now.astimezone(NEW_YORK).strftime("%H:%M") >= str(self.cfg["contract"]["late_from"])
-        self.entries(now, bars, tapes, stalled, streak, last_loss, paused, late)
+        self.entries(now, bars, tapes, stalled, streak, last_loss, paused, late, bars_ok)
 
     def note_revised(self, nm: Name, two: Sequence[regime.Bar]) -> None:
         """Journal once when the bar last looked at now has another close: the feed changed a bar after the engine judged
@@ -1074,8 +1103,10 @@ class Runner:
         paused: bool,
         streak: int,
         last_loss: dt.datetime | None,
+        bars_ok: Mapping[str, bool] | None = None,
     ) -> tuple[dict[str, str], dict[str, dict[str, Any]]]:
         off = self.all_off()
+        bars_bad = bars_ok is not None and not bars_ok.get(root, False)
         blocks = {
             k: v
             for k, v in {
@@ -1085,7 +1116,7 @@ class Runner:
                 "open-position": "open" if any(p.active for p in self.plans) else None,
                 "loss-pause": "paused" if paused else None,
                 "cooldown": "cooldown" if nm.cooldown_until and now < nm.cooldown_until else None,
-                "stalled": "stalled" if root in stalled else None,
+                "stalled": "stalled" if root in stalled or bars_bad else None,
             }.items()
             if v
         }
@@ -1112,6 +1143,7 @@ class Runner:
         last_loss: dt.datetime | None,
         paused: bool,
         late: bool,
+        bars_ok: Mapping[str, bool] | None = None,
     ) -> None:
         """The decision on each name's new bar (decide.decide_bar), and the intent for the first signal that passes."""
         for root, nm in sorted(self.names.items()):
@@ -1124,7 +1156,7 @@ class Runner:
             tape = tapes.get(root)
             expiry = nm.expiry or self.day
             acted = frozenset((q.root, q.signal_bar, q.setup, q.side) for q in self.today())
-            blocks, why = self.blocks(root, nm, now, stalled, paused, streak, last_loss)
+            blocks, why = self.blocks(root, nm, now, stalled, paused, streak, last_loss, bars_ok)
             _, sigs = decide.find_signals(two, tape, nm.marks, self.cfg)
             quotes: list[chain.Quote] | None = None
             if tape is not None and sigs:
