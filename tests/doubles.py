@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from quantdesk_core.alerts import PageLostError
-from quantdesk_core.clock import Calendar
+from quantdesk_core.clock import ET, Calendar
 
 from quantdesk_options_clone import intents as it
 from quantdesk_options_clone.halt import HaltState
@@ -103,6 +103,8 @@ class FakeData:
     )  # symbol -> quality codes market-data puts on its bars
     bars_unnamed: set[str] = field(default_factory=set)  # symbols the quality block leaves out
     bars_notes: list[str] = field(default_factory=list)
+    daily_codes: dict[str, list[str]] = field(default_factory=dict)
+    pre_codes: dict[str, list[str]] = field(default_factory=dict)  # codes on minute reads that end by the open
 
     def minutes(self, symbols: Sequence[str], start: dt.datetime, end: dt.datetime) -> dict[str, list[dict[str, Any]]]:
         if self.down:
@@ -113,9 +115,17 @@ class FakeData:
         self, symbols: Sequence[str], start: dt.datetime, end: dt.datetime
     ) -> tuple[dict[str, list[dict[str, Any]]], BarsQuality]:
         rows = self.minutes(symbols, start, end)
-        codes = {s: tuple(self.bars_codes.get(s, ())) for s in symbols}
+        source = self.pre_codes if start.astimezone(ET).hour < 9 else self.bars_codes  # the 04:00 read or the session's
+        codes = {s: tuple(source.get(s, ())) for s in symbols}
         ok = {s: not codes[s] and s not in self.bars_unnamed for s in symbols}
         return rows, BarsQuality(ok, codes, tuple(self.bars_notes))
+
+    def daily_checked(
+        self, symbols: Sequence[str], start: dt.datetime, end: dt.datetime
+    ) -> tuple[dict[str, list[dict[str, Any]]], BarsQuality]:
+        rows = self.daily(symbols, start, end)
+        codes = {s: tuple(self.daily_codes.get(s, ())) for s in symbols}
+        return rows, BarsQuality({s: not codes[s] for s in symbols}, codes)
 
     def daily(self, symbols: Sequence[str], start: dt.datetime, end: dt.datetime) -> dict[str, list[dict[str, Any]]]:
         if self.down:

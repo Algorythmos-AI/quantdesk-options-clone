@@ -104,6 +104,9 @@ class MarketData(Protocol):
     def daily(
         self, symbols: Sequence[str], start: dt.datetime, end: dt.datetime
     ) -> dict[str, list[dict[str, Any]]]: ...
+    def daily_checked(
+        self, symbols: Sequence[str], start: dt.datetime, end: dt.datetime
+    ) -> tuple[dict[str, list[dict[str, Any]]], BarsQuality]: ...
     def chain(self, root: str, expiry: dt.date) -> dict[str, Any]: ...
     def quotes(self, symbols: Sequence[str]) -> dict[str, Any]: ...
     def contracts(self, root: str, expiry: dt.date, last: dt.date | None = None) -> dict[str, float]: ...
@@ -190,13 +193,20 @@ class HttpMarketData:
             params = {**params, "page_token": str(token)}
         raise DataError("too-many-pages")
 
-    def _bars(
+    def _bars_checked(
         self, symbols: Sequence[str], timeframe: str, start: dt.datetime, end: dt.datetime, adj: str
-    ) -> dict[str, list[dict[str, Any]]]:
+    ) -> tuple[dict[str, list[dict[str, Any]]], BarsQuality]:
         p = {"symbols": ",".join(symbols), "timeframe": timeframe, "start": _z(start), "end": _z(end)}
         if adj:
             p["adjustment"] = adj
-        return dict(self._paged("/bars", p, "bars"))
+        pages: list[Any] = []
+        rows = dict(self._paged("/bars", p, "bars", pages))
+        return rows, bars_quality(pages, symbols)
+
+    def _bars(
+        self, symbols: Sequence[str], timeframe: str, start: dt.datetime, end: dt.datetime, adj: str
+    ) -> dict[str, list[dict[str, Any]]]:
+        return self._bars_checked(symbols, timeframe, start, end, adj)[0]
 
     def minutes(self, symbols: Sequence[str], start: dt.datetime, end: dt.datetime) -> dict[str, list[dict[str, Any]]]:
         return self._bars(symbols, "1Min", start, end, "")
@@ -205,13 +215,16 @@ class HttpMarketData:
         self, symbols: Sequence[str], start: dt.datetime, end: dt.datetime
     ) -> tuple[dict[str, list[dict[str, Any]]], BarsQuality]:
         """The minute bars and market-data's verdict on each symbol's bars (see `bars_quality`)."""
-        p = {"symbols": ",".join(symbols), "timeframe": "1Min", "start": _z(start), "end": _z(end)}
-        pages: list[Any] = []
-        rows = dict(self._paged("/bars", p, "bars", pages))
-        return rows, bars_quality(pages, symbols)
+        return self._bars_checked(symbols, "1Min", start, end, "")
 
     def daily(self, symbols: Sequence[str], start: dt.datetime, end: dt.datetime) -> dict[str, list[dict[str, Any]]]:
         return self._bars(symbols, "1Day", start, end, "split")
+
+    def daily_checked(
+        self, symbols: Sequence[str], start: dt.datetime, end: dt.datetime
+    ) -> tuple[dict[str, list[dict[str, Any]]], BarsQuality]:
+        """The daily bars and market-data's verdict on each symbol's bars (SPLIT_SUSPECT among the codes)."""
+        return self._bars_checked(symbols, "1Day", start, end, "split")
 
     def chain(self, root: str, expiry: dt.date) -> dict[str, Any]:
         """The chain's snapshots, each marked `usable` unless market-data's quote checks failed it (`quality_failures`).
