@@ -13,7 +13,7 @@ from quantdesk_core.clock import Calendar
 
 from quantdesk_options_clone import intents as it
 from quantdesk_options_clone.halt import HaltState
-from quantdesk_options_clone.marketdata import DataError
+from quantdesk_options_clone.marketdata import BarsQuality, DataError
 
 DAY = dt.date(2026, 12, 2)  # a Wednesday, a regular session
 NY = dt.timezone(dt.timedelta(hours=-5))
@@ -98,11 +98,24 @@ class FakeData:
     down: bool = False
     halt_down: bool = False
     usable_flag: bool = True
+    bars_codes: dict[str, list[str]] = field(
+        default_factory=dict
+    )  # symbol -> quality codes market-data puts on its bars
+    bars_unnamed: set[str] = field(default_factory=set)  # symbols the quality block leaves out
+    bars_notes: list[str] = field(default_factory=list)
 
     def minutes(self, symbols: Sequence[str], start: dt.datetime, end: dt.datetime) -> dict[str, list[dict[str, Any]]]:
         if self.down:
             raise DataError("down")
         return {s: self.minutes_rows.get(s, []) for s in symbols}
+
+    def minutes_checked(
+        self, symbols: Sequence[str], start: dt.datetime, end: dt.datetime
+    ) -> tuple[dict[str, list[dict[str, Any]]], BarsQuality]:
+        rows = self.minutes(symbols, start, end)
+        codes = {s: tuple(self.bars_codes.get(s, ())) for s in symbols}
+        ok = {s: not codes[s] and s not in self.bars_unnamed for s in symbols}
+        return rows, BarsQuality(ok, codes, tuple(self.bars_notes))
 
     def daily(self, symbols: Sequence[str], start: dt.datetime, end: dt.datetime) -> dict[str, list[dict[str, Any]]]:
         if self.down:

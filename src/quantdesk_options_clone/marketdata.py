@@ -5,7 +5,8 @@ The engine never names a feed (market-data names SIP for stocks and OPRA for opt
 the stamp market-data puts on each answer, `x-qd-feed`, and refuses an answer stamped anything else or nothing (no
 fallback, no guess). The shapes of the answers are in docs/market-data-contract.md.
 
-  GET /bars?symbols=&timeframe=&start=&end=&adjustment=&page_token=   {"bars": {SYM: [{t,o,h,l,c,v,vw?}]}, "next_page_token"}
+  GET /bars?symbols=&timeframe=&start=&end=&adjustment=&page_token=   {"bars": {SYM: [{t,o,h,l,c,v,vw?}]},
+      "quality": {"ok", "codes", "symbols": {SYM: {"ok", "codes"}}}, "notes": [CODE], "next_page_token"}
   GET /quote/{symbol}                                                  {"symbol", "bp", "ap", "t"}
   GET /option/quote/{occ}                                              {"snapshots": {OCC: <snapshot>}}
   GET /option/chain/{root}?expiry=YYYY-MM-DD                           {"snapshots": {OCC: <snapshot>}, "next_page_token"}
@@ -18,8 +19,10 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import re
 import time
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any, Final, Protocol
 
 import httpx
@@ -43,10 +46,61 @@ class FeedRefused(DataError, netcompat.RequestException):
     """An answer stamped with a feed this desk does not take, or not stamped at all (no fallback, no guess)."""
 
 
+_CODE: Final = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
+
+
+@dataclass(frozen=True)
+class BarsQuality:
+    """What market-data said about the bars of each symbol asked for. `ok` is true for a symbol only when an answer named
+    it with `ok: true` and no code; a symbol no answer named, or one named with anything else, is not ok (a missing or
+    malformed quality block is never read as clean). `notes` holds codes only, never free text."""
+
+    ok: Mapping[str, bool]
+    codes: Mapping[str, tuple[str, ...]]
+    notes: tuple[str, ...] = ()
+
+
+def _codes(v: Any) -> list[str]:
+    return [c for c in v if isinstance(c, str) and _CODE.fullmatch(c)] if isinstance(v, list) else []
+
+
+def bars_quality(pages: Sequence[Any], symbols: Sequence[str]) -> BarsQuality:
+    """Fold the quality blocks of every page of one `/bars?symbols=` read into one verdict per symbol (a symbol is ok only
+    if no page marks it otherwise). The top-level `quality.ok` is not consulted: it is false when any symbol is, and says
+    nothing about this one."""
+    seen: dict[str, bool] = {}
+    codes: dict[str, set[str]] = {}
+    notes: set[str] = set()
+    for page in pages:
+        if not isinstance(page, dict):
+            continue
+        notes.update(_codes(page.get("notes")))
+        q = page.get("quality")
+        per = q.get("symbols") if isinstance(q, dict) else None
+        if not isinstance(per, dict):
+            continue
+        for sym, v in per.items():
+            if not isinstance(v, dict):
+                seen[str(sym)] = False
+                continue
+            c = _codes(v.get("codes"))
+            bad = v.get("ok") is not True or bool(v.get("codes"))
+            seen[str(sym)] = seen.get(str(sym), True) and not bad
+            codes.setdefault(str(sym), set()).update(c)
+    return BarsQuality(
+        {s: seen.get(s, False) for s in symbols},
+        {s: tuple(sorted(codes.get(s, ()))) for s in symbols},
+        tuple(sorted(notes)),
+    )
+
+
 class MarketData(Protocol):
     def minutes(
         self, symbols: Sequence[str], start: dt.datetime, end: dt.datetime
     ) -> dict[str, list[dict[str, Any]]]: ...
+    def minutes_checked(
+        self, symbols: Sequence[str], start: dt.datetime, end: dt.datetime
+    ) -> tuple[dict[str, list[dict[str, Any]]], BarsQuality]: ...
     def daily(
         self, symbols: Sequence[str], start: dt.datetime, end: dt.datetime
     ) -> dict[str, list[dict[str, Any]]]: ...
@@ -114,10 +168,12 @@ class HttpMarketData:
         except httpx.HTTPError:
             return None
 
-    def _paged(self, path: str, params: dict[str, str], key: str) -> Any:
+    def _paged(self, path: str, params: dict[str, str], key: str, pages: list[Any] | None = None) -> Any:
         out: Any = None
         for _ in range(MAX_PAGES):
             got = self._get(path, params)
+            if pages is not None:
+                pages.append(got)
             part = got.get(key) if isinstance(got, dict) else None
             if isinstance(part, dict):
                 out = out or {}
@@ -144,6 +200,15 @@ class HttpMarketData:
 
     def minutes(self, symbols: Sequence[str], start: dt.datetime, end: dt.datetime) -> dict[str, list[dict[str, Any]]]:
         return self._bars(symbols, "1Min", start, end, "")
+
+    def minutes_checked(
+        self, symbols: Sequence[str], start: dt.datetime, end: dt.datetime
+    ) -> tuple[dict[str, list[dict[str, Any]]], BarsQuality]:
+        """The minute bars and market-data's verdict on each symbol's bars (see `bars_quality`)."""
+        p = {"symbols": ",".join(symbols), "timeframe": "1Min", "start": _z(start), "end": _z(end)}
+        pages: list[Any] = []
+        rows = dict(self._paged("/bars", p, "bars", pages))
+        return rows, bars_quality(pages, symbols)
 
     def daily(self, symbols: Sequence[str], start: dt.datetime, end: dt.datetime) -> dict[str, list[dict[str, Any]]]:
         return self._bars(symbols, "1Day", start, end, "split")

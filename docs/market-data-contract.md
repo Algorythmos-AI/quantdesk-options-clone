@@ -6,7 +6,7 @@ needs and are not in market-data's listed API yet.
 
 | Route | Use |
 |---|---|
-| `GET /bars?symbols=&timeframe=&start=&end=&adjustment=raw\|split` | minute and daily bars; `{"bars": {SYM: [...]}, "next_page_token": null}`; stamped `x-qd-feed: sip` |
+| `GET /bars?symbols=&timeframe=&start=&end=&adjustment=raw\|split` | minute and daily bars; `{"bars": {SYM: [...]}, "quality": {"ok", "codes", "symbols": {SYM: {"ok", "codes"}}}, "notes": [CODE], "next_page_token": null}`; stamped `x-qd-feed: sip`. The engine reads `quality.symbols` only: a symbol not named with `ok: true` and no code is "bars not ok" and is treated as a stalled stock feed for that root (no entry; an open position exits `stock-feed-stalled`). `notes` are journaled as codes only |
 | `GET /option/quote/{occ}` | the contract's latest quote, stamped `opra`, with the top-level `usable` flag; read once more just before an entry |
 | `GET /option/chain/{root}?expiry=&page_token=` | Alpaca's snapshots plus `quality_failures: {OCC: [codes]}`; the engine marks a quote it failed `usable: false` |
 | `GET /option/contracts/{root}?expiry=` or `?expiry_gte=&expiry_lte=` | `{contracts, open_interest, next_page_token}` (an execution relay) |

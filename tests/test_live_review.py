@@ -377,8 +377,8 @@ def test_guard_9_one_failed_bars_read_stalls_every_name_so_no_exit_waits_on_it(t
     g = Rig(tmp_path)
     g.minute_rows("11:00")
     g.data.down = True
-    bars, tapes, stalled = g.r.read_tape(g.clock.t)
-    assert bars == {} and tapes == {} and stalled == {"SPY"}
+    bars, tapes, stalled, bars_ok = g.r.read_tape(g.clock.t)
+    assert bars == {} and tapes == {} and stalled == {"SPY"} and bars_ok == {"SPY": False}
 
 
 def test_guard_10_the_protect_re_rest_cap_closes_the_trade(tmp_path: Path) -> None:
