@@ -49,6 +49,7 @@ LAST_MINUTE_GRACE: Final = decide.LAST_MINUTE_GRACE
 # would read any minute bar (3 s, or `feeds.bar_settle_s` when that is longer), and that read is final for the day.
 PREMARKET_FINAL_AFTER_S: Final = 3.0
 PREMARKET_MARKS: Final = ("PMKH", "PMKL")
+LEVELS_BARS_QUALITY: Final = "levels_bars_quality"  # QD-DEC-0001 decision change
 # A gateway or levels failure at arm is tried again this often until this long before `day.first_entry`, then paged.
 ARM_RETRY_EVERY: Final = dt.timedelta(seconds=60)
 ARM_RETRY_STOP_BEFORE: Final = dt.timedelta(minutes=2)
@@ -489,9 +490,9 @@ class Runner:
         end = dt.datetime.combine(self.day, dt.time(0), dt.UTC) - dt.timedelta(seconds=1)
         every = list(dict.fromkeys([*wanted, *top_up]))
         try:
-            daily = self.data.daily(every, start, end)
+            daily, daily_q = self.data.daily_checked(every, start, end)
             pre_start = dt.datetime.combine(self.day, dt.time(4, 0), NEW_YORK)
-            pre = self.data.minutes(every, pre_start, min(self.now(), self.ck.open))
+            pre, pre_q = self.data.minutes_checked(every, pre_start, min(self.now(), self.ck.open))
         except DataError as e:
             self.off["levels"] = "levels unavailable"
             self.arm_failed["levels"] = e  # retried until arm_deadline, paged there
@@ -503,12 +504,18 @@ class Runner:
             if isinstance(ed, Mapping) and ed.get("session") == self.session
             else {}
         )
+        bars_codes: dict[str, list[str]] = {}
         level_source: dict[str, str] = {}
         level_diffs: dict[str, list[str]] = {}
         expiries: dict[str, str] = {}
 
         def add(root: str) -> bool:
             try:
+                if not (daily_q.ok.get(root, False) and pre_q.ok.get(root, False)):
+                    # levels_bars_quality: market-data did not vouch for this root's bars, so none are computed from them
+                    dropped[root] = LEVELS_BARS_QUALITY
+                    bars_codes[root] = sorted({*daily_q.codes.get(root, ()), *pre_q.codes.get(root, ())})
+                    return False
                 expiry, oi = self.expiry_for(root)
                 if expiry is None:
                     dropped[root] = (
@@ -577,6 +584,7 @@ class Runner:
             expiries=expiries,
             level_source=level_source,
             level_diffs={k: v for k, v in level_diffs.items() if v},
+            **({LEVELS_BARS_QUALITY: bars_codes} if bars_codes else {}),
         )
         if not self.names:
             self.off["names"] = "no name to trade"
@@ -702,12 +710,21 @@ class Runner:
             return
         roots = sorted(self.names)
         try:
-            pre = self.data.minutes(roots, dt.datetime.combine(self.day, dt.time(4, 0), NEW_YORK), self.ck.open)
+            pre, pre_q = self.data.minutes_checked(
+                roots, dt.datetime.combine(self.day, dt.time(4, 0), NEW_YORK), self.ck.open
+            )
         except DataError:
             return
         found: dict[str, list[float] | None] = {}
         minutes: dict[str, int] = {}
+        excluded: dict[str, list[str]] = {}
         for root in roots:
+            if not pre_q.ok.get(root, False):
+                # levels_bars_quality: no pre-market levels from bars market-data did not vouch for; the name is out for
+                # the day (no entry has been looked for yet, so no position can be open on it)
+                excluded[root] = list(pre_q.codes.get(root, ()))
+                del self.names[root]
+                continue
             rows = [r for r in pre.get(root, []) if isinstance(r, Mapping)]
             pm = session.premarket_range(rows, self.day)
             nm = self.names[root]
@@ -718,7 +735,15 @@ class Runner:
             found[root] = [round(pm[0], 4), round(pm[1], 4)] if pm is not None else None
             minutes[root] = len(rows)
         self.pm_final = True
-        self.write("premarket", window="04:00-09:30", high_low=found, minutes=minutes)
+        self.write(
+            "premarket",
+            window="04:00-09:30",
+            high_low=found,
+            minutes=minutes,
+            **({LEVELS_BARS_QUALITY: excluded} if excluded else {}),
+        )
+        if excluded and not self.names:
+            self.off["names"] = "no name to trade"
 
     def read_tape(
         self, now: dt.datetime

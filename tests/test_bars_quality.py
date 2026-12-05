@@ -147,3 +147,64 @@ def test_the_pure_exit_rule_takes_bars_ok_and_true_is_the_old_behaviour() -> Non
     assert x.bars_ok is True and decide.exit_reason(x, sc.cfg()) is None
     assert decide.exit_reason(dataclasses.replace(x, bars_ok=False), sc.cfg()) == "stock-feed-stalled"
     assert decide.exit_reason(dataclasses.replace(x, stalled=True), sc.cfg()) == "stock-feed-stalled"
+
+
+# ---- levels_bars_quality (QD-DEC-0001): gapped or unchecked bars give no levels and no candidate ----------------------------
+
+
+def _prepared(tmp_path: Path, hhmm: str = "08:00") -> Rig:
+    from tests.test_replay_marks import _daily_rows
+
+    g = Rig(tmp_path, hhmm)
+    del g.r.names["SPY"]
+    first = "2025-11-03"
+    g.data.daily_rows = {r: _daily_rows(g.day, first, base=100.0 + i) for i, r in enumerate(["SPY", "QQQ"])}
+    g.data.minutes_rows = {}
+    g.data.oi = {sc.OCC: 100.0}
+    g.r.cfg["names"]["fallback"] = ["SPY", "QQQ"]
+    return g
+
+
+def _names_event(g: Rig) -> dict[str, Any]:
+    return _events(g, "names")[-1]
+
+
+def test_a_gapped_premarket_read_excludes_only_that_root(tmp_path: Path) -> None:
+    g = _prepared(tmp_path)
+    g.data.pre_codes = {"QQQ": ["BARS_GAP"]}
+    g.r.prepare()
+    ev = _names_event(g)
+    assert sorted(g.r.names) == ["SPY"] and ev["dropped"] == {"QQQ": "levels_bars_quality"}
+    assert ev["levels_bars_quality"] == {"QQQ": ["BARS_GAP"]}
+
+
+def test_unchecked_or_split_suspect_daily_bars_exclude_the_root_and_a_clean_day_excludes_none(tmp_path: Path) -> None:
+    g = _prepared(tmp_path)
+    g.data.daily_codes = {"SPY": ["SPLIT_SUSPECT"], "QQQ": ["BARS_GAP_UNCHECKED"]}
+    g.r.prepare()
+    assert g.r.names == {} and _names_event(g)["dropped"] == {
+        "SPY": "levels_bars_quality",
+        "QQQ": "levels_bars_quality",
+    }
+    clean = _prepared(tmp_path / "clean")
+    clean.r.prepare()
+    assert sorted(clean.r.names) == ["QQQ", "SPY"] and "levels_bars_quality" not in _names_event(clean)
+
+
+def test_a_root_the_bars_quality_does_not_name_is_excluded(tmp_path: Path) -> None:
+    g = _prepared(tmp_path)
+    g.data.bars_unnamed = {"QQQ"}
+    g.r.prepare()
+    assert sorted(g.r.names) == ["SPY"]
+
+
+def test_the_final_premarket_read_drops_a_gapped_name_for_the_day(tmp_path: Path) -> None:
+    g = _prepared(tmp_path)
+    g.r.prepare()
+    assert sorted(g.r.names) == ["QQQ", "SPY"]
+    g.clock.t = sc.at("09:31", 0)
+    g.r.pm_final = False
+    g.data.pre_codes = {"QQQ": ["BARS_GAP"]}
+    g.r.finalise_premarket(g.clock.t)
+    assert sorted(g.r.names) == ["SPY"] and g.r.pm_final
+    assert _events(g, "premarket")[-1]["levels_bars_quality"] == {"QQQ": ["BARS_GAP"]}

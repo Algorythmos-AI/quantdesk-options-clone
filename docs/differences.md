@@ -42,6 +42,17 @@ decision field fails a replay whatever it is called, so the unregistered decisio
 - A quote stamped ahead of the clock by more than 2 s is never fresh (#725); the paper desk's bid read counted its negative
   age as fresh.
 
+### `levels_bars_quality`
+- Decision change (QD-DEC-0001, registered in quantdesk-research #3). A root whose daily bars or pre-market minutes carry
+  any code from market-data's per-symbol bars quality (`BARS_GAP`, `BARS_GAP_UNCHECKED`, `SPLIT_SUSPECT`), or that the
+  quality block does not name at all, is dropped from the day's names at arm (journaled in `names` as
+  `dropped: levels_bars_quality`, with the codes under `levels_bars_quality`) and its levels are not computed. The same
+  check on the final 04:00 to 09:30 read after the open removes a name from the day and journals the codes in `premarket`.
+  The paper desk computed levels from whatever bars returned. A dropped root does not count toward `names.min_names`, so
+  top-up names fill its place.
+- Bars quality on the session's 1-minute read is a separate, exit-side rule: a root not ok is treated as a stalled stock
+  feed (no entry; an open position exits `stock-feed-stalled`).
+
 ### `flat_deadline`
 - Expiry-day rules (H8), in code and not loosenable by config: on a contract's last trading day (core `is_expiry_day`) no
   opening after 14:30 and flat by 14:45 (11:30 and 11:45 on a half day, close minus 90 and 75 minutes; execution's sweep is 11:55), because Alpaca needs the do-not-exercise instruction
