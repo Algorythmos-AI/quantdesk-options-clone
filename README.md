@@ -42,9 +42,21 @@ One machine key id, `options-clone-1`, serves the gateway and the api's page rel
 execution's `qd_engine_keys` and in the api's `scopes.json` with the `alerts` scope plus the ingest scopes.
 
 An image, `ghcr.io/algorythmos-ai/quantdesk-options-clone`, built by CI and pinned by digest in the job summary.
-`quantdesk-infra` renders `jobs.yaml` into systemd timers and runs the image with the mounted data folder `/data` and the
+At P5, `quantdesk-infra` will render `jobs.yaml` into systemd timers; until then the schedule is parked there
+(`jobs/parked/options-clone.yaml`) and no unit runs. It will run the image with the mounted data folder `/data` and the
 one compose secret, `qd_publish_key` (the machine key: it signs the gateway calls, the api reads and the page relay). The image runs as uid 10031. The engine has no internet: it reaches the gateway,
 market-data and the api, by name. Deploys are refused while a session runs.
+
+No environment variables: the gateway, market-data and api endpoints and the key id come from `config/options_clone.yaml`;
+the one secret is the file `qd_publish_key`.
+
+## Branches and releases
+
+`integration` is the default branch: branch from `origin/integration`, open the PR into `integration`, let the `ci`
+checks pass, squash-merge. `main` is the release branch: it takes only a release PR from `integration`, merged by the
+owner with a merge commit, never squashed. No release has been cut yet (`main` holds the initial commit). The host
+deploys by image digest from the integration `ci` run, so `main` does not change what runs; the first release waits on
+the `qd-deploy-notify` decision in quantdesk-infra (it compares the host against the `:main` tag).
 
 ## What it never does
 
@@ -59,5 +71,7 @@ market-data and the api, by name. Deploys are refused while a session runs.
 
 Core is pinned at `bf506f0` (tag `v0.1.0`).
 
-Foundation. CI on GitHub is billing-blocked: `make ci` locally is the gate. The gateway, market-data and api shapes in
-`docs/` are what this engine expects; the owning repositories have to provide them (see the PR).
+GitHub Actions runs on every push and pull request: the `ci` workflow (jobs `test` and `image`) is the required check.
+Not deployed (P5-gated): its jobs are parked in quantdesk-infra `jobs/parked/options-clone.yaml` until P5. Golden
+replays begin at 20 sessions; the first clone replay is on 2026-12-18. The gateway, market-data and api shapes in
+`docs/` are what this engine expects; the owning repositories provide them.
