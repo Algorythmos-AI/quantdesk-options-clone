@@ -21,8 +21,11 @@ the approved plan first; where they conflict with this file, the org rules win.
    --generate-hashes`; `quantdesk-core` is pinned by commit in `core.pin`. Tests run with the network blocked.
 6. **The decision function stays pure.** `decide.py` imports no clock, file, network or environment reader;
    `tests/test_purity.py` scans it and runs it twice. Put anything that reads the world in the runner.
-7. **Branches.** Work on a branch from `integration`; open the PR into `integration` only when `make ci` passes. The owner
-   merges.
+7. **Branches and releases.** Work on a branch from `origin/integration`; open the PR into `integration` only when
+   `make ci` passes, let the `ci` checks pass, squash-merge. `main` is the release branch: it takes only a release PR
+   from `integration`, merged by the owner with a merge commit, never squashed. The host deploys by image digest from
+   the integration `ci` run, so `main` does not change what runs; the first release waits on the `qd-deploy-notify`
+   decision in quantdesk-infra.
 8. **One shared venv:** `../.venv`. Never create a venv per repository. Use `uv pip install`, never `uv pip sync`.
 9. **Times.** Market logic in `America/New_York` via `zoneinfo`; storage in UTC ISO-8601 with an offset; never naive.
 10. **Pages and pinged text carry no symbol, price or account number.** Logs are one JSON event per line.
