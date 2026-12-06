@@ -1,0 +1,48 @@
+# The gateway API this engine speaks (quantdesk-execution)
+
+Execution publishes it (`docs/engine-api.md`, execution `feat/foundation` 6f20c22); this page records how the engine uses it.
+`quantdesk_options_clone.intents.HttpGateway` is the one client; paths and the key id are in `config/options_clone.yaml`
+(`gateway.*`). Every call is signed with core's publish signer and the machine key `qd_publish_key`: a POST over its body,
+a GET over the request line `GET <path>`. **A POST signature is accepted once**: every post, retries included, is signed at
+a later second than the last.
+
+## Answers and what the engine does with them
+
+| Answer | Engine |
+|---|---|
+| 202 accepted; 200 `duplicate` | taken. An exit or flatten accepted with `"flat": false` could not go out yet: the engine reads the intent and never sends a wider exit meanwhile. |
+| 200 `already_protected` (a `protect` at the stop the trade has), or 422 `STOP_NOT_RAISED` | the stop stands: not a failed attempt, not counted toward the re-rest limit. The engine still trusts the account's `protected_at_broker` over that answer: a position it reports unprotected for 60 s is closed (`protect-failed`). |
+| 422 `STOP_MOVE_DEFERRED` | remembered by the gateway; the engine never posts that protect again. |
+| 400, 409, 413, 422 | a refusal: its codes are logged. A re-post gets the same refusal, so the engine does not re-post an entry. |
+| 422 `BROKER_UNREADABLE`, `EXIT_FAILED`, `LEASE_*` on an exit, flatten or protect | passing: the identical intent is re-posted (re-signed) and the gateway runs it again. |
+| 401 `REPLAYED` or `UNAUTHENTICATED` | never final: re-post, signed at a later second. |
+| 503 `OUTCOME_UNKNOWN` (an entry) or `UPSTREAM_UNAVAILABLE` | unknown outcome: the same entry is re-posted later, whatever the hour, and no new entry for the same idea is made. 200 `duplicate` once it works; 422 if it never took. |
+
+Refusal codes the engine may see (logged, none is a disarm): `ENTITLEMENT_LOST`, `PAGE_LOST` (entries paused by themselves),
+`BROKER_REJECTED_<status>`, `NOT_PLACED`, `NO_TRADE`, `EXIT_FAILED`, `NOT_OPEN`, `STOP_MOVE_REFUSED`, `NO_SUCH_INTENT`,
+`NO_WORKING_ENTRY`, `CANCEL_NOT_SENT`, `SELL_REFUSED_REPEATEDLY`, and the arming, kill, latch, quote, size and id families.
+
+## Reads
+
+- `GET /v1/intents/{id}`: the intent's **own** record: `status`, `codes`, `state` and the legs it caused. An entry lists its
+  stop leg (`kind: protect`, state `oto_leg`, with `stop_order_id`); an exit, flatten or protect lists the sells and stops sent
+  because of it, with state `working` while one is live and `done` once all ended; a cancel lists none. `filled_qty` is what
+  its own legs sold. The engine reads each exit, protect and cancel by its own id; `absent` and an unknown outcome are never
+  "not placed".
+- `GET /v1/state/options_clone`: `armed` (excludes pauses), `entries_off_codes` (pauses that end by themselves), `kill_state`
+  (an integer 0 to 3; above 0 keeps entries off), `ledger_ok`, positions with `protected_at_broker`, and the reconcile verdict.
+- `GET /v1/reconcile/options_clone`: the reconcile object; the 15:20 flat check needs `clean: true` and no position (#717).
+- `POST /v1/heartbeat`: `{}` every 5 s from its own thread.
+
+## What each intent does for this engine
+
+| Kind | Order | Notes |
+|---|---|---|
+| `entry` | `limit` buy, `tif: day`, `ttl_s` 1 to 600 | `protection.stop_price` 25% under the limit; the gateway rests the stop after the fill. The engine adopts the filled quantity. |
+| `cancel` | none | `target_intent_id`; sent when an entry still works 30 s after its life. `ttl_s` is the backstop. |
+| `protect` | `stop` sell | raise-only at the gateway; sent when the stop is missing (#716), `PROTECT`, `PROTECT_R1`, ... |
+| `exit` | `limit` sell at the bid less the collar | one exit at a time; a replacement only after the earlier one ended unfilled or was refused, one collar wider, and no sooner than `exits.exit_resend_s` after the last one went out. |
+| `flatten` | the same, forced | replaced at once when it ended; on an option's last trading day `reason_code` is `DNE_EXPIRY` on every attempt (the gateway matches it exactly): the gateway sends do-not-exercise at once. |
+
+Expiry day, measured from the close: no openings at close-90, flat at close-75, do-not-exercise at close-65 (14:30, 14:45,
+14:55; on a half day 11:30, 11:45, 11:55). Other days keep the configured times.

@@ -1,0 +1,53 @@
+# Ported from trading-lab-research@96b66c09 config/options_select_stage2.yaml; changes: comments removed (values only: the prose is not ported)
+version: 1
+
+passes:
+  A: {at: "08:50", publish_by: "08:56"}
+  B: {at: "09:20", publish_by: "09:25"}
+
+fetch_delay_s: 60
+
+reference_bar:
+  seconds: 60
+  max_age_s: 120
+
+premarket:
+  from: "04:00"
+  bar_seconds: 300
+
+baseline:
+  sessions: 20
+  min_sessions: 10
+
+possibly_halted:
+  no_trade_s: 900
+  normally_trades_premarket: all_names
+
+reserves:
+  from_rank: 5
+  max: 2
+  none_text: "No reserve qualifies"
+  not_classified_text: "Reserves not classified: the Stage 2 thresholds are not set"
+
+entitlement:
+  from: fetch_evidence
+  min_rate_limit: 1000
+
+degraded: more_than_half_not_confirmed
+
+rules:
+  - status: no_longer_qualifies
+    checks: [halted, earnings_released]
+  - status: not_confirmed
+    checks: [entitlement_not_passed, feed_not_named, fetch_cut_short, bad_data, no_reference_price,
+             stale_prior_close, stale_quote, split_ex_date, corporate_action_not_handled, stage1_atr_missing,
+             internal_error]
+  - status: no_longer_qualifies
+    checks: [spread_above_limit, gap_at_or_above_fail_limit]
+  - status: caution
+    checks: [beyond_ceiling_or_floor, gap_at_or_above_caution_limit, relative_volume_at_or_above_limit,
+             earnings_today, macro_event_today, close_adjusted, possibly_halted, earnings_row_unreadable,
+             halt_report_stale]
+
+thresholds: [spread_limit_bps, gap_fail_atr, gap_caution_atr, relative_volume_limit]
+missing_numbers: [quote_max_age_s, halt_max_age_s]

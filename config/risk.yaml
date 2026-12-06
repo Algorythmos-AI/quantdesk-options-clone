@@ -1,0 +1,14 @@
+# Ported from trading-lab-research@96b66c09 config/risk.yaml section O; changes: section O only, comments rewritten
+# The engine's own decision-side limits for one contract, long only. The gateway applies the dollar limits of the
+# owner's arming record on top of these; neither side can raise the other's.
+O:
+  max_contracts: 1
+  max_premium: 1500
+  max_limit_price: 15.00
+  max_entries_per_day: 5
+  max_attempts_per_name: 2
+  max_orders_per_day: 40
+  max_open_positions: 1
+  day_loss_latch: 750
+  week_loss_latch: 2250
+  drawdown_latch: 3750

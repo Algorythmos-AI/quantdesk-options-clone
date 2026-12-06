@@ -1,0 +1,23 @@
+{
+ "avg_entry": null,
+ "codes": [],
+ "filled_qty": 1,
+ "held": null,
+ "intent_id": "qd-options_clone-20261201-d240b062a7724de4",
+ "kind": "exit",
+ "legs": [
+  {
+   "avg_price": 1.44,
+   "broker_order_id": "b-00003",
+   "broker_status": "filled",
+   "client_order_id": "qd-options_clone-20261201-1425be3a40b97ae3-x0",
+   "filled_qty": 1,
+   "kind": "exit",
+   "qty": 1,
+   "state": "filled"
+  }
+ ],
+ "state": "done",
+ "status": "accepted",
+ "stop_order_id": null
+}

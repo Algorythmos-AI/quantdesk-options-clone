@@ -1,0 +1,112 @@
+# Intentional differences from the paper desk (`trading-lab-research@96b66c09`)
+
+Each difference is listed under the code of QD-DEC-0001 that explains it. A difference with no registered code is listed as
+**unregistered**: it needs a record accepted before a golden replay may call it an execution difference. A difference in a
+decision field fails a replay whatever it is called, so the unregistered decision-field ones are marked.
+
+## Registered codes
+
+### `option_resting_stop`
+- The entry intent carries `protection.stop_price`, 25% under the entry limit; the gateway rests a single-leg stop at the
+  broker once the entry fills (C2). The paper desk tried a broker stop (`broker_stop: try`) and fell back to a resting
+  target.
+- The resting target limit is gone. The target (`+50%`) is a software exit, as the paper desk already treated it when a
+  stop rested; it is now an exit intent.
+- A re-sent stop is judged on its own status (working or filled counts as resting or closed) and given 15 s before another
+  is sent; only a missing or ended one is sent again.
+- A stop that is missing (state `missing`, or `none` more than 15 s after the fill) is sent again as a protect intent
+  (#716), at most `exits.protect_max_rerest` (3) times; then the position is closed and a page goes (the paper desk gave up
+  silently and kept managing).
+- A stop that filled closes the trade as `broker-stop`.
+
+### `collared_exit`
+- An entry still working 30 s after its life is withdrawn with a `cancel` intent (`ttl_s` is the backstop).
+- On an expiry day every forced close, first or resent, carries `DNE_EXPIRY` (`DNE_EXPIRY_R1`, ...): an earlier exit that did
+  not fill does not cost the do-not-exercise instruction.
+- Every exit is a collared limit sell (3% under the bid), never a market order. The "blind" exit (no fresh quote and no
+  mark for 120 s) prices on the last known price with a 10% collar. Forced exits (flatten, a stop that cannot rest, an
+  operational exit, the day-loss exit) are `flatten` intents.
+- A resend widens the collar (3%, 6%, 9% ... to 50%; 10%, 20% ... for a blind exit), so an exit priced on a stale reference still
+  becomes marketable; the gateway may also reprice a `flatten` against the NBBO within that collar.
+- An exit is read by its own id and never replaced while it works or while the gateway is carrying it (`flat: false`); one
+  that ended unfilled is replaced for what is left, one collar wider; a stuck one is paged after 5 minutes.
+- (superseded) An exit that has not filled after 30 s was sent again at the current bid (a new intent id), instead of cancel-and-confirm
+  by the engine: the gateway cancels the resting stop and any earlier exit.
+- Nothing exits into a halt: while the name is halted the exit is held and the resting stop stays (`exit_held_halt`).
+
+### `blocking_quote_check`
+- An entry needs market-data's `usable: true` on the option quote; absent or false refuses it (`quote-not-usable`). It is the
+  only "may enter" word the engine reads.
+- `feeds.quote_stale_flat_s: 60` is replaced by the blocking `feeds.quote_max_age_s: 5` (the config refuses more than 5):
+  an option quote older than 5 s is not an entry candidate (`stale-quote`) and not a bid for an exit.
+- A quote stamped ahead of the clock by more than 2 s is never fresh (#725); the paper desk's bid read counted its negative
+  age as fresh.
+
+### `levels_bars_quality`
+- Decision change (QD-DEC-0001, registered in quantdesk-research #3). A root whose daily bars or pre-market minutes carry
+  any code from market-data's per-symbol bars quality (`BARS_GAP`, `BARS_GAP_UNCHECKED`, `SPLIT_SUSPECT`), or that the
+  quality block does not name at all, is dropped from the day's names at arm (journaled in `names` as
+  `dropped: levels_bars_quality`, with the codes under `levels_bars_quality`) and its levels are not computed. The same
+  check on the final 04:00 to 09:30 read after the open removes a name from the day and journals the codes in `premarket`.
+  The paper desk computed levels from whatever bars returned. A dropped root does not count toward `names.min_names`, so
+  top-up names fill its place.
+- Bars quality on the session's 1-minute read is a separate, exit-side rule: a root not ok is treated as a stalled stock
+  feed (no entry; an open position exits `stock-feed-stalled`).
+
+### `flat_deadline`
+- Expiry-day rules (H8), in code and not loosenable by config: on a contract's last trading day (core `is_expiry_day`) no
+  opening after 14:30 and flat by 14:45 (11:30 and 11:45 on a half day, close minus 90 and 75 minutes; execution's sweep is 11:55), because Alpaca needs the do-not-exercise instruction
+  before 15:00 (the gateway's sweep runs 14:55); every forced close of such a contract carries `DNE_EXPIRY`. Other days keep
+  flatten 15:10 and the 15:20 check.
+- The session's calendar and half day come from the broker's calendar (core `Calendar`); a day outside it is refused. The
+  paper desk's table is kept only to order the daily bars, and a disagreement with the broker's calendar turns entries off.
+
+### `unknown_position_refusal`
+- A stock position, or any position the gateway calls unknown, at arm turns entries off and pages. The flat check also
+  counts every position in the account (#717).
+
+### Not applicable
+- `oto_stop_leg`, `standalone_stop_after_partial`: stock behaviours. `buying_power_sizing`: the engine asks for one contract;
+  the gateway may size down. A partly filled entry opens with the filled quantity once the gateway has ended the remainder.
+
+## Unregistered (a record is needed before they count as execution differences)
+
+Decision fields. **A golden replay will report these as failures**: QD-DEC-0001 rule 2 says a code never excuses a decision
+field, and the paper desk's reference traces were produced without these gates. They pass only if the reference traces are
+recorded under the same rules, or a new record moves them out of the decision fields:
+1. **Shock pause**: `gates.shock_pause_min` (10) was configured and never read. After a bar whose range is over
+   `shock_bar_atr` ATRs, no entry in that name for 10 minutes. Derived from the bars alone.
+2. **Halt pause**: `gates.halt_pause_min` (10) was configured and never read. No entry in a halted name, a name whose halt
+   state cannot be read, or one that resumed less than 10 minutes ago.
+3. **Expiry-day entry cutoff** and the **5 s quote age** and `usable` flag: they flip `enter` and `reason` on a bar, so they
+   are decision-field differences whatever execution note the trace attaches.
+4. **Malformed event rows fail closed** (#725): a macro row for today with an unreadable time or policy, or a date no reader
+   can place, closes the day (`macro-malformed`); an earnings row for the name with an unreadable date closes the name.
+   `events.load_rows` refuses a whole file with one bad row and the session keeps entries off.
+
+Not decision fields:
+5. **Pages** go through the api's internal relay (the engine has no egress; core `Alerts.for_relay`), one page per key and New
+   York day (the date is in the key, as nothing resolves a key). No dead-man ping is sent from the engine.
+5a. **Clock skew**: `feeds.max_skew_s` (2) was configured and never read. Local clock against the broker's (market-data
+   `/calendar`); over it, or unreadable, entries are off until it is back inside (checked every 30 s, never a latch).
+6. **The chain-broken gate** reads core's ledger verification: the engine's own journal at arm, and the gateway's
+   `ledger_ok`. The paper desk read a flag file written by a backup job. Every journal line is chained and fsynced; a failed
+   write stops entries (H4) and exits go on.
+7. **Kill files**: the root `KILL` and `var/options/KILL` reads are gone (execution owns the kill states, #709); a local
+   `entries_off` file turns entries off.
+8. **The flat check** reads the gateway's `/reconcile` (see `docs/gateway-contract.md`).
+9. **Data and focus** come from market-data and quantdesk-api; no request names a feed; the pipeline jobs record the stamp
+   market-data gave. One chain read per finished bar (the paper desk re-read it for each signal).
+10. **Entry stop level** is 25% under the entry limit (the fill is not known when the intent is sent); the software stop rule
+    still uses 25% under the fill. The two differ by at most the 2% entry buffer.
+11. **Not ported**: the research arms and their virtual book (a shadow book may not ship), the dashboard documents, the
+    paper/orders/role switches, the options-level check (the gateway's), the dry run. `scripts/gen_bs_vectors.py`, the
+    long-option helpers and the paper desk's review statistics are not ported; `review.py` is new and only counts.
+12. **Runner evidence gap**: the paper desk's runner suites (about 1,500 lines driving a simulated broker: the session, the
+    OMS, arm retry, decisions, final bars) are not carried, so there is no ported evidence that the session loop's behaviour is
+    identical beyond `tests/test_runner_*.py`, which re-state the named rules against the test doubles.
+13. **Replay limits**: `OptionsCloneDecider` does not model an open position, loss latches, the pause after a loss or a
+    cooldown.
+14. **Tests not carried**: the runner tests that drive a simulated broker, the dry-run, shadow-role, site, scorecard,
+    records, edition and replication tests, the universe-frequency script test, the host-unit tests of the selection job and
+    the require-feed tests (the guard they test is market-data's now). The tests that remain are in `tests/ported/`.

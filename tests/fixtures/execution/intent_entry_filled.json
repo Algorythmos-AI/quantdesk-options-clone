@@ -1,0 +1,33 @@
+{
+ "avg_entry": 1.5,
+ "codes": [],
+ "filled_qty": 1,
+ "held": 1,
+ "intent_id": "qd-options_clone-20261201-1425be3a40b97ae3",
+ "kind": "entry",
+ "legs": [
+  {
+   "avg_price": 1.5,
+   "broker_order_id": "b-00001",
+   "broker_status": "filled",
+   "client_order_id": "qd-options_clone-20261201-1425be3a40b97ae3-e0",
+   "filled_qty": 1,
+   "kind": "entry",
+   "qty": 1,
+   "state": "filled"
+  },
+  {
+   "avg_price": null,
+   "broker_order_id": "b-00002",
+   "broker_status": "new",
+   "client_order_id": "qd-options_clone-20261201-1425be3a40b97ae3-p0",
+   "filled_qty": 0,
+   "kind": "protect",
+   "qty": 1,
+   "state": "working"
+  }
+ ],
+ "state": "open",
+ "status": "accepted",
+ "stop_order_id": "b-00002"
+}

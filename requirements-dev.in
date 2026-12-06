@@ -1,0 +1,7 @@
+-r requirements.in
+pytest>=9.0.3,<10
+hypothesis>=6.112,<7
+mypy>=1.13,<2
+ruff>=0.7,<1
+types-PyYAML
+types-jsonschema
