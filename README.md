@@ -69,7 +69,7 @@ the `qd-deploy-notify` decision in quantdesk-infra (it compares the host against
 
 ## Status
 
-Core is pinned at `bf506f0` (tag `v0.1.0`).
+Core is pinned at `91eab81` (tag `v0.2.0`).
 
 GitHub Actions runs on every push and pull request: the `ci` workflow (jobs `test` and `image`) is the required check.
 Not deployed (P5-gated): its jobs are parked in quantdesk-infra `jobs/parked/options-clone.yaml` until P5. Golden

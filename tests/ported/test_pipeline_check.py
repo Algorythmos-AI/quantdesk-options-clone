@@ -1265,7 +1265,8 @@ class Recording:
                     outer.got.append((title, message))  # morning's editions) is another key
                 return "sent"
 
-        self.alerts = _A(root, SecretStr("x"))
+        # relay mode, as the engine builds it (paths.make_alerts): the engine holds no Telegram token
+        self.alerts = _A.for_relay(root, "http://api:8000/internal/alerts", key_id="options-clone", key=SecretStr("k"))
         self.got: list[tuple[str, str]] = []
 
 
