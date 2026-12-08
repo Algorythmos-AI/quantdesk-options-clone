@@ -102,10 +102,18 @@ class IntentBook:
             self.note(p, "entry-refused", e.code)
             return
         p.stop_price = round(p.limit * (1 - float(self.ex["premium_stop_pct"]) / 100), 2)
-        if not chain.stop_below_limit(p.stop_price, p.limit):  # finding 23: a cheap contract has no tick for its stop
+        # finding 23: a limit capped below the ask cannot fill; a cheap contract has no tick for its stop
+        code = (
+            "limit-below-ask"
+            if p.quoted_ask is not None and p.limit < p.quoted_ask
+            else None
+            if chain.stop_below_limit(p.stop_price, p.limit)
+            else "stop-not-below-limit"
+        )
+        if code:
             p.state = "rejected"
-            self.refused = {"by": "guard", "code": "stop-not-below-limit", "limit": p.limit, "stop": p.stop_price}
-            self.note(p, "entry-refused", "stop-not-below-limit")
+            self.refused = {"by": "guard", "code": code, "limit": p.limit, "stop": p.stop_price}
+            self.note(p, "entry-refused", code)
             return
         doc = it.entry_intent(
             account_ref=self.account_ref,

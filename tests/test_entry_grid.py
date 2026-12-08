@@ -102,3 +102,12 @@ def test_an_entry_with_a_tick_below_its_limit_is_sent_on_the_grid(tmp_path: Path
     p = plan(g, 0.25)
     g.r.book.enter(p, g.clock.t + dt.timedelta(minutes=1), g.clock.t)
     assert len(g.gw.sent) == 1 and g.gw.sent[0]["order"]["limit_price"] == 0.25 and p.state != "rejected"
+
+
+def test_a_limit_capped_below_the_ask_is_refused_and_not_sent(tmp_path: Path) -> None:
+    g = Rig(tmp_path, "10:30")
+    p = plan(g, 14.90)
+    p.quoted_ask = 14.93  # a cap of 14.97 rounds down to 14.90, under the ask: it could never fill
+    g.r.book.enter(p, g.clock.t + dt.timedelta(minutes=1), g.clock.t)
+    refused = g.r.book.refused
+    assert g.gw.sent == [] and p.state == "rejected" and refused is not None and refused["code"] == "limit-below-ask"
