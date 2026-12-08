@@ -1,4 +1,4 @@
-# Ported from trading-lab-research@96b66c09 src/wt/options/chain.py; changes: package renamed, record ids removed; quote_stale_flat_s (60) replaced by the blocking quote_max_age_s (5), a future-dated quote is refused before the age check and `Quote.fresh` added (#725)
+# Ported from trading-lab-research@96b66c09 src/wt/options/chain.py; changes: package renamed, record ids removed; quote_stale_flat_s (60) replaced by the blocking quote_max_age_s (5), a future-dated quote is refused before the age check and `Quote.fresh` added (#725); the entry limit goes out on the gateway's option grid, rounded up (finding 23)
 """The options clone's contract choice. Pure: no network, no clock (callers pass the time).
 
 It reads the broker's option snapshots as they come (`latestQuote` with a timestamp, `greeks`, `impliedVolatility`,
@@ -14,6 +14,7 @@ import math
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from typing import Any
 
 from quantdesk_options_clone.levels import HALF_DAYS
@@ -166,9 +167,40 @@ def with_model(quotes: Sequence[Quote], spot: float, now: dt.datetime) -> list[Q
     return out
 
 
+_NICKEL = Decimal("0.05")
+_DIME = Decimal("0.10")
+_THREE = Decimal(3)
+
+
+def option_tick(price: float) -> Decimal:
+    """The gateway's option grid at `price` (execution `broker/ticks.py`, E10): $0.05 under $3, $0.10 from $3, the
+    coarser grid of each band, valid for penny and nickel classes alike."""
+    return _NICKEL if Decimal(str(price)) < _THREE else _DIME
+
+
+def on_grid(price: float, up: bool) -> float:
+    """`price` on the gateway's option grid, rounded up or down. A price that rounds down to nothing is 0.0."""
+    d = Decimal(str(round(float(price), 6)))
+    inc = option_tick(float(d))
+    return float((d / inc).to_integral_value(rounding=ROUND_CEILING if up else ROUND_FLOOR) * inc)
+
+
 def entry_limit(ask: float, buffer_pct: float, cap: float) -> float:
-    """The entry limit: the live ask plus `buffer_pct`, to the cent, never above `cap`."""
-    return round(min(ask * (1 + buffer_pct / 100), cap), 2)
+    """The entry limit, on the gateway's option grid: the highest grid price within the live ask plus `buffer_pct`, or,
+    when the buffer reaches no grid price at or above the ask, the first one at or above the ask; never above `cap`
+    rounded down onto the grid. The gateway rounds a buy limit down to its grid (never paying more than asked), so a
+    limit sent off the grid can land below the ask (1.04 goes out as 1.00 against a 1.03 bid, finding 23) and never
+    fill. On the grid, the gateway sends it as it is."""
+    limit = on_grid(ask * (1 + buffer_pct / 100), up=False)
+    if limit < ask:
+        limit = on_grid(ask, up=True)
+    return min(limit, on_grid(cap, up=False))
+
+
+def stop_below_limit(stop: float, limit: float) -> bool:
+    """Whether the gateway takes this entry: its stop rounded up onto the grid must sit below its limit rounded down
+    (execution ENTRY_STOP_NOT_BELOW). A cheap contract can fail it: a 0.15 limit with a 25 % stop rests at 0.15."""
+    return stop > 0 and limit > 0 and on_grid(stop, up=True) < on_grid(limit, up=False)
 
 
 @dataclass(frozen=True)

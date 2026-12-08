@@ -1,4 +1,4 @@
-# Ported from trading-lab-research@96b66c09 src/wt/oms/options.py; changes: OptionsOMS without a broker: every order is an intent posted to the gateway, the entry carries the resting stop (C2), a missing stop is re-sent as a protect intent (#716), an exit is a collared limit, an outcome that is not known stays pending (C1)
+# Ported from trading-lab-research@96b66c09 src/wt/oms/options.py; changes: OptionsOMS without a broker: every order is an intent posted to the gateway, the entry carries the resting stop (C2), a missing stop is re-sent as a protect intent (#716), an exit is a collared limit, an outcome that is not known stays pending (C1); an entry the gateway would refuse for its stop (ENTRY_STOP_NOT_BELOW) is refused here and never sent
 """The engine's bookkeeping of what it asked the gateway for, per trade.
 
 Rules this module keeps, whatever the runner asks:
@@ -19,6 +19,7 @@ from typing import Any, Final
 
 from quantdesk_core.clock import ET
 
+from quantdesk_options_clone import chain
 from quantdesk_options_clone import intents as it
 from quantdesk_options_clone.limits import Context, EntryRefused, Limits, check_entry
 from quantdesk_options_clone.plan import DONE, OptionPlan, PlanStore
@@ -101,6 +102,11 @@ class IntentBook:
             self.note(p, "entry-refused", e.code)
             return
         p.stop_price = round(p.limit * (1 - float(self.ex["premium_stop_pct"]) / 100), 2)
+        if not chain.stop_below_limit(p.stop_price, p.limit):  # finding 23: a cheap contract has no tick for its stop
+            p.state = "rejected"
+            self.refused = {"by": "guard", "code": "stop-not-below-limit", "limit": p.limit, "stop": p.stop_price}
+            self.note(p, "entry-refused", "stop-not-below-limit")
+            return
         doc = it.entry_intent(
             account_ref=self.account_ref,
             session=self.session,
