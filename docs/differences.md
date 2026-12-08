@@ -98,7 +98,8 @@ Not decision fields:
 9. **Data and focus** come from market-data and quantdesk-api; no request names a feed; the pipeline jobs record the stamp
    market-data gave. One chain read per finished bar (the paper desk re-read it for each signal).
 10. **Entry stop level** is 25% under the entry limit (the fill is not known when the intent is sent); the software stop rule
-    still uses 25% under the fill. The two differ by at most the 2% entry buffer.
+    still uses 25% under the fill. The two differ by at most the 2% entry buffer, or one grid tick when the buffer
+    reaches no grid price (item 15).
 11. **Not ported**: the research arms and their virtual book (a shadow book may not ship), the dashboard documents, the
     paper/orders/role switches, the options-level check (the gateway's), the dry run. `scripts/gen_bs_vectors.py`, the
     long-option helpers and the paper desk's review statistics are not ported; `review.py` is new and only counts.
@@ -110,3 +111,10 @@ Not decision fields:
 14. **Tests not carried**: the runner tests that drive a simulated broker, the dry-run, shadow-role, site, scorecard,
     records, edition and replication tests, the universe-frequency script test, the host-unit tests of the selection job and
     the require-feed tests (the guard they test is market-data's now). The tests that remain are in `tests/ported/`.
+15. **Entry limit on the gateway's option grid** (finding 23): the paper desk sent the ask plus 2% to the cent. The
+    gateway rounds a buy limit down onto its grid ($0.05 under $3, $0.10 from $3), which could put it below the ask, so
+    the limit is the highest grid price within the ask plus the buffer, or the first one at or above the ask when the
+    buffer reaches none, never above the cap rounded down. It acts after the decision, on the price sent only.
+16. **No entry without a tick for its stop** (finding 23): an entry whose stop, rounded up onto the grid, is not below
+    its limit (premiums under about $0.20 with the 25% stop) is refused before it is sent (guard `stop-not-below-limit`),
+    which the gateway would refuse as `ENTRY_STOP_NOT_BELOW`. The paper desk would have sent it.
