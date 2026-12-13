@@ -54,9 +54,9 @@ the one secret is the file `qd_publish_key`.
 
 `integration` is the default branch: branch from `origin/integration`, open the PR into `integration`, let the `ci`
 checks pass, squash-merge. `main` is the release branch: it takes only a release PR from `integration`, merged by the
-owner with a merge commit, never squashed. No release has been cut yet (`main` holds the initial commit). The host
-deploys by image digest from the integration `ci` run, so `main` does not change what runs; the first release waits on
-the `qd-deploy-notify` decision in quantdesk-infra (it compares the host against the `:main` tag).
+owner with a merge commit, never squashed. The first release PR (#12, 2026-12-06) was merged as `c4f2d8d`. The host
+has not deployed this engine: the first deploy is the P5 go-live step, by digest, so `main` does not change what runs
+until then; quantdesk-infra's `qd-deploy-notify` compares the host against the `:main` tag.
 
 ## What it never does
 

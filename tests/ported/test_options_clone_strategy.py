@@ -1,4 +1,4 @@
-# Ported from trading-lab-research@96b66c09 tests/unit/test_options_clone_strategy.py; changes: imports renamed, record ids removed
+# Ported from trading-lab-research@96b66c09 tests/unit/test_options_clone_strategy.py; changes: imports renamed, record ids removed; the entry limit is on the gateway's option grid (finding 23)
 """The options clone's pure strategy code: every rule shown taken and refused, on synthetic bars."""
 
 from __future__ import annotations
@@ -282,7 +282,7 @@ def test_open_interest_the_late_delta_floor_and_a_held_contract():
 
 
 def test_the_entry_limit_is_the_ask_plus_the_buffer_never_above_the_cap():
-    assert chain.entry_limit(1.00, 2, 2.00) == 1.02
+    assert chain.entry_limit(1.00, 2, 2.00) == 1.00  # 1.02 is off the grid; 1.00 is within the buffer and at the ask
     assert chain.entry_limit(1.99, 2, 2.00) == 2.00
 
 

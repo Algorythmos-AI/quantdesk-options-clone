@@ -382,8 +382,9 @@ def test_the_entry_intent_is_a_one_bar_limit_with_the_stop_riding_on_it(tmp_path
     g.r.send_entry(out.entered, "SPY", g.r.names["SPY"], g.clock.t, sc.tape(), out.rec)
     doc = g.gw.sent[0]
     assert doc["kind"] == "entry" and doc["asset_class"] == "option" and doc["occ"] == sc.OCC and doc["side"] == "buy"
-    assert doc["order"]["type"] == "limit" and doc["order"]["limit_price"] == 1.53 and doc["order"]["ttl_s"] == 115
-    assert doc["protection"]["stop_price"] == 1.15  # 25% under the limit
+    # the ask (1.50) plus 2 % is 1.53, off the gateway's grid: the limit is the highest grid price within it (finding 23)
+    assert doc["order"]["type"] == "limit" and doc["order"]["limit_price"] == 1.50 and doc["order"]["ttl_s"] == 115
+    assert doc["protection"]["stop_price"] == 1.12  # 25% under the limit
     assert doc["intent_id"] == ids.intent_id_for(doc, d.DAY)
     assert doc["engine"] == "options_clone"
 

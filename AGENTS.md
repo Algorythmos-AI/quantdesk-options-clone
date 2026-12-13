@@ -23,9 +23,9 @@ the approved plan first; where they conflict with this file, the org rules win.
    `tests/test_purity.py` scans it and runs it twice. Put anything that reads the world in the runner.
 7. **Branches and releases.** Work on a branch from `origin/integration`; open the PR into `integration` only when
    `make ci` passes, let the `ci` checks pass, squash-merge. `main` is the release branch: it takes only a release PR
-   from `integration`, merged by the owner with a merge commit, never squashed. The host deploys by image digest from
-   the integration `ci` run, so `main` does not change what runs; the first release waits on the `qd-deploy-notify`
-   decision in quantdesk-infra.
+   from `integration`, merged by the owner with a merge commit, never squashed. The first release (#12, 2026-12-06) is on
+   `main`. The host deploys by image digest, so `main` does not change what runs until the owner's `qd-deploy` (the
+   first is the P5 go-live step); `qd-deploy-notify` in quantdesk-infra pages when `main`'s image is newer than the host's.
 8. **One shared venv:** `../.venv`. Never create a venv per repository. Use `uv pip install`, never `uv pip sync`.
 9. **Times.** Market logic in `America/New_York` via `zoneinfo`; storage in UTC ISO-8601 with an offset; never naive.
 10. **Pages and pinged text carry no symbol, price or account number.** Logs are one JSON event per line.
