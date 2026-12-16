@@ -12,6 +12,7 @@ the runner passes from its state, then the pauses this module reads from the rec
 
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
 import math
 from collections.abc import Mapping, Sequence
@@ -410,37 +411,114 @@ def _option_quote(root_plan: Mapping[str, Mapping[str, Any]], occ: str, q: Repla
 
 
 # ---------------------------------------------------------------- the replay's labels for registered decision changes
-# QD-DEC-0001 (quantdesk-research) registers the port's deliberate decision changes. The replay trace names the ones in
-# play on a name's bar as execution notes keyed by the name, so a decision-field difference on that name is labelled
-# with the change; a label never excuses it (QD-EXP-0002). Replay only: the runner calls `decide_bar`, never this.
-DECISION_CHANGE_CODES: Final = ("shock_pause", "halt_pause", "expiry_cutoff", "quote_max_age")
+# QD-DEC-0001 (quantdesk-research) registers the port's deliberate decision changes. The replay trace names one on a name
+# as an execution note keyed by the name only when it altered that bar's decision: the trace rows the bar records with
+# the change in force differ from the rows it records with the change undone (its gate passed, or production's rule in
+# its place). The harness reads a label as "a registered change was in play" on that name for the whole session, so a
+# label on a bar the change did not decide would hide a real difference; a label never excuses one (QD-EXP-0002).
+# Replay only: the runner calls `decide_bar`, never this.
+DECISION_CHANGE_CODES: Final = ("shock_pause", "halt_pause", "expiry_cutoff", "quote_max_age", "macro_row_fail_closed")
 PRODUCTION_QUOTE_MAX_AGE_S: Final = 60.0  # the 60-second stale-flat limit that `quote_max_age_s` replaces (QD-DEC-0001)
 
+# What a bar records in the trace: its signals and its entry decision (none without a signal).
+TraceRows = tuple[tuple[ReplaySignal, ...], EntryDecision | None]
 
-def decision_change_codes(dec: BarDecision, production: Sequence[chain.Choice | None]) -> list[str]:
-    """The registered decision changes that refused a signal on this bar, once each, in a fixed order. `production`
-    holds, for each outcome in turn, its contract picked again under production's quote-age limit (None when the
-    outcome refused no quote as stale): `quote_max_age` is named only when that pick differs, in the contract or in the
-    refusal, so a stale far strike beside a fresh chosen one names nothing. A future-dated quote is not labelled:
-    production's chain refused one too at 96b66c09."""
-    codes: list[str] = []
-    for o, prod in zip(dec.outcomes, production, strict=True):
+
+def trace_rows(dec: BarDecision, x: BarInputs) -> TraceRows:
+    """The trace rows of one name's bar, as its decision line records them.
+
+    Signals: those `decide_bar` recorded, which stop at the one entered (a signal after it was never weighed). The entry
+    decision answers the entered signal, else the first refused one, with the first refusal code in `REASON_ORDER`;
+    production records a stop and a target only for an order it sent, so a refused decision carries neither."""
+    if not x.two:
+        return (), None
+    at = x.two[-1].end
+    shown = dec.signals[: len(dec.rec.get("signals", []))]
+    sigs = tuple(ReplaySignal(x.root, f"{s.setup}_{s.side}_{s.level.name.lower()}", at) for s in shown)
+    if not dec.signals:
+        return sigs, None
+    first = dec.entered or (dec.outcomes[0] if dec.outcomes else None)
+    sig = first.sig if first else dec.signals[0]
+    nxt = setups.next_level(sig.side, sig.entry, x.marks, sig.level.price)
+    entered = dec.entered is not None
+    return sigs, EntryDecision(
+        x.root,
+        at,
+        entered,
+        "entered" if entered else _first_reason(dec),
+        "long" if sig.side == "call" else "short",
+        _dec(sig.entry),
+        _dec(sig.invalidation) if entered else None,
+        None if nxt is None or not entered else _dec(nxt.price),
+    )
+
+
+def _malformed_event(value: Any) -> bool:
+    """The event gate refused on a row it cannot read: the fail-closed rule (#725), not production's own blackout."""
+    v = str(value)
+    return v.startswith("macro-malformed") or v == "earnings-malformed"
+
+
+def _in_play(dec: BarDecision) -> list[str]:
+    """The registered changes whose gate refused at least one weighed signal on this bar, in `DECISION_CHANGE_CODES`
+    order. Only these can have altered the decision; each is then tried undone."""
+    found: set[str] = set()
+    for o in dec.outcomes:
         checks = o.gates.checks
         shock = checks.get("shock")
         if shock is not None and not shock[0] and isinstance(shock[1], Mapping) and "paused_until" in shock[1]:
-            codes.append("shock_pause")  # the pause after a shock bar; a shock bar itself is production's own gate
+            found.add("shock_pause")  # the pause after a shock bar; a shock bar itself is production's own gate
         if "halt" in checks and not checks["halt"][0]:
-            codes.append("halt_pause")
+            found.add("halt_pause")
         if "expiry-day" in checks and not checks["expiry-day"][0]:
-            codes.append("expiry_cutoff")
-        if prod is not None and _picked(o.choice) != _picked(prod):
-            codes.append("quote_max_age")  # production's limit would have picked, or refused, otherwise
-    return list(dict.fromkeys(codes))
+            found.add("expiry_cutoff")
+        if o.choice.reasons.get("stale-quote", 0):
+            found.add("quote_max_age")
+        if "event" in checks and not checks["event"][0] and _malformed_event(checks["event"][1]):
+            found.add("macro_row_fail_closed")
+    return [c for c in DECISION_CHANGE_CODES if c in found]
 
 
-def _picked(c: chain.Choice) -> tuple[str | None, Any]:
-    """A pick's outcome as the decision sees it: the contract chosen, or the reason the nearest one was refused."""
-    return (c.quote.contract.symbol if c.quote is not None else None, None if c.miss is None else c.miss.get("reason"))
+def _readable_rows(x: BarInputs) -> tuple[list[Mapping[str, Any]], list[Mapping[str, Any]]]:
+    """The event rows production would have read: those the fail-closed rule refuses are dropped (the paper desk skipped
+    such a row and traded through it, #725); every other row still closes what it closes."""
+    gates, idx = x.cfg["gates"], x.cfg["contract"]["index_names"]
+    macro = [e for e in x.macro if not _malformed_event(session.event_block(x.now, x.root, [e], [], gates, idx))]
+    earnings = [r for r in x.earnings if not _malformed_event(session.event_block(x.now, x.root, [], [r], gates, idx))]
+    return macro, earnings
+
+
+def _undone(x: BarInputs, codes: Sequence[str]) -> BarInputs:
+    """The same bar with these registered changes undone: their gates passed, production's 60 s quote limit."""
+    cfg: dict[str, Any] = dict(x.cfg)
+    changes: dict[str, Any] = {}
+    if "shock_pause" in codes:
+        cfg["gates"] = {**cfg["gates"], "shock_pause_min": 0}  # a pause of no length: the shock bar's own gate stays
+    if "quote_max_age" in codes:
+        cfg["feeds"] = {**cfg["feeds"], "quote_max_age_s": PRODUCTION_QUOTE_MAX_AGE_S}
+    if "halt_pause" in codes:
+        changes["halt"] = HaltState(False)
+    if "expiry_cutoff" in codes:
+        changes["expiry_day"] = False
+    if "macro_row_fail_closed" in codes:
+        changes["macro"], changes["earnings"] = _readable_rows(x)
+    return dataclasses.replace(x, cfg=cfg, **changes)
+
+
+def decision_change_codes(x: BarInputs, dec: BarDecision) -> list[str]:
+    """The registered decision changes that altered this bar's decision, once each, in `DECISION_CHANGE_CODES` order.
+
+    A change in play (its gate refused a weighed signal) is named when the bar's trace rows with it undone differ from
+    the rows `dec` records. A change that refused only after another gate had already decided (an open position, a
+    latch, an earlier gate in `REASON_ORDER`), or a quote limit under which the same decision is reached on another
+    contract, alters nothing and is not named. Of two changes that both refused, the first in `REASON_ORDER` is the
+    recorded reason, so undoing it alone alters the rows and it is named. `future_dated_quote` is never named: the
+    replay reads only quotes stamped at or before the decision (`_chain_at`), so that refusal cannot occur here."""
+    codes = _in_play(dec)
+    if not codes:
+        return []
+    actual = trace_rows(dec, x)
+    return [c for c in codes if trace_rows(decide_bar(_undone(x, [c])), x) != actual]
 
 
 class OptionsCloneDecider:
@@ -459,8 +537,10 @@ class OptionsCloneDecider:
                        switch, an open position, a latch, a pause, a cooldown, a stalled feed), as its decision
                        lines recorded them; absent: no block held
     `inputs.bars[root]` are 1-minute bars (SPY included); `inputs.quotes[OCC]` are the option quotes over the day.
-    Execution state is not modelled: a replay has no fills, so the blocks the runner derived from them come in with
-    the plan, and a bar with no recorded block is decided as if the engine were free to enter."""
+    A replay has no fills, so the blocks the runner derived from them come in with the plan (`state_blocks`), and a bar
+    with no recorded block is decided as if the engine were free to enter. Each bar is decided at its end plus
+    `LAST_MINUTE_GRACE`, an upper bound on production's decision instant, on each contract's latest quote stamped at or
+    before that instant (`_chain_at`); the trace rows are `trace_rows`, the labels `decision_change_codes`."""
 
     def __init__(self, cfg: Mapping[str, Any]) -> None:
         self.cfg = cfg
@@ -528,72 +608,43 @@ class OptionsCloneDecider:
                     )
                 )
                 held_blocks = dict(state_blocks.get(root, {}).get(end.astimezone(NEW_YORK).strftime("%H:%M"), {}))
-                dec = decide_bar(
-                    BarInputs(
-                        now,
-                        root,
-                        two,
-                        tape,
-                        tapes.get("SPY"),
-                        marks[root],
-                        expiry[root],
-                        root in expiry_days,
-                        quotes,
-                        oi,
-                        held,
-                        frozenset(acted),
-                        {str(k): str(v) for k, v in held_blocks.items()},
-                        {},
-                        halt,
-                        macro,
-                        earnings,
-                        ck,
-                        cfg,
-                        late,
-                    )
+                x = BarInputs(
+                    now,
+                    root,
+                    two,
+                    tape,
+                    tapes.get("SPY"),
+                    marks[root],
+                    expiry[root],
+                    root in expiry_days,
+                    quotes,
+                    oi,
+                    held,
+                    frozenset(acted),
+                    {str(k): str(v) for k, v in held_blocks.items()},
+                    {},
+                    halt,
+                    macro,
+                    earnings,
+                    ck,
+                    cfg,
+                    late,
                 )
-                at = end
-                for s in dec.signals:
-                    key = (root, s.bar_end, s.setup, s.side)
-                    sigs_out.append(ReplaySignal(root, f"{s.setup}_{s.side}_{s.level.name.lower()}", at))
-                    if dec.entered is not None and dec.entered.sig is s:
-                        acted.add(key)
-                if dec.signals:
-                    first = dec.entered or (dec.outcomes[0] if dec.outcomes else None)
-                    sig = first.sig if first else dec.signals[0]
-                    nxt = setups.next_level(sig.side, sig.entry, marks[root], sig.level.price)
-                    reason = "entered" if dec.entered else _first_reason(dec)
-                    # Production records a stop and a target only for an order it sent (the plan file); a refused
-                    # signal has none, so the trace carries them only when the decision was to enter.
-                    entries.append(
-                        EntryDecision(
-                            root,
-                            at,
-                            dec.entered is not None,
-                            reason,
-                            "long" if sig.side == "call" else "short",
-                            _dec(sig.entry),
-                            _dec(sig.invalidation) if dec.entered is not None else None,
-                            None if nxt is None or dec.entered is None else _dec(nxt.price),
-                        )
-                    )
-                    if dec.entered is not None:
+                dec = decide_bar(x)
+                if dec.entered is not None:
+                    s = dec.entered.sig
+                    acted.add((root, s.bar_end, s.setup, s.side))
+                rows, entry = trace_rows(dec, x)
+                sigs_out += rows
+                if entry is not None:
+                    entries.append(entry)
+                    if entry.enter:
                         notes.append(ExecutionNote(root, "option_resting_stop"))
-                    elif reason == "stale_quote":
+                    elif entry.reason == "stale_quote":
                         notes.append(ExecutionNote(root, "blocking_quote_check"))
-                    elif reason == "expiry_day_cutoff":
+                    elif entry.reason == "expiry_day_cutoff":
                         notes.append(ExecutionNote(root, "flat_deadline"))
-                    prod_cc = {**cfg["contract"], "quote_max_age_s": PRODUCTION_QUOTE_MAX_AGE_S}
-                    spot = tape.close if tape is not None else 0.0
-                    production = [
-                        chain.pick(
-                            quotes or [], root, o.sig.side, expiry[root], spot, now, prod_cc, oi, set(held), late
-                        )
-                        if o.choice.reasons.get("stale-quote", 0)
-                        else None
-                        for o in dec.outcomes
-                    ]
-                    notes += [ExecutionNote(root, code) for code in decision_change_codes(dec, production)]
+                    notes += [ExecutionNote(root, code) for code in decision_change_codes(x, dec)]
         return TraceData(ENGINE, day, cands, tuple(sigs_out), tuple(entries), tuple(notes))
 
 

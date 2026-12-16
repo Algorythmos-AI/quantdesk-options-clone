@@ -64,3 +64,21 @@ def test_quotes_only_just_after_each_decision_are_never_future_dated() -> None:
     reasons = _reasons(_with_quotes([sc.at("09:30") + dt.timedelta(minutes=m, seconds=17.5) for m in range(240)]))
     assert reasons["future_quote"] == 0 and reasons["entered"] == 0
     assert reasons["stale_quote"] > 0
+
+
+def _decided_at(offset: dt.timedelta) -> list[dt.datetime]:
+    """One quote per minute, `offset` from the instant a bar ending on that minute is decided (its end plus 15 s)."""
+    return [sc.at("09:30") + dt.timedelta(minutes=m) + decide.LAST_MINUTE_GRACE + offset for m in range(240)]
+
+
+def test_a_quote_stamped_exactly_at_the_decision_is_read() -> None:
+    reasons = _reasons(_with_quotes(_decided_at(dt.timedelta(0))))
+    assert reasons["entered"] > 0 and reasons["stale_quote"] == 0
+
+
+def test_a_quote_stamped_half_a_second_after_the_decision_is_not_read() -> None:
+    # within the gate's 2 s future tolerance, so the gate would take it; only the window keeps it out. The decision reads
+    # the previous minute's quote instead, 59.5 s old: stale at 5 s.
+    reasons = _reasons(_with_quotes(_decided_at(dt.timedelta(seconds=0.5))))
+    assert reasons["entered"] == 0 and reasons["future_quote"] == 0
+    assert reasons["stale_quote"] > 0

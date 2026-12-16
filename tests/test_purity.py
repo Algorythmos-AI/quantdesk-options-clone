@@ -181,6 +181,36 @@ def test_the_decider_runs_through_the_research_harness_and_keeps_its_contract(mo
     assert codes <= {"option_resting_stop", "blocking_quote_check", "flat_deadline", *decide.DECISION_CHANGE_CODES}
 
 
+# QD-DEC-0001's `decision_changes` codes (quantdesk-research registry/records/decisions/QD-DEC-0001.md), copied here as
+# they stand: research is not imported for this, so a code the record drops shows up as a failure here.
+QD_DEC_0001_DECISION_CHANGES = (
+    "shock_pause",
+    "halt_pause",
+    "expiry_cutoff",
+    "quote_max_age",
+    "future_dated_quote",
+    "usable_flag",
+    "skew_enforced",
+    "macro_row_fail_closed",
+    "journal_fail_closed",
+    "entry_stop_level",
+    "calendar_mismatch_off",
+    "entry_ttl_withdrawal",
+    "order_budget_counts_intent_chain",
+    "no_reversal_rule",
+    "decision_record_required",
+    "quote_age_10s_plus_usable",
+    "entry_tif_day_ttl",
+    "levels_bars_quality",
+)
+
+
+def test_every_decision_change_label_is_a_registered_decision_change() -> None:
+    assert len(QD_DEC_0001_DECISION_CHANGES) == len(set(QD_DEC_0001_DECISION_CHANGES)) == 18
+    assert set(decide.DECISION_CHANGE_CODES) <= set(QD_DEC_0001_DECISION_CHANGES)
+    assert len(set(decide.DECISION_CHANGE_CODES)) == len(decide.DECISION_CHANGE_CODES)
+
+
 def test_recorded_state_blocks_refuse_the_bar_they_were_held_on(monkeypatch: pytest.MonkeyPatch) -> None:
     """A replay has no fills: the blocks the runner held (an open position, the kill switch) come in with the plan,
     keyed by name and bar end, and refuse that bar with production's reason; every other bar is decided as before."""

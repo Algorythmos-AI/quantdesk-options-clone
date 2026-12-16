@@ -107,8 +107,11 @@ Not decision fields:
 12. **Runner evidence gap**: the paper desk's runner suites (about 1,500 lines driving a simulated broker: the session, the
     OMS, arm retry, decisions, final bars) are not carried, so there is no ported evidence that the session loop's behaviour is
     identical beyond `tests/test_runner_*.py`, which re-state the named rules against the test doubles.
-13. **Replay limits**: `OptionsCloneDecider` does not model an open position, loss latches, the pause after a loss or a
-    cooldown.
+13. **Replay limits**: `OptionsCloneDecider` has no fills, so it derives no open position, loss latch, pause after a loss
+    or cooldown itself: the blocks the runner held come in with the plan (`state_blocks`), and a bar without one is
+    decided as if free to enter. A bar is decided at its end plus 15 s, an upper bound on production's decision instant,
+    so quote-age refusals and the `quote_max_age` label are timing-sensitive (see `docs/replay-inputs.md`, which also
+    says when each decision-change label is written).
 14. **Tests not carried**: the runner tests that drive a simulated broker, the dry-run, shadow-role, site, scorecard,
     records, edition and replication tests, the universe-frequency script test, the host-unit tests of the selection job and
     the require-feed tests (the guard they test is market-data's now). The tests that remain are in `tests/ported/`.
