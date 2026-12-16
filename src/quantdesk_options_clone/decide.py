@@ -512,8 +512,8 @@ def decision_change_codes(x: BarInputs, dec: BarDecision) -> list[str]:
     the rows `dec` records. A change that refused only after another gate had already decided (an open position, a
     latch, an earlier gate in `REASON_ORDER`), or a quote limit under which the same decision is reached on another
     contract, alters nothing and is not named. Of two changes that both refused, the first in `REASON_ORDER` is the
-    recorded reason, so undoing it alone alters the rows and it is named. A future-dated quote is not labelled:
-    production's chain refused one too at 96b66c09."""
+    recorded reason, so undoing it alone alters the rows and it is named. `future_dated_quote` is never named: the
+    replay reads only quotes stamped at or before the decision (`_chain_at`), so that refusal cannot occur here."""
     codes = _in_play(dec)
     if not codes:
         return []
