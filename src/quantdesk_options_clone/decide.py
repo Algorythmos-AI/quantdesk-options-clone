@@ -579,7 +579,10 @@ def _chain_at(
         c = chain.parse_occ(occ)
         if c is None or c.root != root or c.expiry != expiry:
             continue
-        past = [q for q in qs if q.t <= now + dt.timedelta(seconds=chain.FUTURE_QUOTE_S + 1)]
+        # Only quotes that existed when the bar was decided: a quote stamped later had not arrived. Reaching ahead
+        # (it once took quotes up to 3 s later) handed the gate a quote it then refused as future-dated, so on a dense
+        # tape every entry was refused where production had used the quote before it.
+        past = [q for q in qs if q.t <= now]
         if not past:
             continue
         got = _option_quote(info, occ, max(past, key=lambda q: q.t))
