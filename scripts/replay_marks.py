@@ -25,7 +25,8 @@ Arguments
                                                           sorted by price as the engine holds them.
   --names     the roots to mark: the names whose `level_source` in production's `names` row is `tape` (production built
               their levels from daily bars itself); names read from the edition are marked by the converter from the
-              session's edition copies, and need no file here, unless the session has no copy, when every name does.
+              session's edition copy and need no file here. A session with an edition name and no usable copy is refused
+              by the converter (`edition_missing`, `edition_after_arm`): QD-DEC-0003 declares no fallback to this helper.
               Default: every root with a daily file.
               A name listed less than 420 calendar days before the session can never satisfy the history check and is
               refused: its production marks rested on a shorter history and are not rebuilt here.
