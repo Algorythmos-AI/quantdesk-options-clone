@@ -63,6 +63,12 @@ def _outcome(checks: dict[str, tuple[bool, Any]], reasons: dict[str, int] | None
     return SignalOutcome(sc.signal(), g, chain.Choice(None, reasons or {}), {}, False)
 
 
+def _quote(occ: str) -> chain.Quote:
+    c = chain.parse_occ(occ)
+    assert c is not None
+    return chain.Quote(c, 1.46, 1.5, sc.at("10:00"), 0.5, 0.3, 9000.0, False, True)
+
+
 def _label(outcomes: list[SignalOutcome], production: chain.Choice | None = None) -> list[str]:
     prod = production or chain.Choice(None, {})
     return decide.decision_change_codes(BarDecision({}, outcomes), [prod] * len(outcomes))
@@ -73,8 +79,8 @@ def test_each_registered_change_is_named_when_its_gate_refused() -> None:
     assert _label([_outcome({"shock": (False, {"word": "trend", "paused_until": "10:40"})})]) == ["shock_pause"]
     assert _label([_outcome({"halt": (False, "halted")})]) == ["halt_pause"]
     assert _label([_outcome({"expiry-day": (False, "14:30")})]) == ["expiry_cutoff"]
-    assert _label([_outcome({}, {"future-quote": 1})]) == ["future_dated_quote"]
-    assert _label([_outcome({}, {"stale-quote": 2})], chain.Choice(None, {"stale-quote": 1})) == ["quote_max_age"]
+    fresh_pick = chain.Choice(_quote(sc.OCC), {"stale-quote": 1})
+    assert _label([_outcome({}, {"stale-quote": 2})], fresh_pick) == ["quote_max_age"]
 
 
 def test_production_own_gates_are_not_labelled() -> None:
@@ -82,6 +88,8 @@ def test_production_own_gates_are_not_labelled() -> None:
     assert _label([_outcome({"shock": (False, "shock")})]) == []
     # a quote production would also have counted stale is not the new limit at work
     assert _label([_outcome({}, {"stale-quote": 2})], chain.Choice(None, {"stale-quote": 2})) == []
+    # a future-dated quote: production's chain refused it too
+    assert _label([_outcome({}, {"future-quote": 1})]) == []
     # gates that passed, and other refusals, name nothing
     assert _label([_outcome({"halt": (True, None), "room": (False, 0.5)}, {"spread-too-wide": 3})]) == []
 
@@ -136,3 +144,20 @@ def test_labels_change_no_decision(monkeypatch: pytest.MonkeyPatch) -> None:
     with_labels = _decisions(inputs)
     monkeypatch.setattr(decide, "decision_change_codes", lambda *_a: [])
     assert _decisions(inputs) == with_labels
+
+
+def test_a_stale_far_strike_beside_a_fresh_chosen_one_is_not_labelled(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`chain.pick` counts every refused contract; the label needs the pick itself to change under production's limit."""
+    _every_bar_signals(monkeypatch)
+    inputs = _fresh(_session_inputs())
+    far = sc.OCC.replace("C00100000", "C00110000")
+    inputs.plan["contracts"] = {**inputs.plan["contracts"], far: {"volume": 9000, "open_interest": 4000}}
+    # the far strike quoted at each minute's start: 15 s old when decided, stale at 5 s and fresh at 60 s
+    quotes = {
+        **inputs.quotes,
+        far: tuple(dataclasses.replace(q, t=q.t - dt.timedelta(seconds=12)) for q in inputs.quotes[sc.OCC]),
+    }
+    both = replay_types.SessionInputs(inputs.engine, inputs.session, inputs.feeds, inputs.bars, quotes, inputs.plan)
+    entries = _decisions(both)[2]
+    assert any(e.enter for e in entries)
+    assert "quote_max_age" not in _codes(both)

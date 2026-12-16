@@ -413,14 +413,16 @@ def _option_quote(root_plan: Mapping[str, Mapping[str, Any]], occ: str, q: Repla
 # QD-DEC-0001 (quantdesk-research) registers the port's deliberate decision changes. The replay trace names the ones in
 # play on a name's bar as execution notes keyed by the name, so a decision-field difference on that name is labelled
 # with the change; a label never excuses it (QD-EXP-0002). Replay only: the runner calls `decide_bar`, never this.
-DECISION_CHANGE_CODES: Final = ("shock_pause", "halt_pause", "expiry_cutoff", "future_dated_quote", "quote_max_age")
+DECISION_CHANGE_CODES: Final = ("shock_pause", "halt_pause", "expiry_cutoff", "quote_max_age")
 PRODUCTION_QUOTE_MAX_AGE_S: Final = 60.0  # the 60-second stale-flat limit that `quote_max_age_s` replaces (QD-DEC-0001)
 
 
 def decision_change_codes(dec: BarDecision, production: Sequence[chain.Choice | None]) -> list[str]:
-    """The registered decision changes in play on this bar, once each, in a fixed order. `production` holds, for each
-    outcome in turn, its contract picked again under production's quote-age limit (None when the outcome refused no
-    quote as stale), for `quote_max_age` only."""
+    """The registered decision changes that refused a signal on this bar, once each, in a fixed order. `production`
+    holds, for each outcome in turn, its contract picked again under production's quote-age limit (None when the
+    outcome refused no quote as stale): `quote_max_age` is named only when that pick differs, in the contract or in the
+    refusal, so a stale far strike beside a fresh chosen one names nothing. A future-dated quote is not labelled:
+    production's chain refused one too at 96b66c09."""
     codes: list[str] = []
     for o, prod in zip(dec.outcomes, production, strict=True):
         checks = o.gates.checks
@@ -431,12 +433,14 @@ def decision_change_codes(dec: BarDecision, production: Sequence[chain.Choice | 
             codes.append("halt_pause")
         if "expiry-day" in checks and not checks["expiry-day"][0]:
             codes.append("expiry_cutoff")
-        if o.choice.reasons.get("future-quote", 0):
-            codes.append("future_dated_quote")
-        stale = o.choice.reasons.get("stale-quote", 0)
-        if stale and prod is not None and stale > prod.reasons.get("stale-quote", 0):
-            codes.append("quote_max_age")  # a quote production's limit would have counted fresh
+        if prod is not None and _picked(o.choice) != _picked(prod):
+            codes.append("quote_max_age")  # production's limit would have picked, or refused, otherwise
     return list(dict.fromkeys(codes))
+
+
+def _picked(c: chain.Choice) -> tuple[str | None, Any]:
+    """A pick's outcome as the decision sees it: the contract chosen, or the reason the nearest one was refused."""
+    return (c.quote.contract.symbol if c.quote is not None else None, None if c.miss is None else c.miss.get("reason"))
 
 
 class OptionsCloneDecider:
