@@ -26,6 +26,27 @@ def cfg() -> dict[str, Any]:
     return c
 
 
+# TEST-ONLY numbers for the owner's dollar fields of config/risk.yaml section O, used only where the shipped file still
+# says TODO_OWNER. They are the paper desk's old figures, so the scenarios keep their meaning; they are not a suggestion
+# for the live limits, which only the owner sets.
+TEST_DOLLARS: dict[str, float] = {
+    "max_premium": 1500,
+    "max_limit_price": 15.00,
+    "day_loss_latch": 750,
+    "week_loss_latch": 2250,
+    "drawdown_latch": 3750,
+}
+
+
+def risk() -> dict[str, Any]:
+    """config/risk.yaml as shipped, with each owner dollar field that is not yet set filled from TEST_DOLLARS."""
+    r: dict[str, Any] = yaml.safe_load((ROOT / "config" / "risk.yaml").read_text())
+    for k, v in TEST_DOLLARS.items():
+        if not isinstance(r["O"].get(k), int | float) or isinstance(r["O"].get(k), bool):
+            r["O"][k] = v
+    return r
+
+
 def at(hhmm: str, sec: int = 0, day: dt.date = DAY) -> dt.datetime:
     h, m = (int(x) for x in hhmm.split(":"))
     return dt.datetime.combine(day, dt.time(h, m, sec), NEW_YORK)

@@ -6,8 +6,6 @@ import datetime as dt
 from pathlib import Path
 from typing import Any
 
-import yaml
-
 from quantdesk_options_clone import intents as it
 from quantdesk_options_clone.journal import Journal
 from quantdesk_options_clone.limits import Limits
@@ -39,7 +37,7 @@ class Rig:
         self.journal = Journal(tmp / "journal" / "options_clone.jsonl", now=self.clock)
         if not self.journal.exists():
             self.journal.init()
-        lim = Limits.from_risk(yaml.safe_load((sc.ROOT / "config" / "risk.yaml").read_text()))
+        lim = Limits.from_risk(sc.risk())
         self.r = Runner(
             day,
             cfg,
