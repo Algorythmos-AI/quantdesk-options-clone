@@ -1,6 +1,6 @@
 """The owner's first live stage (2026-12-16): one contract, one entry a day, done for the day after the first loss, and
 dollar limits that only the owner sets. While those are TODO_OWNER the shipped file refuses to load, and
-`test_the_shipped_w_and_l_are_set_and_fit_the_funded_account` fails: that failure is the gate, on purpose."""
+`test_the_shipped_w_and_l_are_set_and_w_is_at_most_l` fails: that failure is the gate, on purpose."""
 
 from __future__ import annotations
 
@@ -14,8 +14,6 @@ from quantdesk_options_clone import intents as it
 from quantdesk_options_clone.limits import DOLLAR_KEYS, Context, EntryRefused, Limits, LimitsUnset, check_entry
 from tests import scenario as sc
 from tests.rig import Rig
-
-FUNDED = 428.66  # the live account as funded, read by the owner on 2026-12-16 (quantdesk-infra go-live checklist)
 
 
 def shipped() -> dict[str, Any]:
@@ -48,14 +46,15 @@ def test_a_dollar_field_that_is_a_placeholder_blank_zero_or_bool_refuses_the_fil
             Limits.from_risk(r)
 
 
-def test_the_shipped_w_and_l_are_set_and_fit_the_funded_account() -> None:
-    """W = max_premium, the most one entry may cost; L = drawdown_latch, the drawdown floor. The owner sets both."""
+def test_the_shipped_w_and_l_are_set_and_w_is_at_most_l() -> None:
+    """W = max_premium, the most one entry may cost; L = drawdown_latch, the drawdown floor. The owner sets both.
+    That L is below the account is checked at arming, against the live options_buying_power (arming record), not here."""
     o = shipped()["O"]
     w, l_ = o["max_premium"], o["drawdown_latch"]
     assert isinstance(w, int | float) and isinstance(l_, int | float), (
         "owner: set W (max_premium) and L (drawdown_latch)"
     )
-    assert 0 < w <= l_ < FUNDED
+    assert 0 < w <= l_
 
 
 def test_a_second_entry_the_same_day_is_refused() -> None:
