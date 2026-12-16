@@ -409,6 +409,36 @@ def _option_quote(root_plan: Mapping[str, Mapping[str, Any]], occ: str, q: Repla
     return chain.Quote(c, bid_n, ask_n, q.t, None, None, float(info.get("volume", 0) or 0), False, True)
 
 
+# ---------------------------------------------------------------- the replay's labels for registered decision changes
+# QD-DEC-0001 (quantdesk-research) registers the port's deliberate decision changes. The replay trace names the ones in
+# play on a name's bar as execution notes keyed by the name, so a decision-field difference on that name is labelled
+# with the change; a label never excuses it (QD-EXP-0002). Replay only: the runner calls `decide_bar`, never this.
+DECISION_CHANGE_CODES: Final = ("shock_pause", "halt_pause", "expiry_cutoff", "future_dated_quote", "quote_max_age")
+PRODUCTION_QUOTE_MAX_AGE_S: Final = 60.0  # the 60-second stale-flat limit that `quote_max_age_s` replaces (QD-DEC-0001)
+
+
+def decision_change_codes(dec: BarDecision, production: Sequence[chain.Choice | None]) -> list[str]:
+    """The registered decision changes in play on this bar, once each, in a fixed order. `production` holds, for each
+    outcome in turn, its contract picked again under production's quote-age limit (None when the outcome refused no
+    quote as stale), for `quote_max_age` only."""
+    codes: list[str] = []
+    for o, prod in zip(dec.outcomes, production, strict=True):
+        checks = o.gates.checks
+        shock = checks.get("shock")
+        if shock is not None and not shock[0] and isinstance(shock[1], Mapping) and "paused_until" in shock[1]:
+            codes.append("shock_pause")  # the pause after a shock bar; a shock bar itself is production's own gate
+        if "halt" in checks and not checks["halt"][0]:
+            codes.append("halt_pause")
+        if "expiry-day" in checks and not checks["expiry-day"][0]:
+            codes.append("expiry_cutoff")
+        if o.choice.reasons.get("future-quote", 0):
+            codes.append("future_dated_quote")
+        stale = o.choice.reasons.get("stale-quote", 0)
+        if stale and prod is not None and stale > prod.reasons.get("stale-quote", 0):
+            codes.append("quote_max_age")  # a quote production's limit would have counted fresh
+    return list(dict.fromkeys(codes))
+
+
 class OptionsCloneDecider:
     """`SessionDecider` of quantdesk-research for the options clone.
 
@@ -549,6 +579,17 @@ class OptionsCloneDecider:
                         notes.append(ExecutionNote(root, "blocking_quote_check"))
                     elif reason == "expiry_day_cutoff":
                         notes.append(ExecutionNote(root, "flat_deadline"))
+                    prod_cc = {**cfg["contract"], "quote_max_age_s": PRODUCTION_QUOTE_MAX_AGE_S}
+                    spot = tape.close if tape is not None else 0.0
+                    production = [
+                        chain.pick(
+                            quotes or [], root, o.sig.side, expiry[root], spot, now, prod_cc, oi, set(held), late
+                        )
+                        if o.choice.reasons.get("stale-quote", 0)
+                        else None
+                        for o in dec.outcomes
+                    ]
+                    notes += [ExecutionNote(root, code) for code in decision_change_codes(dec, production)]
         return TraceData(ENGINE, day, cands, tuple(sigs_out), tuple(entries), tuple(notes))
 
 

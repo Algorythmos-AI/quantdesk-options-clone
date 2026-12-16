@@ -178,7 +178,7 @@ def test_the_decider_runs_through_the_research_harness_and_keeps_its_contract(mo
     assert len({(s.key, s.code, s.at) for s in trace.signals}) == len(trace.signals)
     assert len({(e.key, e.at) for e in trace.entries}) == len(trace.entries)
     codes = {n.code for n in trace.execution_notes}
-    assert codes <= {"option_resting_stop", "blocking_quote_check", "flat_deadline"}
+    assert codes <= {"option_resting_stop", "blocking_quote_check", "flat_deadline", *decide.DECISION_CHANGE_CODES}
 
 
 def test_recorded_state_blocks_refuse_the_bar_they_were_held_on(monkeypatch: pytest.MonkeyPatch) -> None:
