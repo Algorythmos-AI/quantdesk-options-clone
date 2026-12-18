@@ -1,4 +1,4 @@
-# Ported from trading-lab-research@96b66c09 src/wt/oms/options.py; changes: OptionsOMS without a broker: every order is an intent posted to the gateway, the entry carries the resting stop (C2), a missing stop is re-sent as a protect intent (#716), an exit is a collared limit, an outcome that is not known stays pending (C1); an entry the gateway would refuse for its stop (ENTRY_STOP_NOT_BELOW) is refused here and never sent
+# Ported from trading-lab-research@f1fb813e src/wt/oms/options.py; changes: OptionsOMS without a broker: every order is an intent posted to the gateway, the entry carries the resting stop (C2), a missing stop is re-sent as a protect intent (#716), an exit is a collared limit, an outcome that is not known stays pending (C1); an entry the gateway would refuse for its stop (ENTRY_STOP_NOT_BELOW) is refused here and never sent; an intent the gateway refuses before any order leaves is held back from the day's order count
 """The engine's bookkeeping of what it asked the gateway for, per trade.
 
 Rules this module keeps, whatever the runner asks:
@@ -85,6 +85,11 @@ class IntentBook:
             self.note(p, "submit-unknown", str(doc["intent_id"]), str(e)[:80])
             return None
         self.unknown.discard(str(doc["intent_id"]))
+        if save and ack.refused and it.refused_before_send(str(doc.get("kind", "")), ack.codes):
+            # nothing left for the broker: the id does not count toward the day's orders. Only the first answer to a
+            # new intent decides it; a re-post (an outcome that was unknown) keeps the count it has.
+            p.held_back += 1
+            self.store.save(p)
         return ack
 
     # ---- entry -------------------------------------------------------------------------------

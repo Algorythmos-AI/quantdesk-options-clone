@@ -11,8 +11,10 @@ the approved plan first; where they conflict with this file, the org rules win.
 2. **Keys and arming are the owner's.** No agent, script or test reads, writes, prints or hard-codes a credential. This
    repository reads one secret file, `qd_publish_key`, through core's `read_secret`. No `.env` loading; no environment
    reads for secrets. The engine holds no broker key.
-3. **Copy, never import, from `trading-lab-research`.** Source is read only through git at the pinned commit `96b66c09`.
-   Every copied file carries `# Ported from trading-lab-research@96b66c09 <path>; changes: <one line>`. Nothing from its
+3. **Copy, never import, from `trading-lab-research`.** Source is read only through git, at a commit listed in
+   `config/PORTED.txt`: the base `96b66c09`, or a later lab commit a pull request here ports (it adds the commit's
+   `source` line and says so). Every copied file carries `# Ported from trading-lab-research@<commit> <path>; changes:
+   <one line>`, naming the newest listed lab commit whose change the file carries. Nothing from its
    `research/specs/**`, `knowledge/**`, hypothesis or decision prose, setup names or headlines may be copied
    (RESTRICTED); config values are fine. Record ids of the paper desk (`DEC-`, `EXP-`, `HYP-`) never appear here.
 4. **D-016.** No co-author trailer, no generated-with line, and no mention of an AI tool anywhere: commits, pull requests,

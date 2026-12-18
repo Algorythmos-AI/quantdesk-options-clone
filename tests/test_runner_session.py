@@ -1,5 +1,6 @@
 """Named tests: the flat check (#717), the chain-broken gate, re-emitting a protect intent (#716), future-dated quotes
-(#725), expiry-day rules (H8), the half day, clock skew, halt and shock pauses, and the intent shapes."""
+(#725), the exit bid against the mark (#758), expiry-day rules (H8), the half day, clock skew, halt and shock pauses, and
+the intent shapes."""
 
 from __future__ import annotations
 
@@ -9,9 +10,10 @@ from pathlib import Path
 import pytest
 from quantdesk_core import ids, ledger
 
-from quantdesk_options_clone import chain, session
+from quantdesk_options_clone import chain, runner, session
 from quantdesk_options_clone import intents as it
 from quantdesk_options_clone.halt import HaltState
+from quantdesk_options_clone.plan import OptionPlan
 from tests import doubles as d
 from tests import scenario as sc
 from tests.rig import Rig
@@ -120,7 +122,7 @@ def test_716_a_stop_that_cannot_be_rested_closes_the_position(tmp_path: Path) ->
     g.r.step()
     kinds = g.gw.kinds()
     assert kinds == ["flatten"] and g.gw.sent[0]["order"]["type"] == "limit"
-    assert "options-clone:protect-failed-" + p.trade_id in g.pages.keys()
+    assert "options-clone:protect-failed-" + runner.trade_key(p.trade_id) in g.pages.keys()
 
 
 def test_a_stop_that_has_just_been_asked_for_is_not_missing_yet(tmp_path: Path) -> None:
@@ -156,6 +158,74 @@ def test_725_a_future_dated_quote_is_not_a_fresh_bid(tmp_path: Path) -> None:
         set(),
         False,
     ).reasons == {"future-quote": 1}
+
+
+# ---- #758: only a price has an age, and the lower of a stale bid and the mark prices the exit ---------------------------
+def _with_mark(g: Rig, p: OptionPlan, mark: float) -> None:
+    """The account's position carries `mark` (execution's engine state has none; this is the case where one is read)."""
+    g.gw.positions = [it.HeldPosition(p.symbol, 1, "option", mark, True, True, p.entry_id)]
+
+
+def _poll(g: Rig, seconds: float, bid: float, age_s: float) -> None:
+    """Move the clock, then one step with the held contract quoted at `bid` (0: no bid) stamped `age_s` ago."""
+    g.clock.advance(seconds)
+    g.sync()
+    g.minute_rows(g.clock.t.strftime("%H:%M"))
+    g.quote(bid, age_s=age_s)
+    g.r.step()
+
+
+def test_758_a_mark_that_has_not_moved_is_not_made_fresh_by_a_quote_with_no_bid(tmp_path: Path) -> None:
+    g = Rig(tmp_path)
+    g.minute_rows("11:00")
+    p = g.open_plan()
+    _with_mark(g, p, 1.41)  # the mark is read once, then stands still
+    _poll(g, 0, 0.0, 1.0)  # a fresh quote with no bid (a contract heading to zero)
+    assert p.state == "open" and g.gw.sent == []
+    _poll(g, 121, 0.0, 1.0)  # still a fresh quote with no bid; the mark has not moved for 121 s
+    assert p.exit_reason == "blind" and g.gw.kinds() == ["exit"]
+    s = g.gw.sent[0]
+    assert s["reason_code"] == "EXIT_BLIND" and s["order"]["type"] == "limit"
+    assert s["order"]["limit_price"] == it.collared_limit(1.41, 10.0)  # the last known price, with the blind collar
+
+
+def test_758_a_stale_bid_under_the_stop_is_not_hidden_by_a_higher_mark(tmp_path: Path) -> None:
+    g = Rig(tmp_path)
+    g.minute_rows("11:00")
+    p = g.open_plan()  # filled at 1.5: the premium stop is 1.125
+    _with_mark(g, p, 1.41)  # the mark, stuck above the stop
+    _poll(g, 0, 1.41, 1.0)
+    assert p.state == "open"
+    _poll(g, 60, 1.00, 30.0)  # past fresh, under the stop, newer than the mark
+    assert g.r.bid(p, g.clock.t) == (1.00, 30.0)
+    assert p.exit_reason == "premium" and g.gw.kinds() == ["exit"]
+
+
+def test_758_a_stale_bid_above_a_standing_mark_neither_arms_breakeven_nor_takes_the_target(tmp_path: Path) -> None:
+    g = Rig(tmp_path)
+    g.minute_rows("11:00")
+    p = g.open_plan()  # filled at 1.5: breakeven arms at 1.875, the target is 2.25
+    # A guard against a wrong fix (take the newer price): it passes on the code before #758 too, which preferred the mark.
+    _with_mark(g, p, 1.40)
+    _poll(g, 0, 1.40, 1.0)
+    _poll(g, 100, 2.30, 30.0)  # past fresh, above the target, newer than the mark
+    assert g.r.bid(p, g.clock.t) == (1.40, 30.0)
+    assert p.state == "open" and not p.breakeven and g.gw.sent == []
+
+
+def test_758_a_future_dated_bid_is_not_a_price_and_does_not_make_a_mark_fresh(tmp_path: Path) -> None:
+    g = Rig(tmp_path)
+    g.minute_rows("11:00")
+    p = g.open_plan()
+    # A guard against the paper desk's form, which would weigh this bid at a negative age; the code before #758 passes.
+    _with_mark(g, p, 1.41)
+    _poll(g, 0, 1.41, 1.0)
+    g.clock.advance(100)
+    g.sync()
+    g.quote(0.5, age_s=-600.0)  # stamped ten minutes ahead: neither a 0.5 price nor a zero age
+    assert g.r.bid(p, g.clock.t) == (1.41, 100.0)
+    g.r.mark_seen.clear()
+    assert g.r.bid(p, g.clock.t) == (None, None)  # and alone it is nothing: the exit goes blind
 
 
 def test_725_a_malformed_macro_row_for_today_closes_entries() -> None:

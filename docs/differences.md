@@ -2,7 +2,7 @@
 
 Each difference is listed under the code of QD-DEC-0001 that explains it. A difference with no registered code is listed as
 **unregistered**: it needs a record accepted before a golden replay may call it an execution difference. A difference in a
-decision field fails a replay whatever it is called, so the unregistered decision-field ones are marked.
+decision field fails a replay whatever it is called (QD-DEC-0001 rule 2): a decision-change code only labels it.
 
 ## Registered codes
 
@@ -39,8 +39,11 @@ decision field fails a replay whatever it is called, so the unregistered decisio
   only "may enter" word the engine reads.
 - `feeds.quote_stale_flat_s: 60` is replaced by the blocking `feeds.quote_max_age_s: 5` (the config refuses more than 5):
   an option quote older than 5 s is not an entry candidate (`stale-quote`) and not a bid for an exit.
-- A quote stamped ahead of the clock by more than 2 s is never fresh (#725); the paper desk's bid read counted its negative
+- A quote stamped ahead of the clock by more than 2 s is never fresh (#725; decision change `future_dated_quote`); the paper desk's bid read counted its negative
   age as fresh.
+- A quote stamped ahead of the clock by more than 2 s is never fresh (#725); the paper desk's bid read counted its negative
+  age as fresh. Nor is its bid weighed against the position mark when no bid is fresh: the paper desk's #758 form (the
+  lower of bid and mark, aged by the newer) would count it, with its negative age.
 
 ### `levels_bars_quality`
 - Decision change (QD-DEC-0001, registered in quantdesk-research #3). A root whose daily bars or pre-market minutes carry
@@ -59,7 +62,7 @@ decision field fails a replay whatever it is called, so the unregistered decisio
   before 15:00 (the gateway's sweep runs 14:55); every forced close of such a contract carries `DNE_EXPIRY`. Other days keep
   flatten 15:10 and the 15:20 check.
 - The session's calendar and half day come from the broker's calendar (core `Calendar`); a day outside it is refused. The
-  paper desk's table is kept only to order the daily bars, and a disagreement with the broker's calendar turns entries off.
+  paper desk's table is kept only to order the daily bars, and a disagreement with the broker's calendar turns entries off (decision change `calendar_mismatch_off`).
 
 ### `unknown_position_refusal`
 - A stock position, or any position the gateway calls unknown, at arm turns entries off and pages. The flat check also
@@ -69,50 +72,118 @@ decision field fails a replay whatever it is called, so the unregistered decisio
 - `oto_stop_leg`, `standalone_stop_after_partial`: stock behaviours. `buying_power_sizing`: the engine asks for one contract;
   the gateway may size down. A partly filled entry opens with the filled quantity once the gateway has ended the remainder.
 
-## Unregistered (a record is needed before they count as execution differences)
+## Decision changes registered in QD-DEC-0001
 
-Decision fields. **A golden replay will report these as failures**: QD-DEC-0001 rule 2 says a code never excuses a decision
-field, and the paper desk's reference traces were produced without these gates. They pass only if the reference traces are
-recorded under the same rules, or a new record moves them out of the decision fields:
-1. **Shock pause**: `gates.shock_pause_min` (10) was configured and never read. After a bar whose range is over
-   `shock_bar_atr` ATRs, no entry in that name for 10 minutes. Derived from the bars alone.
-2. **Halt pause**: `gates.halt_pause_min` (10) was configured and never read. No entry in a halted name, a name whose halt
-   state cannot be read, or one that resumed less than 10 minutes ago.
-3. **Expiry-day entry cutoff** and the **5 s quote age** and `usable` flag: they flip `enter` and `reason` on a bar, so they
-   are decision-field differences whatever execution note the trace attaches.
-4. **Malformed event rows fail closed** (#725): a macro row for today with an unreadable time or policy, or a date no reader
-   can place, closes the day (`macro-malformed`); an earnings row for the name with an unreadable date closes the name.
+Items 1 to 4 were listed here as unregistered until QD-DEC-0001's decision-change list was accepted (quantdesk-research
+#17, 2026-12-16). Each now has a code, given with the item. They are still decision fields: **a golden replay reports a
+difference they cause as a failure** (QD-DEC-0001 rule 2; QD-EXP-0002 passes only 20 of 20 identical sessions). The code
+labels the difference, so the parity report counts it as `excused` and the owner sees how many decisions changed on
+purpose; the session still fails, because the paper desk's reference traces were recorded without these gates. The decider names the codes `shock_pause`, `halt_pause`, `expiry_cutoff`,
+`quote_max_age` and `macro_row_fail_closed` in its trace when undoing one alters the bar (`decide.DECISION_CHANGE_CODES`,
+`docs/replay-inputs.md`); `usable_flag` and `future_dated_quote` are registered but the decider does not name them.
+1. **Shock pause** (`shock_pause`): `gates.shock_pause_min` (10) was configured and never read. After a bar whose
+   range is over `shock_bar_atr` ATRs, no entry in that name for 10 minutes. Derived from the bars alone.
+2. **Halt pause** (`halt_pause`): `gates.halt_pause_min` (10) was configured and never read. No entry in a halted
+   name, a name whose halt state cannot be read, or one that resumed less than 10 minutes ago.
+3. **Expiry-day entry cutoff** (`expiry_cutoff`) and the **5 s quote age** (`quote_max_age`) and `usable` flag
+   (`usable_flag`): they flip `enter` and `reason` on a bar, so they are decision-field differences whatever execution note the trace attaches.
+4. **Malformed event rows fail closed** (#725; `macro_row_fail_closed`): a macro row for today with an unreadable
+   time or policy, or a date no reader can place, closes the day (`macro-malformed`); an earnings row for the name with an unreadable date closes the name.
    `events.load_rows` refuses a whole file with one bad row and the session keeps entries off.
 
-Not decision fields:
+## Unregistered (a record is needed before they count as execution differences)
+
+Not decision fields. Where QD-DEC-0001 registers the behaviour as a decision change, its code is given with the item.
 5. **Pages** go through the api's internal relay (the engine has no egress; core `Alerts.for_relay`), one page per key and New
    York day (the date is in the key, as nothing resolves a key). No dead-man ping is sent from the engine.
+5a. **Clock skew** (decision change `skew_enforced`): `feeds.max_skew_s` (2) was configured and never read. Local
+   clock against the broker's (market-data `/calendar`); over it, or unreadable, entries are off until it is back inside
+   (checked every 30 s, never a latch).
+   York day (the date is in the key, as nothing resolves a key; exit-failed is keyed per trade). No dead-man ping is sent
+   from the engine. There is no page spool of the engine's own: each entry and exit page writes a journal `page` row
+   before it is raised, and after arm (and once a gateway that was down at arm is back) the runner sends, once, today's
+   entry and exit pages that have no row: a restart between a fill or a close and its page, or a fill or close the
+   restart's reconcile found. Such a page says it is late and gives the time of the fill or close (HH:MM ET).
+   York day (the date is in the key, as nothing resolves a key; exit-failed is keyed per trade). Keys are joined with `-`
+   (`options-clone-latched-day-<date>`, `options-clone-exit-failed-<date>-trade-<n>`) so the scrubber the api runs on
+   every key leaves them whole and distinct. No dead-man ping is sent from the engine. There is no page spool of the
+   engine's own and no SIGTERM drain: each entry and exit page is raised, then writes a journal `page` row, so a row
+   means "queued", not "delivered"; a page the pager's full queue dropped writes none. After arm (and once a gateway that
+   was down at arm is back) the runner sends, once, today's entry and exit pages that have no row: a restart between a
+   fill or a close and its page, or a fill or close the restart's reconcile found. Such a page says it is late, gives the
+   time of the fill or close (HH:MM ET), and goes under the original's key, so the api's once-per-day rule suppresses it
+   if the original did go out. Older than this change: a close the reconcile at arm finds gets no `lot-taken-by-hand`
+   page when unresolved and no name cooldown from `finish`, and a prior day's plan the reconcile closes is booked at the
+   next session.
 5a. **Clock skew**: `feeds.max_skew_s` (2) was configured and never read. Local clock against the broker's (market-data
    `/calendar`); over it, or unreadable, entries are off until it is back inside (checked every 30 s, never a latch).
+5b. **A restart neither tops up nor brings a name back**: a restart (this session's `names` record is already in the
+    journal) once entries could have run reuses the names the session saved at its first arm (`<state>/names/<date>.json`),
+    as the paper desk does from its #743, but adds no `names.top_up` name, even when a kept name now fails its checks, so
+    a root dropped under `levels_bars_quality` stays out (the paper desk tops up again on a restart). A name the final
+    pre-market read takes out after the open is removed from the saved file too, and a file left with no name keeps the
+    session without one. A saved file that is missing or cannot be used keeps entries off for the day and pages (the
+    paper desk chooses afresh); open plans are still managed, and their roots' bars are read even when the root is no
+    longer a name. It is listed as not a decision field because a replay decides one session as a pure function, so a
+    restart cannot appear in one.
 6. **The chain-broken gate** reads core's ledger verification: the engine's own journal at arm, and the gateway's
    `ledger_ok`. The paper desk read a flag file written by a backup job. Every journal line is chained and fsynced; a failed
-   write stops entries (H4) and exits go on.
+   write stops entries (H4; decision change `journal_fail_closed`) and exits go on.
 7. **Kill files**: the root `KILL` and `var/options/KILL` reads are gone (execution owns the kill states, #709); a local
    `entries_off` file turns entries off.
+7a. **No lease of its own** (the paper desk's lab #734, `dba2e9a4`, after the base of the port). The paper desk's clone
+   takes a per-host lease once a session and, when it is refused or in doubt, trades exits only. Here execution owns the
+   account lease (a fencing token per account, renewed on every poll): the gateway sends an entry only while it holds
+   the lease, and keeps reducing risk (exit, flatten, protect, cancel) while its own lease is unexpired even when the
+   lease store cannot be read; it refuses them only when another writer is known. So any lease doubt turns entries off
+   at the gateway while exits go on, and two gateways cannot both enter. Two engine processes on one host are kept apart
+   by the session job's exclusive lock on its state folder (`session_job.lock`, `tests/test_session_lock.py`), as the
+   paper desk's job lock did; a second engine with a different state folder behind the same gateway is ruled out only
+   by the host running one `session` job, and is otherwise bounded by the gateway's caps (one position per contract, the
+   arming's maximum positions, the budget). An entry refused with `LEASE_*` is not re-posted; an exit, flatten or
+   protect refused with `LEASE_*` is re-posted unchanged. Execution runs such a re-post again for `LEASE_EXPIRED`,
+   `LEASE_NOT_HELD`, `LEASE_MISSING` and `LEASE_STORE_UNREACHABLE` only: after `LEASE_FENCED` (another writer holds the
+   account) each re-post is refused again, which is harmless but does no work.
 8. **The flat check** reads the gateway's `/reconcile` (see `docs/gateway-contract.md`).
 9. **Data and focus** come from market-data and quantdesk-api; no request names a feed; the pipeline jobs record the stamp
    market-data gave. One chain read per finished bar (the paper desk re-read it for each signal).
-10. **Entry stop level** is 25% under the entry limit (the fill is not known when the intent is sent); the software stop rule
+10. **Entry stop level** (decision change `entry_stop_level`) is 25% under the entry limit (the fill is not known when the intent is sent); the software stop rule
     still uses 25% under the fill. The two differ by at most the 2% entry buffer, or one grid tick when the buffer
     reaches no grid price (item 15). The stop goes out to the cent and the gateway rests it rounded up
     onto the grid (1.12 rests at 1.15).
 11. **Not ported**: the research arms and their virtual book (a shadow book may not ship), the dashboard documents, the
     paper/orders/role switches, the options-level check (the gateway's), the dry run. `scripts/gen_bs_vectors.py`, the
     long-option helpers and the paper desk's review statistics are not ported; `review.py` is new and only counts.
-12. **Runner evidence gap**: the paper desk's runner suites (about 1,500 lines driving a simulated broker: the session, the
-    OMS, arm retry, decisions, final bars) are not carried, so there is no ported evidence that the session loop's behaviour is
-    identical beyond `tests/test_runner_*.py`, which re-state the named rules against the test doubles.
+12. **Runner suites**: the paper desk's runner suites are carried in `tests/ported/` against a scripted market and a
+    paper gateway (`world.py`): `test_options_clone_session.py` (40), `test_options_clone_arm_retry.py` (8),
+    `test_options_clone_oms.py` (25), `test_options_clone_decisions.py` (10) and `test_options_clone_final_bars.py` (8),
+    adapted where a code above says the engine differs. The world reads the gateway's replies through the engine's own
+    parsers and fills by rule; it does not validate intent shapes, and an exit it does not fill stays working, so the
+    in-session resend one collar wider is covered by `tests/test_runner_more.py`
+    (`test_an_exit_that_ended_unfilled_is_replaced_one_collar_wider`), not by these suites. The gateway's intent record
+    carries no fill time, so the engine dates a fill when it reads it (up to one poll late; the time stop runs from
+    there). A broken log stream at arm was a gap these suites found (`connect_at_arm` printed unguarded, so arm raised and
+    the session job set entries off for the day, with no page if the gateway came back at the 09:26 retry); the
+    runner's line and the session job's `log` now drop a broken stream as the journal does, and the test passes. **Unregistered**: the log line for a gateway failure at arm carries the
+    error's class only, where the paper desk logged its text. The fill-over-cap latch had no suite test at the base and
+    is tested in `tests/test_runner_fill_cap.py`. Not carried:
+    - the dashboard documents and the published-document check: not ported (item 11);
+    - the paper/orders/role switches, the paper lock and the account's keys: not ported (item 11);
+    - the options-level check at arm: the gateway's (item 11);
+    - the feed-guard and consolidated-tape tests: market-data's (item 14); the unreachable-feed twins are carried;
+    - the shared account's hand positions and stray-order reconcile: the gateway owns the account (`unknown_position_refusal`);
+    - the resting target, the stop accepted or refused at the broker, the cancel-then-sell exit, the late cancel, the
+      target filling as the exit fires and an unsent exit resent under a new id: `option_resting_stop`, `collared_exit`
+      (an exit whose outcome is unknown is posted again under its own id);
+    - the exit guard (a sell larger than the lot, exits past twice the order cap): the engine sends its own lots only and
+      has no exit backstop; **unregistered** until a record says the gateway's limits stand in for it;
+    - the nearest-expiry trial label of the review statistics: not ported (item 11).
 13. **Replay limits**: `OptionsCloneDecider` has no fills, so it derives no open position, loss latch, pause after a loss
     or cooldown itself: the blocks the runner held come in with the plan (`state_blocks`), and a bar without one is
     decided as if free to enter. A bar is decided at its end plus 15 s, an upper bound on production's decision instant,
     so quote-age refusals and the `quote_max_age` label are timing-sensitive (see `docs/replay-inputs.md`, which also
     says when each decision-change label is written).
-14. **Tests not carried**: the runner tests that drive a simulated broker, the dry-run, shadow-role, site, scorecard,
+14. **Tests not carried**: the runner tests item 12 lists, the dry-run, shadow-role, site, scorecard,
     records, edition and replication tests, the universe-frequency script test, the host-unit tests of the selection job and
     the require-feed tests (the guard they test is market-data's now). The tests that remain are in `tests/ported/`.
 15. **Entry limit on the gateway's option grid** (finding 23): the paper desk sent the ask plus 2% to the cent. The
@@ -127,3 +198,19 @@ Not decision fields:
     its limit (premiums under about $0.20 with the 25% stop) is refused before it is sent (guard `stop-not-below-limit`),
     which the gateway would refuse as `ENTRY_STOP_NOT_BELOW`. The paper desk would have sent it. A replay trace still
     shows `enter: true` for that bar; the live journal shows `guard-stop-not-below-limit`.
+17. **The day's order count leaves out intents refused before sending** (the paper desk did the same for its own guard
+    from lab #737; not `order_budget_counts_intent_chain`, which is about one order carried by successive intents):
+    `max_orders_per_day` counts every intent a trade posted (`seq`) less those the gateway refused before any order of it
+    left (`held_back`). The gateway's codes decide it, exact codes only, per kind (`intents.REFUSED_BEFORE_SEND`):
+    validation, id, arming, kill, latch, pause, time, quote and size refusals of an entry; `NO_TRADE` of an exit or
+    flatten; `NO_TRADE`, `NOT_OPEN` and `STOP_NOT_RAISED` of a protect. A broker refusal, `NOT_PLACED`, `SEND_FAILED`,
+    `EXIT_FAILED`, `JOURNAL_FAILURE`, `DUPLICATE_TERMS_DIFFER`, `OUTCOME_UNKNOWN`, `STOP_MOVE_*`, a passing refusal
+    (`BROKER_UNREADABLE`, `LEASE_*`, run again when re-posted), an unknown code, no code, and any re-post's answer still
+    count. Engine-side refusals are never posted and never counted. Posting stays bounded without the cap: one entry per
+    name per finished bar, `exits.protect_max_rerest` protects (or 60 s unprotected), one exit or flatten per
+    `exits.exit_resend_s`. There is no exit backstop on the count here: exits were never gated by it.
+17. **A restart neither tops up nor brings a name back**: a restart once entries could have run reuses the names the
+    session saved at its first arm (`<state>/names/<date>.json`), as the paper desk does from its #743, but adds no
+    `names.top_up` name, even when a kept name now fails its checks, so a root dropped under `levels_bars_quality` stays
+    out (the paper desk tops up again on a restart). A name the final pre-market read takes out after the open is removed
+    from the saved file too, and a file left with no name keeps the session without one.

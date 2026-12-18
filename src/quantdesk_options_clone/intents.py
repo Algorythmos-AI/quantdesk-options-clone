@@ -36,6 +36,120 @@ DNE_REASON: Final = "DNE_EXPIRY"
 PASSING_CODES: Final = frozenset({"BROKER_UNREADABLE", "EXIT_FAILED"})
 STOP_ALREADY_THERE: Final = frozenset({"STOP_NOT_RAISED"})
 
+# Refusals the gateway answers before any order of the intent reaches the broker (quantdesk-execution gateway.py `_submit`
+# up to `oms.open_trade` for an entry, `_manage` up to `move_stop`'s first send for a protect and up to the DNE
+# instruction for an exit or flatten; read at quantdesk-execution a6a63cf). Such an id sent nothing, so it does not count
+# toward the day's orders. Exact codes only: anything else (BROKER_REJECTED_*, NOT_PLACED, SEND_FAILED, EXIT_FAILED,
+# DUPLICATE_TERMS_DIFFER, OUTCOME_UNKNOWN, STOP_MOVE_*, JOURNAL_FAILURE and the lease codes, which the gateway may also give
+# for an error after the send, a code this list does not know, or no code at all) counts.
+_REFUSED_ON_ARRIVAL: Final = frozenset(
+    {
+        "NOT_JSON",
+        "NOT_AN_OBJECT",
+        "INTENT_INVALID",
+        "BODY_TOO_LARGE",
+        "ENGINE_NOT_AUTHENTICATED",
+        "ENGINE_UNKNOWN",
+        "ACCOUNT_REF_MISMATCH",
+        "INTENT_NOT_TODAY",
+        "ID_MALFORMED",
+        "ID_ENGINE_MISMATCH",
+        "ID_TERMS_MISMATCH",
+        "ID_NOT_CANONICAL",
+        "ID_BAD_ENGINE",
+        "ID_BAD_DATE",
+        "ID_BAD_LEG",
+        "ID_BAD_SEQ",
+    }
+)
+_ENTRY_GUARD: Final = frozenset(
+    {
+        # arming and the account
+        "NOT_ARMED",
+        "ARM_NOT_STARTED",
+        "ARM_EXPIRED",
+        "ARM_INVALID",
+        "ENV_MISMATCH",
+        "CLOCK_NAIVE",
+        "ACCOUNT_UNREADABLE",
+        "ACCOUNT_NOT_TRADABLE",
+        "ACCOUNT_FACTS_MISMATCH",
+        "ACCOUNT_MISMATCH",
+        "ACCOUNT_DENYLISTED",
+        "ACCOUNT_IS_PAPER",
+        "ACCOUNT_REF_NOT_ALLOWED",
+        "DISARMED_LATCH",
+        "DISARMED_JOURNAL_FAILURE",
+        "DISARMED_RECONCILE_MISMATCH",
+        "DISARMED_CLOCK_SKEW",
+        "DISARMED_ENTITLEMENT_LOST",
+        "DISARMED_CONTRACT_MISMATCH",
+        "DISARMED_ARM_SOURCE_UNREACHABLE",
+        "DISARMED_OWNER",
+        # pauses, kill and state
+        "ENTITLEMENT_LOST",
+        "PAGE_LOST",
+        "KILL_1",
+        "KILL_2",
+        "KILL_3",
+        "KILL_UNREADABLE",
+        "MARKET_WIDE_HALT",
+        "ENGINE_HEARTBEAT_LOST",
+        "LATCH_DAY",
+        "LATCH_WEEK",
+        "LATCH_CORRELATED",
+        "LATCH_ENGINE",
+        # standing latches: they stay until the owner removes the file, so refused entries must not use up the cap
+        "LATCH_UNPROTECTED",
+        "LATCH_STOP_SLIPPAGE",
+        "LEASE_NOT_HELD",
+        "RECONCILE_UNCLEAN",
+        "BROKER_VIEW_STALE",
+        "BROKER_CLOCK_STALE",
+        # time, quote and size
+        "CALENDAR_NOT_COVERED",
+        "MARKET_CLOSED",
+        "OUTSIDE_ENTRY_WINDOW",
+        "EXPIRY_NO_OPENINGS",
+        "QUOTE_MISSING",
+        "QUOTE_STALE",
+        "QUOTE_FUTURE_DATED",
+        "QUOTE_BEFORE_OPEN",
+        "QUOTE_FEED_NOT_ALLOWED",
+        "QUOTE_NOT_USABLE",
+        "QUOTE_CROSSED_OR_LOCKED",
+        "SPREAD_TOO_WIDE",
+        "PRICE_COLLAR",
+        "HALTED",
+        "SIZE_ZERO",
+        "MAX_POSITIONS",
+        "CONCENTRATION",
+        "ORDER_RATE",
+        "MARGIN_DEFICIT",
+        "MARGIN_UNREADABLE",
+        "ALREADY_HELD",
+        "ENTRY_WITHOUT_PROTECTION",
+        "ENTRY_STOP_NOT_BELOW",
+        "ENTRY_STOP_LIMIT_ABOVE_STOP",
+        "ENTRY_NOT_A_BUY",
+    }
+)
+REFUSED_BEFORE_SEND: Final = {
+    "entry": _REFUSED_ON_ARRIVAL | _ENTRY_GUARD,
+    # BROKER_UNREADABLE and LEASE_* are passing for these kinds: the same id is posted again and the gateway runs it then,
+    # so it may still send; the lease is also checked after an exit's do-not-exercise instruction may have gone out
+    "protect": _REFUSED_ON_ARRIVAL | {"NO_TRADE", "NOT_OPEN", "STOP_NOT_RAISED"},
+    "exit": _REFUSED_ON_ARRIVAL | {"NO_TRADE"},
+    "flatten": _REFUSED_ON_ARRIVAL | {"NO_TRADE"},
+}
+
+
+def refused_before_send(kind: str, codes: tuple[str, ...]) -> bool:
+    """True when a refusal of an intent of `kind` with these codes sent nothing towards the broker. Every code must be
+    one the gateway gives before sending; no code, or any code not listed, is taken as sent (fail closed)."""
+    allowed = REFUSED_BEFORE_SEND.get(kind, frozenset())
+    return bool(codes) and all(c in allowed for c in codes)
+
 
 class GatewayError(RuntimeError):
     """The gateway could not be asked, or answered something this client cannot read."""
