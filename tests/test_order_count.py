@@ -308,3 +308,17 @@ def test_a_restart_after_a_fill_within_the_cap_or_one_over_it_on_another_day_doe
     g.r.store.save(p)
     g2 = _restart(tmp_path, g)
     assert "fill-over-cap" not in g2.r.off
+
+
+def test_no_code_that_may_follow_a_send_is_ever_listed_as_refused_before_send() -> None:
+    """The invariant behind the count: a code the gateway can give after a broker call, or that it runs again on a
+    re-post, must never be read as "nothing was sent". One such code in the list would let real orders escape
+    `max_orders_per_day`."""
+    never = {"JOURNAL_FAILURE", "SEND_FAILED", "NOT_PLACED", "OUTCOME_UNKNOWN", "DUPLICATE_TERMS_DIFFER", "RATE_BUDGET"}
+    for kind, codes in it.REFUSED_BEFORE_SEND.items():
+        assert not codes & never, kind
+        assert not any(c.startswith(("BROKER_REJECTED", "STOP_MOVE_")) for c in codes), kind
+    for kind in ("protect", "exit", "flatten"):  # the gateway runs these again when the same intent is re-posted
+        codes = it.REFUSED_BEFORE_SEND[kind]
+        assert not codes & {"BROKER_UNREADABLE", "EXIT_FAILED"}, kind
+        assert not any(c.startswith("LEASE_") for c in codes), kind

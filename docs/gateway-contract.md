@@ -18,6 +18,16 @@ a later second than the last.
 | 401 `REPLAYED` or `UNAUTHENTICATED` | never final: re-post, signed at a later second. |
 | 503 `OUTCOME_UNKNOWN` (an entry) or `UPSTREAM_UNAVAILABLE` | unknown outcome: the same entry is re-posted later, whatever the hour, and no new entry for the same idea is made. 200 `duplicate` once it works; 422 if it never took. |
 
+Refused before send (the day's order count, `intents.REFUSED_BEFORE_SEND`): the engine does not count toward
+`max_orders_per_day` an intent refused with only these codes, so the gateway must return them only on paths where
+nothing of that intent has gone to the broker. For every kind: the arrival codes (body, authentication, id, intent
+validation, session date, account ref). For an entry, also the arming, disarm, kill, latch, pause, lease-held, time,
+quote, size and entry stop and side codes of the guard, all checked before the order is placed. For a protect,
+`NO_TRADE`, `NOT_OPEN` and `STOP_NOT_RAISED`; for an exit or flatten, `NO_TRADE`. A code given after a broker call,
+or one the gateway runs again on a re-post (`BROKER_UNREADABLE`, `EXIT_FAILED`, `LEASE_*` on a reducing kind), is
+counted. Moving one of the listed checks after the send is a change to this contract (checked against execution at
+`a6a63cf`).
+
 Refusal codes the engine may see (logged, none is a disarm): `ENTITLEMENT_LOST`, `PAGE_LOST` (entries paused by themselves),
 `BROKER_REJECTED_<status>`, `NOT_PLACED`, `NO_TRADE`, `EXIT_FAILED`, `NOT_OPEN`, `STOP_MOVE_REFUSED`, `NO_SUCH_INTENT`,
 `NO_WORKING_ENTRY`, `CANCEL_NOT_SENT`, `SELL_REFUSED_REPEATEDLY`, and the arming, kill, latch, quote, size and id families.
