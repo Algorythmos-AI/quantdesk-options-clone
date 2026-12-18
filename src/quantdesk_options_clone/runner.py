@@ -483,10 +483,11 @@ class Runner:
         the standing names, topped up from `names.top_up` in order until at least `names.min_names` can be traded."""
         cfg_n = self.cfg["names"]
         cap = int(cfg_n["max_names"])
-        # A restart (this session already journaled its names) once entries could have run (the first entry time has
-        # passed, or a plan exists today) keeps the names the session chose; before that it chooses afresh, as a first
-        # arm does. A first arm that starts late has no names record yet and chooses as usual.
-        restart = self.journal.has_event("names", self.day, NEW_YORK) and (
+        # A restart (this session already journaled its names, or saved them: a names record whose write failed must
+        # not turn a restart into a first arm) once entries could have run (the first entry time has passed, or a plan
+        # exists today) keeps the names the session chose; before that it chooses afresh, as a first arm does. A first
+        # arm that starts late has neither yet and chooses as usual.
+        restart = (self.journal.has_event("names", self.day, NEW_YORK) or self.names_path().exists()) and (
             self.now() >= self.ck.first_entry or bool(self.today())
         )
         chosen = self.chosen_names() if restart else None

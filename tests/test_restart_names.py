@@ -74,6 +74,16 @@ def test_a_restart_once_entries_could_run_keeps_the_names_the_first_arm_chose(tm
     assert dt.datetime.fromisoformat(saved["saved_at"]) == sc.at("09:25", 2)
 
 
+def test_a_restart_whose_names_record_was_never_journaled_still_keeps_the_saved_names(tmp_path: Path) -> None:
+    g, _ = _rig(tmp_path, "09:25")
+    g.r.arm()
+    chose = sorted(g.r.names)
+    again, reads = _rig(tmp_path, "11:00", focus=("NVDA",))
+    again.r.journal.has_event = lambda *a, **k: False  # type: ignore[method-assign]  # the first arm's record was lost
+    again.r.arm()
+    assert sorted(again.r.names) == chose and reads == []
+
+
 def test_a_restart_before_the_first_entry_time_with_a_plan_today_keeps_the_names(tmp_path: Path) -> None:
     g, _ = _rig(tmp_path, "09:25")
     g.r.arm()
