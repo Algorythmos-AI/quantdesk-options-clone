@@ -124,15 +124,37 @@ Not decision fields. Where QD-DEC-0001 registers the behaviour as a decision cha
 11. **Not ported**: the research arms and their virtual book (a shadow book may not ship), the dashboard documents, the
     paper/orders/role switches, the options-level check (the gateway's), the dry run. `scripts/gen_bs_vectors.py`, the
     long-option helpers and the paper desk's review statistics are not ported; `review.py` is new and only counts.
-12. **Runner evidence gap**: the paper desk's runner suites (about 1,500 lines driving a simulated broker: the session, the
-    OMS, arm retry, decisions, final bars) are not carried, so there is no ported evidence that the session loop's behaviour is
-    identical beyond `tests/test_runner_*.py`, which re-state the named rules against the test doubles.
+12. **Runner suites**: the paper desk's runner suites are carried in `tests/ported/` against a scripted market and a
+    paper gateway (`world.py`): `test_options_clone_session.py` (40), `test_options_clone_arm_retry.py` (8),
+    `test_options_clone_oms.py` (25), `test_options_clone_decisions.py` (10) and `test_options_clone_final_bars.py` (8),
+    adapted where a code above says the engine differs. The world reads the gateway's replies through the engine's own
+    parsers and fills by rule; it does not validate intent shapes, and an exit it does not fill stays working, so the
+    in-session resend one collar wider is covered by `tests/test_runner_more.py`
+    (`test_an_exit_that_ended_unfilled_is_replaced_one_collar_wider`), not by these suites. The gateway's intent record
+    carries no fill time, so the engine dates a fill when it reads it (up to one poll late; the time stop runs from
+    there). One test, a broken log stream at arm, is a strict xfail (a suspected gap: `connect_at_arm` prints unguarded,
+    so arm raises; the session job still manages exits but sets entries off for the day: a gateway back at the 09:26
+    retry leaves entries off all day with no page, only an `arm_error` line, and one still down is paged at 09:26
+    instead of after retries until 09:58). **Unregistered**: the log line for a gateway failure at arm carries the
+    error's class only, where the paper desk logged its text. The fill-over-cap latch had no suite test at the base and
+    is tested in `tests/test_runner_fill_cap.py`. Not carried:
+    - the dashboard documents and the published-document check: not ported (item 11);
+    - the paper/orders/role switches, the paper lock and the account's keys: not ported (item 11);
+    - the options-level check at arm: the gateway's (item 11);
+    - the feed-guard and consolidated-tape tests: market-data's (item 14); the unreachable-feed twins are carried;
+    - the shared account's hand positions and stray-order reconcile: the gateway owns the account (`unknown_position_refusal`);
+    - the resting target, the stop accepted or refused at the broker, the cancel-then-sell exit, the late cancel, the
+      target filling as the exit fires and an unsent exit resent under a new id: `option_resting_stop`, `collared_exit`
+      (an exit whose outcome is unknown is posted again under its own id);
+    - the exit guard (a sell larger than the lot, exits past twice the order cap): the engine sends its own lots only and
+      has no exit backstop; **unregistered** until a record says the gateway's limits stand in for it;
+    - the nearest-expiry trial label of the review statistics: not ported (item 11).
 13. **Replay limits**: `OptionsCloneDecider` has no fills, so it derives no open position, loss latch, pause after a loss
     or cooldown itself: the blocks the runner held come in with the plan (`state_blocks`), and a bar without one is
     decided as if free to enter. A bar is decided at its end plus 15 s, an upper bound on production's decision instant,
     so quote-age refusals and the `quote_max_age` label are timing-sensitive (see `docs/replay-inputs.md`, which also
     says when each decision-change label is written).
-14. **Tests not carried**: the runner tests that drive a simulated broker, the dry-run, shadow-role, site, scorecard,
+14. **Tests not carried**: the runner tests item 12 lists, the dry-run, shadow-role, site, scorecard,
     records, edition and replication tests, the universe-frequency script test, the host-unit tests of the selection job and
     the require-feed tests (the guard they test is market-data's now). The tests that remain are in `tests/ported/`.
 15. **Entry limit on the gateway's option grid** (finding 23): the paper desk sent the ask plus 2% to the cent. The
