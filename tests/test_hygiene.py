@@ -91,12 +91,24 @@ def test_no_record_id_of_the_paper_desk_in_the_source_or_config(repo_root: Path)
     assert bad == []
 
 
-def test_every_ported_file_carries_the_header(repo_root: Path) -> None:
-    head = re.compile(r"# Ported from trading-lab-research@96b66c09 (src|config|tests)/\S+[^;]*; changes: .+")
+def _listed_sources(repo_root: Path) -> set[str]:
+    lines = (repo_root / "config" / "PORTED.txt").read_text(encoding="utf-8").splitlines()
+    return {m.group(1) for line in lines if (m := re.fullmatch(r"source ([0-9a-f]{8}) \d{4}-\d{2}-\d{2}: .+", line))}
+
+
+def test_ported_txt_lists_the_base_of_the_port(repo_root: Path) -> None:
+    assert "96b66c09" in _listed_sources(repo_root)
+
+
+def test_every_ported_file_carries_the_header_naming_a_listed_lab_commit(repo_root: Path) -> None:
+    head = re.compile(r"# Ported from trading-lab-research@([0-9a-f]{8}) (src|config|tests)/\S+[^;]*; changes: .+")
+    sources = _listed_sources(repo_root)
     ported = [p for p in (repo_root / "src").rglob("*.py") if "Ported from" in p.read_text(encoding="utf-8")]
     assert ported
     for p in ported:
-        assert head.fullmatch(p.read_text(encoding="utf-8").splitlines()[0]), p.name
+        m = head.fullmatch(p.read_text(encoding="utf-8").splitlines()[0])
+        assert m, p.name
+        assert m.group(1) in sources, f"{p.name} names {m.group(1)}, which config/PORTED.txt does not list"
 
 
 def test_src_never_names_a_feed_or_a_broker_host(repo_root: Path) -> None:

@@ -1,1 +1,6 @@
+# Lab commits this repository ports from. A ported file's first line names one of them: the newest lab commit whose
+# change the file carries. 96b66c09 (2026-11-28) is the base of the port; a later commit is listed here, with the lab
+# pull request it came from, by the pull request that ports it. tests/test_hygiene.py refuses a header naming a commit
+# that is not listed.
+source 96b66c09 2026-11-28: the base of the port
 config/events/macro_events.csv: ported from trading-lab-research@96b66c09 config/events/macro_events.csv; changes: none to the rows (a header line is not allowed in this file, so the provenance is stated here)
