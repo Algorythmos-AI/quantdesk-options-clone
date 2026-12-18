@@ -2,7 +2,7 @@
 
 Each difference is listed under the code of QD-DEC-0001 that explains it. A difference with no registered code is listed as
 **unregistered**: it needs a record accepted before a golden replay may call it an execution difference. A difference in a
-decision field fails a replay whatever it is called, so the unregistered decision-field ones are marked.
+decision field fails a replay whatever it is called (QD-DEC-0001 rule 2): a decision-change code only labels it.
 
 ## Registered codes
 
@@ -39,7 +39,7 @@ decision field fails a replay whatever it is called, so the unregistered decisio
   only "may enter" word the engine reads.
 - `feeds.quote_stale_flat_s: 60` is replaced by the blocking `feeds.quote_max_age_s: 5` (the config refuses more than 5):
   an option quote older than 5 s is not an entry candidate (`stale-quote`) and not a bid for an exit.
-- A quote stamped ahead of the clock by more than 2 s is never fresh (#725); the paper desk's bid read counted its negative
+- A quote stamped ahead of the clock by more than 2 s is never fresh (#725; decision change `future_dated_quote`); the paper desk's bid read counted its negative
   age as fresh.
 
 ### `levels_bars_quality`
@@ -59,7 +59,7 @@ decision field fails a replay whatever it is called, so the unregistered decisio
   before 15:00 (the gateway's sweep runs 14:55); every forced close of such a contract carries `DNE_EXPIRY`. Other days keep
   flatten 15:10 and the 15:20 check.
 - The session's calendar and half day come from the broker's calendar (core `Calendar`); a day outside it is refused. The
-  paper desk's table is kept only to order the daily bars, and a disagreement with the broker's calendar turns entries off.
+  paper desk's table is kept only to order the daily bars, and a disagreement with the broker's calendar turns entries off (decision change `calendar_mismatch_off`).
 
 ### `unknown_position_refusal`
 - A stock position, or any position the gateway calls unknown, at arm turns entries off and pages. The flat check also
@@ -69,35 +69,42 @@ decision field fails a replay whatever it is called, so the unregistered decisio
 - `oto_stop_leg`, `standalone_stop_after_partial`: stock behaviours. `buying_power_sizing`: the engine asks for one contract;
   the gateway may size down. A partly filled entry opens with the filled quantity once the gateway has ended the remainder.
 
-## Unregistered (a record is needed before they count as execution differences)
+## Decision changes registered in QD-DEC-0001
 
-Decision fields. **A golden replay will report these as failures**: QD-DEC-0001 rule 2 says a code never excuses a decision
-field, and the paper desk's reference traces were produced without these gates. They pass only if the reference traces are
-recorded under the same rules, or a new record moves them out of the decision fields:
-1. **Shock pause**: `gates.shock_pause_min` (10) was configured and never read. After a bar whose range is over
-   `shock_bar_atr` ATRs, no entry in that name for 10 minutes. Derived from the bars alone.
-2. **Halt pause**: `gates.halt_pause_min` (10) was configured and never read. No entry in a halted name, a name whose halt
-   state cannot be read, or one that resumed less than 10 minutes ago.
-3. **Expiry-day entry cutoff** and the **5 s quote age** and `usable` flag: they flip `enter` and `reason` on a bar, so they
-   are decision-field differences whatever execution note the trace attaches.
-4. **Malformed event rows fail closed** (#725): a macro row for today with an unreadable time or policy, or a date no reader
-   can place, closes the day (`macro-malformed`); an earnings row for the name with an unreadable date closes the name.
+Items 1 to 4 were listed here as unregistered until QD-DEC-0001's decision-change list was accepted (quantdesk-research
+#17, 2026-12-16). Each now has a code, given with the item. They are still decision fields: **a golden replay reports a
+difference they cause as a failure** (QD-DEC-0001 rule 2; QD-EXP-0002 passes only 20 of 20 identical sessions). The code
+labels the difference, so the parity report counts it as `excused` and the owner sees how many decisions changed on
+purpose; the session still fails, because the paper desk's reference traces were recorded without these gates. The decider names the codes `shock_pause`, `halt_pause`, `expiry_cutoff`,
+`quote_max_age` and `macro_row_fail_closed` in its trace when undoing one alters the bar (`decide.DECISION_CHANGE_CODES`,
+`docs/replay-inputs.md`); `usable_flag` and `future_dated_quote` are registered but the decider does not name them.
+1. **Shock pause** (`shock_pause`): `gates.shock_pause_min` (10) was configured and never read. After a bar whose
+   range is over `shock_bar_atr` ATRs, no entry in that name for 10 minutes. Derived from the bars alone.
+2. **Halt pause** (`halt_pause`): `gates.halt_pause_min` (10) was configured and never read. No entry in a halted
+   name, a name whose halt state cannot be read, or one that resumed less than 10 minutes ago.
+3. **Expiry-day entry cutoff** (`expiry_cutoff`) and the **5 s quote age** (`quote_max_age`) and `usable` flag
+   (`usable_flag`): they flip `enter` and `reason` on a bar, so they are decision-field differences whatever execution note the trace attaches.
+4. **Malformed event rows fail closed** (#725; `macro_row_fail_closed`): a macro row for today with an unreadable
+   time or policy, or a date no reader can place, closes the day (`macro-malformed`); an earnings row for the name with an unreadable date closes the name.
    `events.load_rows` refuses a whole file with one bad row and the session keeps entries off.
 
-Not decision fields:
+## Unregistered (a record is needed before they count as execution differences)
+
+Not decision fields. Where QD-DEC-0001 registers the behaviour as a decision change, its code is given with the item.
 5. **Pages** go through the api's internal relay (the engine has no egress; core `Alerts.for_relay`), one page per key and New
    York day (the date is in the key, as nothing resolves a key). No dead-man ping is sent from the engine.
-5a. **Clock skew**: `feeds.max_skew_s` (2) was configured and never read. Local clock against the broker's (market-data
-   `/calendar`); over it, or unreadable, entries are off until it is back inside (checked every 30 s, never a latch).
+5a. **Clock skew** (decision change `skew_enforced`): `feeds.max_skew_s` (2) was configured and never read. Local
+   clock against the broker's (market-data `/calendar`); over it, or unreadable, entries are off until it is back inside
+   (checked every 30 s, never a latch).
 6. **The chain-broken gate** reads core's ledger verification: the engine's own journal at arm, and the gateway's
    `ledger_ok`. The paper desk read a flag file written by a backup job. Every journal line is chained and fsynced; a failed
-   write stops entries (H4) and exits go on.
+   write stops entries (H4; decision change `journal_fail_closed`) and exits go on.
 7. **Kill files**: the root `KILL` and `var/options/KILL` reads are gone (execution owns the kill states, #709); a local
    `entries_off` file turns entries off.
 8. **The flat check** reads the gateway's `/reconcile` (see `docs/gateway-contract.md`).
 9. **Data and focus** come from market-data and quantdesk-api; no request names a feed; the pipeline jobs record the stamp
    market-data gave. One chain read per finished bar (the paper desk re-read it for each signal).
-10. **Entry stop level** is 25% under the entry limit (the fill is not known when the intent is sent); the software stop rule
+10. **Entry stop level** (decision change `entry_stop_level`) is 25% under the entry limit (the fill is not known when the intent is sent); the software stop rule
     still uses 25% under the fill. The two differ by at most the 2% entry buffer, or one grid tick when the buffer
     reaches no grid price (item 15). The stop goes out to the cent and the gateway rests it rounded up
     onto the grid (1.12 rests at 1.15).
