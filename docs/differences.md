@@ -96,6 +96,17 @@ Not decision fields. Where QD-DEC-0001 registers the behaviour as a decision cha
 5a. **Clock skew** (decision change `skew_enforced`): `feeds.max_skew_s` (2) was configured and never read. Local
    clock against the broker's (market-data `/calendar`); over it, or unreadable, entries are off until it is back inside
    (checked every 30 s, never a latch).
+5a. **Clock skew**: `feeds.max_skew_s` (2) was configured and never read. Local clock against the broker's (market-data
+   `/calendar`); over it, or unreadable, entries are off until it is back inside (checked every 30 s, never a latch).
+5b. **A restart neither tops up nor brings a name back**: a restart (this session's `names` record is already in the
+    journal) once entries could have run reuses the names the session saved at its first arm (`<state>/names/<date>.json`),
+    as the paper desk does from its #743, but adds no `names.top_up` name, even when a kept name now fails its checks, so
+    a root dropped under `levels_bars_quality` stays out (the paper desk tops up again on a restart). A name the final
+    pre-market read takes out after the open is removed from the saved file too, and a file left with no name keeps the
+    session without one. A saved file that is missing or cannot be used keeps entries off for the day and pages (the
+    paper desk chooses afresh); open plans are still managed, and their roots' bars are read even when the root is no
+    longer a name. It is listed as not a decision field because a replay decides one session as a pure function, so a
+    restart cannot appear in one.
 6. **The chain-broken gate** reads core's ledger verification: the engine's own journal at arm, and the gateway's
    `ledger_ok`. The paper desk read a flag file written by a backup job. Every journal line is chained and fsynced; a failed
    write stops entries (H4; decision change `journal_fail_closed`) and exits go on.
@@ -179,3 +190,8 @@ Not decision fields. Where QD-DEC-0001 registers the behaviour as a decision cha
     count. Engine-side refusals are never posted and never counted. Posting stays bounded without the cap: one entry per
     name per finished bar, `exits.protect_max_rerest` protects (or 60 s unprotected), one exit or flatten per
     `exits.exit_resend_s`. There is no exit backstop on the count here: exits were never gated by it.
+17. **A restart neither tops up nor brings a name back**: a restart once entries could have run reuses the names the
+    session saved at its first arm (`<state>/names/<date>.json`), as the paper desk does from its #743, but adds no
+    `names.top_up` name, even when a kept name now fails its checks, so a root dropped under `levels_bars_quality` stays
+    out (the paper desk tops up again on a restart). A name the final pre-market read takes out after the open is removed
+    from the saved file too, and a file left with no name keeps the session without one.
