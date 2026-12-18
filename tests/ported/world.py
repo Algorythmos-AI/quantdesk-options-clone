@@ -288,20 +288,61 @@ class PaperGateway:
                 if self.pos.get(doc["occ"], 0) > 0:
                     self._fill(r, b)
 
-    # -- what the engine reads
-    def status(self, intent_id):
+    # -- what the engine reads: the gateway's reply bodies (docs/gateway-contract.md, execution's engine API), read
+    # through the engine's own parsers (intents.parse_status, parse_state), as HttpGateway reads them
+    def _leg(self, r: dict[str, Any], kind: str, state: str, qty: int, px: float | None) -> dict[str, Any]:
+        broker = {"working": "new", "filled": "filled", "cancelled": "canceled", "expired": "expired"}.get(state, "new")
+        return {
+            "client_order_id": f"{r['doc']['intent_id']}-{kind[0]}0",
+            "broker_order_id": None,
+            "kind": kind,
+            "state": "sent" if state == "working" else state,
+            "broker_status": broker,
+            "qty": int(r["doc"]["qty"]),
+            "filled_qty": qty,
+            "avg_price": px,
+        }
+
+    def body(self, intent_id: str) -> dict[str, Any] | None:
         r = self.rec.get(intent_id)
         if r is None:
-            return it.IntentStatus(intent_id, "unknown")
-        pv = it.ProtectionView()
-        if r["doc"]["kind"] == "entry":
+            return None  # a 404: never "not placed" (C1)
+        doc, kind = r["doc"], r["doc"]["kind"]
+        out: dict[str, Any] = {"intent_id": intent_id, "kind": kind, "status": "accepted", "codes": []}
+        if kind == "entry":
             s = r["stop"]
-            pv = (
-                it.ProtectionView("filled", s["qty"], s["px"], s["at"])
-                if s["state"] == "filled"
-                else it.ProtectionView(s["state"])
+            legs = [self._leg(r, "entry", r["state"], r["filled"], r["px"])]
+            if r["filled"]:
+                stop_state = {"resting": "oto_leg", "filled": "filled", "none": "cancelled"}[s["state"]]
+                legs.append(
+                    self._leg(r, "protect", stop_state, s.get("qty", 0) if s["state"] == "filled" else 0, s.get("px"))
+                )
+                legs[-1]["state"] = stop_state
+            state = (
+                ("open" if self.pos.get(doc["occ"], 0) > 0 else "closed")
+                if r["filled"]
+                else {"working": "entering", "expired": "aborted", "cancelled": "aborted"}[r["state"]]
             )
-        return it.IntentStatus(intent_id, r["state"], r["filled"], r["px"], r["at"], "", pv, (), "accepted")
+            return {**out, "state": state, "filled_qty": r["filled"], "avg_entry": r["px"], "legs": legs}
+        if kind == "cancel":
+            return {**out, "state": "done", "filled_qty": 0, "legs": []}
+        leg_kind = "protect" if kind == "protect" else "exit"
+        live = r["state"] == "working"
+        return {
+            **out,
+            "state": "working" if live else "done",
+            "filled_qty": r["filled"],
+            "legs": [self._leg(r, leg_kind, r["state"], r["filled"], r["px"])],
+        }
+
+    def status(self, intent_id):
+        body = self.body(intent_id)
+        if body is None:
+            return it.IntentStatus(intent_id, "unknown")
+        protected = None
+        if body["kind"] == "entry" and body["state"] in ("open", "exiting"):
+            protected = any(p.protected and p.intent_id == intent_id for p in self.account().positions)
+        return it.parse_status(intent_id, body, protected)
 
     def resting(self, occ: str) -> bool:
         for r in self.rec.values():
@@ -312,17 +353,53 @@ class PaperGateway:
                 return True
         return False
 
-    def account(self):
-        if self.account_fn is not None:
-            self.account_fn()
-        mine = [  # no mark: execution's account carries none (intents.parse_state)
-            it.HeldPosition(occ, q, "option", None, True, self.resting(occ), self.entry_of(occ))
+    def state_body(self) -> dict[str, Any]:
+        mine = [
+            {
+                "intent_id": self.entry_of(occ),
+                "asset_class": "option",
+                "symbol": occ[:3],
+                "occ": occ,
+                "qty": q,
+                "protected_at_broker": self.resting(occ),
+            }
             for occ, q in self.pos.items()
             if q
         ]
-        return it.AccountView(
-            self.m.now, self.armed, self.ok, self.ledger_ok, (*mine, *self.other), tuple(self.unknown), self.kill_state
-        )
+        other = [
+            {
+                "intent_id": x.intent_id,
+                "asset_class": x.asset_class,
+                "symbol": x.symbol,
+                "occ": x.symbol,
+                "qty": x.qty,
+                "protected_at_broker": x.protected,
+            }
+            for x in self.other
+        ]
+        return {
+            "as_of": self.m.now.isoformat(),
+            "engine": "options_clone",
+            "armed": self.armed,
+            "kill_state": self.kill_state,
+            "entries_off_codes": [],
+            "ledger_ok": self.ledger_ok,
+            "positions": [*mine, *other],
+            "reconcile": self.reconcile_body(),
+        }
+
+    def reconcile_body(self) -> dict[str, Any]:
+        clean = self.ok and not self.unknown
+        return {
+            "clean": clean,
+            "codes": list(self.unknown) or ([] if clean else ["RECONCILE_MISMATCH"]),
+            "as_of": self.m.now.isoformat(),
+        }
+
+    def account(self):
+        if self.account_fn is not None:
+            self.account_fn()
+        return it.parse_state(self.state_body())
 
     def entry_of(self, occ: str) -> str:
         return next((i for i, r in self.rec.items() if r["doc"]["kind"] == "entry" and r["doc"]["occ"] == occ), "")
@@ -330,7 +407,8 @@ class PaperGateway:
     def reconcile(self):
         if self.account_fn is not None:
             self.account_fn()
-        return it.Reconcile(self.ok, () if self.ok else ("RECONCILE_MISMATCH",))
+        b = self.reconcile_body()
+        return it.Reconcile(b["clean"], tuple(b["codes"]))
 
     def heartbeat(self):
         return True

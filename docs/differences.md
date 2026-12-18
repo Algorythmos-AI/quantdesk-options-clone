@@ -107,10 +107,17 @@ Not decision fields:
 12. **Runner suites**: the paper desk's runner suites are carried in `tests/ported/` against a scripted market and a
     paper gateway (`world.py`): `test_options_clone_session.py` (40), `test_options_clone_arm_retry.py` (8),
     `test_options_clone_oms.py` (25), `test_options_clone_decisions.py` (10) and `test_options_clone_final_bars.py` (8),
-    adapted where a code above says the engine differs; one, a broken log stream at arm, is a strict xfail (a suspected
-    gap: `connect_at_arm` prints unguarded, so arm raises; the session job still manages exits but keeps entries off for
-    the day without the retry). The fill-over-cap latch had no suite test at the base and is tested in
-    `tests/test_runner_fill_cap.py`. Not carried:
+    adapted where a code above says the engine differs. The world reads the gateway's replies through the engine's own
+    parsers and fills by rule; it does not validate intent shapes, and an exit it does not fill stays working, so the
+    in-session resend one collar wider is covered by `tests/test_runner_more.py`
+    (`test_an_exit_that_ended_unfilled_is_replaced_one_collar_wider`), not by these suites. The gateway's intent record
+    carries no fill time, so the engine dates a fill when it reads it (up to one poll late; the time stop runs from
+    there). One test, a broken log stream at arm, is a strict xfail (a suspected gap: `connect_at_arm` prints unguarded,
+    so arm raises; the session job still manages exits but sets entries off for the day: a gateway back at the 09:26
+    retry leaves entries off all day with no page, only an `arm_error` line, and one still down is paged at 09:26
+    instead of after retries until 09:58). **Unregistered**: the log line for a gateway failure at arm carries the
+    error's class only, where the paper desk logged its text. The fill-over-cap latch had no suite test at the base and
+    is tested in `tests/test_runner_fill_cap.py`. Not carried:
     - the dashboard documents and the published-document check: not ported (item 11);
     - the paper/orders/role switches, the paper lock and the account's keys: not ported (item 11);
     - the options-level check at arm: the gateway's (item 11);

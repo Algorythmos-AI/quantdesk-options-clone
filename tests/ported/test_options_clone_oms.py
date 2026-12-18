@@ -42,6 +42,8 @@ def plan(n: int = 1, limit: float = 1.00) -> OptionPlan:
     )
 
 
+# Every status carries no fill time, as intents.parse_status reads the gateway's record: the book dates a fill when it
+# reads it.
 class Gateway(d.FakeGateway):
     """The recording gateway, plus what the plan file held at the moment each intent left."""
 
@@ -72,7 +74,7 @@ def make(tmp_path: Path, **ctx_kw):
 
 
 def filled(g, iid: str, px: float, qty: int = 1, protection: str = "resting") -> None:
-    g.statuses[iid] = it.IntentStatus(iid, "filled", qty, px, NOW.isoformat(), "", it.ProtectionView(protection))
+    g.statuses[iid] = it.IntentStatus(iid, "filled", qty, px, None, "", it.ProtectionView(protection))
 
 
 def opened(tmp_path: Path, **kw):
@@ -205,7 +207,7 @@ def test_a_stop_whose_send_never_arrived_is_rested_again(tmp_path):
 def test_a_resting_stop_that_fills_on_its_own_closes_the_trade(tmp_path):
     g, b, _, _, p = opened(tmp_path)
     g.statuses[p.entry_id] = it.IntentStatus(
-        p.entry_id, "filled", 1, 1.00, NOW.isoformat(), "", it.ProtectionView("filled", 1, 0.75, NOW.isoformat())
+        p.entry_id, "filled", 1, 1.00, None, "", it.ProtectionView("filled", 1, 0.75, None)
     )
     b.sync_open(p)
     assert p.state == "closed" and p.exit_reason == "broker-stop" and p.pnl(0.03) == pytest.approx(-25.06)
@@ -219,7 +221,7 @@ def test_the_daily_order_cap_stops_entries_but_never_an_exit(tmp_path):
     assert b.exit_now(p, "chart", 0.80, 1, False) is False
     assert g.kinds() == ["entry", "exit"]
     xid = p.exit_ids[-1]
-    g.statuses[xid] = it.IntentStatus(xid, "filled", 1, 0.80, NOW.isoformat())
+    g.statuses[xid] = it.IntentStatus(xid, "filled", 1, 0.80, None)
     assert b.exit_now(p, "chart", 0.80, 1, False) is True and p.state == "closed"
     q = plan(n=2)
     b.enter(q, NOW + dt.timedelta(minutes=2), NOW)
@@ -235,7 +237,7 @@ def test_an_exit_with_a_lost_response_is_resolved_before_another_is_sent(tmp_pat
     # C1: the gateway has not heard of it: the same exit is posted again, unchanged, never a new one
     assert b.exit_now(p, "chart", 0.85, 1, False) is False
     assert [s["intent_id"] for s in g.sent[1:]] == [first, first]
-    g.statuses[first] = it.IntentStatus(first, "filled", 1, 0.85, NOW.isoformat())
+    g.statuses[first] = it.IntentStatus(first, "filled", 1, 0.85, None)
     assert b.exit_now(p, "chart", 0.85, 1, False) is True and p.exit_ids == [first] and p.exit_fill == 0.85
 
 
@@ -249,7 +251,7 @@ def test_an_exit_still_working_is_read_never_replaced(tmp_path):
         clock.advance(60)
         assert b.exit_now(p, "chart", 0.70, 1, False) is False
     assert p.exit_ids == [first] and g.kinds() == ["entry", "exit"]
-    g.statuses[first] = it.IntentStatus(first, "filled", 1, 0.88, NOW.isoformat())
+    g.statuses[first] = it.IntentStatus(first, "filled", 1, 0.88, None)
     assert b.exit_now(p, "chart", 0.70, 1, False) is True and p.exit_fill == 0.88
 
 
@@ -282,8 +284,9 @@ def test_a_restart_mid_entry_resumes_from_disk(tmp_path):
 
 def test_a_trade_is_booked_exactly_once_and_an_unfilled_entry_never(tmp_path):
     g, b, _, _, p = opened(tmp_path)
+    # a stop filling at 1.50 over a 1.00 fill cannot happen; it only keeps the paper desk's numbers (a resting target)
     g.statuses[p.entry_id] = it.IntentStatus(
-        p.entry_id, "filled", 1, 1.00, NOW.isoformat(), "", it.ProtectionView("filled", 1, 1.50, NOW.isoformat())
+        p.entry_id, "filled", 1, 1.00, None, "", it.ProtectionView("filled", 1, 1.50, None)
     )
     b.sync_open(p)
     rows: list[dict] = []

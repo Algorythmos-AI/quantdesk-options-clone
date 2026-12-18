@@ -83,12 +83,14 @@ def test_the_premium_stop_at_minus_25_percent(world):
 def test_the_time_stop_five_minutes_in(world):
     r, p = entered(world)
     world["m"].bid_fn = lambda t: 1.39
-    run_until(r, world["m"], world["b"], at("10:30", 50))  # the fill was at 10:26:00
-    assert p.state == "open"
+    # The broker filled at 10:26:00, but the gateway's intent record carries no fill time (intents.parse_status passes
+    # none), so the engine dates the fill when it reads it, at the next poll (10:26:10): the five minutes run from there.
     run_until(r, world["m"], world["b"], at("10:31", 0))
-    assert p.state == "exiting" and p.exit_reason == "time"  # sent at 10:31:00
-    # collared_exit: an exit is read by its own id, so the fill is booked at the next poll (intent_book.exit_now)
+    assert p.filled_at == at("10:26", 10).isoformat() and p.state == "open"
     run_until(r, world["m"], world["b"], at("10:31", 10))
+    assert p.state == "exiting" and p.exit_reason == "time"  # sent at 10:31:10
+    # collared_exit: an exit is read by its own id, so the fill is booked at the next poll (intent_book.exit_now)
+    run_until(r, world["m"], world["b"], at("10:31", 20))
     assert p.state == "closed" and p.exit_reason == "time"
 
 
@@ -496,7 +498,10 @@ def test_gateway_unreachable_at_arm_writes_its_log_line_before_the_page(world, c
     ((key, msg, log_then),) = [s for s in seen if s[0].startswith("options-clone:arm-gateway")]
     assert '"event": "gateway_unreachable_at_arm"' in log_then and '"error": "GatewayError"' in log_then
     assert "GatewayError" in msg and "503" not in msg and "SPY" not in msg and "https" not in msg
-    assert "503" not in log_then and "https" not in log_then
+    # The paper desk's log carried the failure's text. Here the log line carries the error's class only (runner
+    # connect_at_arm), so no symbol, price or host reaches it: AGENTS.md rule 10 covers pages, and item 12 lists this
+    # as unregistered for logs.
+    assert "503" not in log_then and "https" not in log_then and "SPY" not in log_then
 
 
 class _Broken:
@@ -511,8 +516,9 @@ class _Broken:
     strict=True,
     raises=BrokenPipeError,
     reason="suspected port gap: runner.connect_at_arm prints its log line unguarded, so a broken log stream raises "
-    "out of arm; the session job catches it and manages exits, but sets entries off for the day and the retry "
-    "until 09:58 is lost (the paper desk's runner kept retrying and paged)",
+    "out of arm. The session job catches it and manages exits but sets off['arm'] for the day: if the gateway is back "
+    "at the 09:26 retry, entries stay off all day with no page (only an arm_error journal line); if it stays down, the "
+    "arm-gateway page goes at 09:26 instead of after retries until 09:58. The paper desk's runner retried and paged.",
 )
 def test_a_broken_log_stream_at_arm_still_sends_the_page(world, monkeypatch):
     """A log stream that is closed or broken is no reason for arm to stop: the failure is still retried and paged. The

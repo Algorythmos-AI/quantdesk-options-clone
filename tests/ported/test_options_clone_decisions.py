@@ -150,7 +150,7 @@ def test_a_fault_in_the_decision_log_never_costs_the_entry(world, monkeypatch):
         raise KeyError("x")
 
     monkeypatch.setattr(decide, "refusal", broken)
-    run_until(r, world.m, world.b, at("10:26", 20))
+    run_until(r, world.m, world.b, at("10:26", 10))
     (p,) = r.today()
     assert p.state == "open"
     (s,) = signal_row(world)["signals"]
