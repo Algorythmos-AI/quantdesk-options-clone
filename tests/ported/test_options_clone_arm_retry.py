@@ -1,7 +1,7 @@
 # Ported from trading-lab-research@96b66c09 tests/unit/test_options_clone_arm_retry.py; changes: the gateway part of arm replaces the broker part, the scripted world of tests/ported/world.py, record ids removed, the options-level test not carried
-"""A failure at arm is tried again until 09:58: the gateway part or the levels part, once a minute, exits managed
-meanwhile, plans never re-read or re-booked; still failing at 09:58, one page and entries stay off for the day. Same
-scripted market and paper gateway as the session tests."""
+"""Retrying what failed at arm. Whichever part failed (reaching the gateway, or reading the levels) is tried once a
+minute up to 09:58 while open trades keep being managed; plans are loaded once only. If it has not come back by then, a
+single page goes out and no entry is taken that day. Runs in the session tests' scripted world."""
 
 from __future__ import annotations
 

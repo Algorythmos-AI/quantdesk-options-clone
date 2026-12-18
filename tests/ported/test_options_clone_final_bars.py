@@ -1,7 +1,7 @@
 # Ported from trading-lab-research@96b66c09 tests/unit/test_options_clone_final_bars.py; changes: the scripted world of tests/ported/world.py, decisions read from the state folder, record ids removed
-"""The options clone judges only finished 2-minute bars: a bucket whose second minute market-data has not delivered yet
-waits for it, up to `runner.LAST_MINUTE_GRACE`, and a bar whose close changes after it was judged is journaled as
-`bar_revised`. Same scripted market and paper gateway as the session tests."""
+"""Only complete 2-minute bars are judged. A bar still missing its second minute is held for up to
+`runner.LAST_MINUTE_GRACE`; if its close later changes after the judgement, one `bar_revised` line records it. Runs in the
+session tests' scripted world."""
 
 from __future__ import annotations
 

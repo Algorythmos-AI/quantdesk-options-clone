@@ -315,9 +315,8 @@ class PaperGateway:
     def account(self):
         if self.account_fn is not None:
             self.account_fn()
-        b = self.m.bid_fn(self.m.now)
-        mine = [
-            it.HeldPosition(occ, q, "option", b, True, self.resting(occ), self.entry_of(occ))
+        mine = [  # no mark: execution's account carries none (intents.parse_state)
+            it.HeldPosition(occ, q, "option", None, True, self.resting(occ), self.entry_of(occ))
             for occ, q in self.pos.items()
             if q
         ]

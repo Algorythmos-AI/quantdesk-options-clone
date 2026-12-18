@@ -289,7 +289,7 @@ def test_no_top_up_when_enough_focus_names_trade(world):
 
 
 def test_qqq_is_traded_every_session_beside_the_focus_names(world):
-    """The standing name comes after the focus names, is not a top-up, and is journaled as standing."""
+    """QQQ is added after whatever the focus supplies, counted as standing rather than as a top-up."""
     rows = daily_rows(PREV)
     m = world["m"]
     m.daily = lambda symbols, start, end: {s: rows for s in symbols}
@@ -510,12 +510,13 @@ class _Broken:
 @pytest.mark.xfail(
     strict=True,
     raises=BrokenPipeError,
-    reason="suspected port gap: runner.connect_at_arm prints its log line unguarded, so a broken log stream ends arm "
-    "before the exit-managing loop; the paper desk's runner kept going and paged",
+    reason="suspected port gap: runner.connect_at_arm prints its log line unguarded, so a broken log stream raises "
+    "out of arm; the session job catches it and manages exits, but sets entries off for the day and the retry "
+    "until 09:58 is lost (the paper desk's runner kept retrying and paged)",
 )
 def test_a_broken_log_stream_at_arm_still_sends_the_page(world, monkeypatch):
-    """EPIPE or a closed log stream must not skip the page or end the run before the exit-managing loop. The paper
-    desk logged to stderr; this engine logs one JSON line per event to stdout."""
+    """A log stream that is closed or broken is no reason for arm to stop: the failure is still retried and paged. The
+    engine writes its log lines to stdout (the journal already ignores a broken stream there)."""
     r = world["make"]()
     world["m"].now = at("09:25")
     sent = []
@@ -552,14 +553,19 @@ def test_market_data_unreachable_at_arm_turns_entries_off_and_is_paged_once_at_t
 
 
 def test_market_data_unreachable_with_a_trade_open_still_manages_the_exit(world):
-    """Mid-trade, the tape and the quote cannot be read: the tape reads as stalled and the bid falls back to the
-    gateway's mark, so the exit rules still run and the trade is closed."""
+    """Mid-trade, the tape and the quote cannot be read, so the exit rules still run and the trade is closed. The paper
+    desk fell back to the broker's mark and closed it as a stalled feed; execution's account carries no mark
+    (intents.parse_state), so here no price is left at all and the trade goes out blind, on the last price it saw, with
+    the wider collar (collared_exit)."""
     r, p = entered(world)
     before = len(world.rows)
-    world["m"].down = True
     world["m"].bid_fn = lambda t: 1.45
+    run_until(r, world["m"], world["b"], at("10:26", 30))
+    world["m"].down = True
     run_until(r, world["m"], world["b"], at("10:40"))
-    assert p.state == "closed" and p.exit_reason == "stock-feed-stalled"
+    assert p.state == "closed" and p.exit_reason == "blind"
+    (x,) = [s for s in world["b"].sent if s["kind"] == "exit"]
+    assert x["reason_code"] == "EXIT_BLIND" and x["order"]["limit_price"] == pytest.approx(1.30)  # 1.45 less 10 %
     assert world["b"].pos[p.symbol] == 0
     assert len(world["b"].buys()) == 1  # no entry after it
     after = [x["event"] for x in world.rows[before:]]
@@ -583,8 +589,8 @@ def _premarket_rows() -> list[dict]:
 
 
 def test_the_premarket_range_is_read_again_after_the_open_and_is_final(world):
-    """The clone arms at 09:25 with the range so far; after 09:30 it reads 04:00 to 09:30 once and replaces both marks.
-    The other marks are untouched, and the read happens once."""
+    """Arm sees only part of the 04:00 to 09:30 range. One read after the open replaces the two pre-market marks with the
+    whole range's; every other mark stays as it was, and there is no second read."""
     m, calls = world["m"], []
     rth = m.minutes
 
@@ -625,8 +631,8 @@ def test_a_name_with_no_premarket_bar_loses_both_marks_and_the_journal_says_so(w
 
 
 def test_no_entry_is_looked_for_until_the_premarket_range_has_been_read(world):
-    """A failed read is a failed data read: it is tried again every poll, the retest that would have been entered at
-    10:26 is not, one page goes out, and exits are not touched. Once the read succeeds, entries are looked for again."""
+    """While the full pre-market read keeps failing, every poll tries it again, the 10:26 retest is not taken and a
+    single page says why. The first read that works lets entries be looked for again."""
     m, down = world["m"], [True]
     rth = m.minutes
 
@@ -652,8 +658,8 @@ def test_no_entry_is_looked_for_until_the_premarket_range_has_been_read(world):
 
 
 def test_a_settle_delay_holds_back_only_the_newest_minute(world):
-    """With `feeds.bar_settle_s` set, a minute bar is used only that long after its minute ends. At 0, the committed
-    value, nothing is held back."""
+    """`feeds.bar_settle_s` delays the use of each minute bar by that many seconds after the minute closes; the committed
+    0 delays none."""
     m = world["m"]
     r = world["make"]()
     m.now = at("09:25")
@@ -668,8 +674,8 @@ def test_a_settle_delay_holds_back_only_the_newest_minute(world):
 
 # ---------------------------------------------------------------- the desk's names
 def test_a_focus_name_the_desk_does_not_hold_is_never_fetched_planned_or_traded(world):
-    """The clone trades the desk's names only. A focus name the desk does not hold is left out before the cap, never
-    fetched, and journaled as `off_desk`."""
+    """Only the desk's names are traded: a focus name outside the desk list is removed before the cap, its bars are never
+    asked for, and the names line lists it under `off_desk`."""
     rows = daily_rows(PREV)
     m = world["m"]
     asked: list[str] = []

@@ -108,15 +108,17 @@ Not decision fields:
     paper gateway (`world.py`): `test_options_clone_session.py` (40), `test_options_clone_arm_retry.py` (8),
     `test_options_clone_oms.py` (25), `test_options_clone_decisions.py` (10) and `test_options_clone_final_bars.py` (8),
     adapted where a code above says the engine differs; one, a broken log stream at arm, is a strict xfail (a suspected
-    gap: `connect_at_arm` prints unguarded). The fill-over-cap latch had no suite test at the base and is tested in
+    gap: `connect_at_arm` prints unguarded, so arm raises; the session job still manages exits but keeps entries off for
+    the day without the retry). The fill-over-cap latch had no suite test at the base and is tested in
     `tests/test_runner_fill_cap.py`. Not carried:
     - the dashboard documents and the published-document check: not ported (item 11);
     - the paper/orders/role switches, the paper lock and the account's keys: not ported (item 11);
     - the options-level check at arm: the gateway's (item 11);
     - the feed-guard and consolidated-tape tests: market-data's (item 14); the unreachable-feed twins are carried;
     - the shared account's hand positions and stray-order reconcile: the gateway owns the account (`unknown_position_refusal`);
-    - the resting target, the cancel-then-sell exit, the late cancel and the target filling as the exit fires:
-      `option_resting_stop`, `collared_exit`;
+    - the resting target, the stop accepted or refused at the broker, the cancel-then-sell exit, the late cancel, the
+      target filling as the exit fires and an unsent exit resent under a new id: `option_resting_stop`, `collared_exit`
+      (an exit whose outcome is unknown is posted again under its own id);
     - the exit guard (a sell larger than the lot, exits past twice the order cap): the engine sends its own lots only and
       has no exit backstop; **unregistered** until a record says the gateway's limits stand in for it;
     - the nearest-expiry trial label of the review statistics: not ported (item 11).
