@@ -1,4 +1,4 @@
-# Ported from trading-lab-research@96b66c09 src/wt/live/runner_o.py (run, reset_latch); changes: no mode or role switches, keys and the broker are gone, the gateway and market-data are reached over HTTP, pages through the api relay, no dead-man ping, the owner's latch reset stays
+# Ported from trading-lab-research@cde6f7ae src/wt/live/runner_o.py (run, reset_latch); changes: no mode or role switches, keys and the broker are gone, the gateway and market-data are reached over HTTP, pages through the api relay, no dead-man ping, the owner's latch reset stays; the calendar page keys carry the session date
 """The production session job: `python -m quantdesk_options_clone session` (jobs.yaml: 09:00 New York).
 
 Exits 0 on a day with no session, and on a finished session; 2 when it could not start (configuration, calendar, pages);
@@ -178,7 +178,12 @@ def run(
                 log("calendar_read_failed", attempt=attempt + 1, error=e.__class__.__name__)
                 time.sleep(CONNECT_WAIT_S)
         if calendar is None:
-            pager.fire("options-clone:calendar", "Options clone could not read the calendar", "Five tries failed.", 5)
+            pager.fire(
+                f"options-clone:calendar:{day.isoformat()}",
+                "Options clone could not read the calendar",
+                "Five tries failed.",
+                5,
+            )
             pager.close()
             return 2
         try:
@@ -188,7 +193,10 @@ def run(
                 return 0
         except CalendarError:
             pager.fire(
-                "options-clone:calendar", "Options clone: the calendar does not cover today", "Entries are off.", 5
+                f"options-clone:calendar:{day.isoformat()}",
+                "Options clone: the calendar does not cover today",
+                "Entries are off.",
+                5,
             )
             pager.close()
             return 2

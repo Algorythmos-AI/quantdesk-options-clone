@@ -99,6 +99,11 @@ Not decision fields. Where QD-DEC-0001 registers the behaviour as a decision cha
 5a. **Clock skew** (decision change `skew_enforced`): `feeds.max_skew_s` (2) was configured and never read. Local
    clock against the broker's (market-data `/calendar`); over it, or unreadable, entries are off until it is back inside
    (checked every 30 s, never a latch).
+   York day (the date is in the key, as nothing resolves a key; exit-failed is keyed per trade). No dead-man ping is sent
+   from the engine. There is no page spool of the engine's own: each entry and exit page writes a journal `page` row
+   before it is raised, and after arm (and once a gateway that was down at arm is back) the runner sends, once, today's
+   entry and exit pages that have no row: a restart between a fill or a close and its page, or a fill or close the
+   restart's reconcile found. Such a page says it is late and gives the time of the fill or close (HH:MM ET).
 5a. **Clock skew**: `feeds.max_skew_s` (2) was configured and never read. Local clock against the broker's (market-data
    `/calendar`); over it, or unreadable, entries are off until it is back inside (checked every 30 s, never a latch).
 5b. **A restart neither tops up nor brings a name back**: a restart (this session's `names` record is already in the

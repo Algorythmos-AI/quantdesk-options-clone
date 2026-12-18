@@ -170,10 +170,12 @@ class Pages:
 
     def __init__(self) -> None:
         self.fired: list[tuple[str, str]] = []
+        self.texts: list[tuple[str, str, str, int]] = []  # every page as fired: key, title, message, priority
         self.lost = False
 
     def fire(self, key: str, title: str, msg: str, prio: int = 4) -> None:
         self.fired.append((key, title))
+        self.texts.append((key, title, msg, prio))
 
     def check(self) -> None:
         if self.lost:
