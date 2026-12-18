@@ -5,7 +5,8 @@ time by registered rules and sells it the same day. **It holds no key, talks to 
 reads market data and the day's focus names, decides, and posts order intents to the execution gateway.
 
 Data class: RESTRICTED. Nothing from the paper desk's specs, knowledge base, hypothesis or decision prose is copied; code
-and numbers are ported from `trading-lab-research@96b66c09` and every ported file says so on its first line.
+and numbers are ported from `trading-lab-research@96b66c09`, plus the later lab fixes listed in `config/PORTED.txt`;
+every ported file names its lab commit on its first line.
 
 ## What is in it
 
