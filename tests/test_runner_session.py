@@ -186,7 +186,7 @@ def test_758_a_mark_that_has_not_moved_is_not_made_fresh_by_a_quote_with_no_bid(
     assert p.exit_reason == "blind" and g.gw.kinds() == ["exit"]
     s = g.gw.sent[0]
     assert s["reason_code"] == "EXIT_BLIND" and s["order"]["type"] == "limit"
-    assert s["order"]["limit_price"] < 1.41 * 0.95  # priced on the last known price, with the blind collar
+    assert s["order"]["limit_price"] == it.collared_limit(1.41, 10.0)  # the last known price, with the blind collar
 
 
 def test_758_a_stale_bid_under_the_stop_is_not_hidden_by_a_higher_mark(tmp_path: Path) -> None:
@@ -205,6 +205,7 @@ def test_758_a_stale_bid_above_a_standing_mark_neither_arms_breakeven_nor_takes_
     g = Rig(tmp_path)
     g.minute_rows("11:00")
     p = g.open_plan()  # filled at 1.5: breakeven arms at 1.875, the target is 2.25
+    # A guard against a wrong fix (take the newer price): it passes on the code before #758 too, which preferred the mark.
     _with_mark(g, p, 1.40)
     _poll(g, 0, 1.40, 1.0)
     _poll(g, 100, 2.30, 30.0)  # past fresh, above the target, newer than the mark
@@ -216,6 +217,7 @@ def test_758_a_future_dated_bid_is_not_a_price_and_does_not_make_a_mark_fresh(tm
     g = Rig(tmp_path)
     g.minute_rows("11:00")
     p = g.open_plan()
+    # A guard against the paper desk's form, which would weigh this bid at a negative age; the code before #758 passes.
     _with_mark(g, p, 1.41)
     _poll(g, 0, 1.41, 1.0)
     g.clock.advance(100)
