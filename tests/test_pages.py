@@ -18,6 +18,7 @@ from quantdesk_core.sanitise import is_page_safe, scrub
 from quantdesk_options_clone import intents as it
 from quantdesk_options_clone import runner as runner_mod
 from quantdesk_options_clone.journal import Journal
+from quantdesk_options_clone.limits import KINDS as LATCH_KINDS
 from quantdesk_options_clone.plan import OptionPlan
 from quantdesk_options_clone.regime import NEW_YORK
 from tests import doubles as d
@@ -26,6 +27,7 @@ from tests.rig import Rig
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "quantdesk_options_clone"
 SESSION = d.DAY.isoformat()
+API_KEY_MAX = 64  # quantdesk-api alerts_relay: `scrub(req.key)[:64]`
 PLANTED = (sc.OCC, "SPY", "1.52", "0.88", "1.10", "123456789")  # contract, root, prices, an account-like number
 
 
@@ -40,7 +42,7 @@ def restart(tmp_path: Path, before: Rig, hhmm: str = "11:00") -> Rig:
 
 
 def pages_of(g: Rig, kind: str, p: OptionPlan) -> list[tuple[str, str, str, int]]:
-    return [x for x in g.pages.texts if x[0] == f"options-clone:{kind}-{p.trade_id}"]
+    return [x for x in g.pages.texts if x[0] == f"options-clone-{kind}-{runner_mod.trade_key(p.trade_id)}"]
 
 
 def page_rows(g: Rig) -> list[dict[str, Any]]:
@@ -62,6 +64,12 @@ def saved_entering(g: Rig) -> OptionPlan:
     g.gw.positions = []
     g.r.store.save(p)
     return p
+
+
+def wire(key: str) -> str:
+    """The key the api dedupes on: core's relay client sends `scrub(key)[:KEY_MAX]`; quantdesk-api's alerts_relay
+    scrubs it again, keeps 64 characters and prefixes `engine:` before its once-per-key-per-day rule."""
+    return "engine:" + (scrub(scrub(key)[:KEY_MAX])[:API_KEY_MAX] or "page")
 
 
 def assert_clean(text: str) -> None:
@@ -200,10 +208,137 @@ def test_only_todays_trades_are_caught_up(tmp_path: Path) -> None:
     g.r.store.save(p)
     g2 = restart(tmp_path, g)
     g2.r.arm()
-    assert not any(k.startswith("options-clone:entry-") for k, *_ in g2.pages.texts)
+    assert not any(k.startswith("options-clone-entry-") for k, *_ in g2.pages.texts)
+
+
+def test_a_page_raised_then_stopped_before_its_row_goes_again_after_a_restart(tmp_path: Path) -> None:
+    """The page first, then the row: a stop between the two leaves no row, so the restart sends the page again."""
+    g = Rig(tmp_path)
+    p = saved_open(g)
+
+    def killed(*_a: Any, **_k: Any) -> None:
+        raise SystemExit  # the process ends inside the page call
+
+    g.r.pager = type("Dying", (), {"fire": staticmethod(killed)})()
+    with pytest.raises(SystemExit):
+        g.r.entry_page(p)
+    assert page_rows(g) == []  # no row for a page that may never have been queued
+    g2 = restart(tmp_path, g)
+    g2.r.arm()
+    assert len(pages_of(g2, "entry", p)) == 1
+
+
+def test_a_row_that_could_not_be_written_resends_under_the_same_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The page went out and its row failed: the restart sends it again, under the same wire key, which the api's
+    once-per-day rule suppresses: no loss, and no second page on the phone."""
+    g = Rig(tmp_path)
+    p = saved_open(g)
+    write = g.r.write
+    monkeypatch.setattr(g.r, "write", lambda event, **kw: False if event == "page" else write(event, **kw))
+    g.r.entry_page(p)
+    ((first, *_),) = pages_of(g, "entry", p)
+    assert page_rows(g) == []
+    g2 = restart(tmp_path, g)
+    g2.r.arm()
+    ((again, _, msg, _),) = pages_of(g2, "entry", p)
+    assert wire(again) == wire(first) and msg.endswith(runner_mod.LATE)
+
+
+def test_a_page_the_full_queue_dropped_writes_no_row_and_goes_after_a_restart(tmp_path: Path) -> None:
+    g = Rig(tmp_path)
+    p = saved_open(g)
+    g.pages.full = True
+    g.r.entry_page(p)
+    assert g.pages.dropped == 1 and page_rows(g) == []
+    assert [x["key"] for x in ledger.read(g.journal.path) if x["event"] == "page_dropped"] == [f"entry-{p.trade_id}"]
+    g2 = restart(tmp_path, g)
+    g2.r.arm()
+    assert len(pages_of(g2, "entry", p)) == 1
+
+
+def test_one_bad_plan_does_not_stop_the_catch_up_of_the_next(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    g = Rig(tmp_path)
+    a = g.open_plan(n=1)
+    b = g.open_plan(n=2)
+    for p in (a, b):
+        g.r.store.save(p)
+    g2 = restart(tmp_path, g)
+    page = g2.r.entry_page
+
+    def entry_page(p: OptionPlan, late: bool = False) -> None:
+        if p.trade_id == a.trade_id:
+            raise RuntimeError("x")
+        page(p, late)
+
+    monkeypatch.setattr(g2.r, "entry_page", entry_page)
+    g2.r.arm()
+    assert pages_of(g2, "entry", a) == [] and len(pages_of(g2, "entry", b)) == 1
+    faults = [x for x in ledger.read(g2.journal.path) if x["event"] == "page_catch_up_fault"]
+    assert [(f["trade_id"], f["error"]) for f in faults] == [(a.trade_id, "RuntimeError")]
+    assert all(sc.OCC not in str(f) for f in faults)
 
 
 # ---- keys ---------------------------------------------------------------------------------------------------------
+TRADES = ("2026-12-02-O-1", "2026-12-02-O-2", "2026-12-02-O-12", "2026-12-02-O-123")
+
+
+def _keys(node: ast.AST, kinds: dict[str, list[str]]) -> list[str]:
+    """Every key `node` can make: a session date, a trade key of TRADES, a latch kind, a trade page kind."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return [node.value]
+    if isinstance(node, ast.JoinedStr):
+        return ["".join(c) for c in itertools.product(*[_keys(v, kinds) for v in node.values])]
+    if isinstance(node, ast.FormattedValue):
+        return _keys(node.value, kinds)
+    text = ast.unparse(node)
+    if text in ("self.session", "day.isoformat()"):
+        return [SESSION]
+    if text == "trade_key(p.trade_id)":
+        return [runner_mod.trade_key(t) for t in TRADES]
+    if text == "latched":
+        return list(LATCH_KINDS)
+    if text == "KEY_PREFIX":
+        return [runner_mod.KEY_PREFIX]
+    if text in kinds:
+        return kinds[text]
+    raise AssertionError(f"a key part this test cannot place: {text}")
+
+
+def wire_keys() -> dict[str, str]:
+    """Every key the runner and the session job can fire, to the key the api dedupes on."""
+    sites = page_sites()
+    kinds = {"kind": [ast.literal_eval(c.args[0]) for _, k, _, c, _ in sites if k == "trade_page"]}
+    out: dict[str, str] = {}
+    for _, kind, recv, call, fn in sites:
+        if kind == "critical" or (fn is not None and fn.name in ("fire", "raw_fire", "page", "critical")):
+            continue  # the wrappers' own calls: the keys their callers give are read at the callers
+        if kind == "trade_page":
+            continue  # its raw_fire is the site
+        keys = _keys(call.args[0], kinds)
+        if kind == "page" or (kind == "fire" and recv == "self"):
+            keys = [f"{runner_mod.KEY_PREFIX}{k}-{SESSION}" for k in keys]  # Runner.fire's own form
+        for k in keys:
+            out[k] = wire(k)
+    return out
+
+
+def test_every_key_reaches_the_api_distinct_stable_and_without_placeholders() -> None:
+    keys = wire_keys()
+    assert len(keys) >= 30
+    for k, w in keys.items():
+        assert "(" not in w, f"{k} reaches the api as {w}"  # no (sym), (id), (n): the scrubber left it whole
+        assert w == "engine:" + k and len(k) <= API_KEY_MAX, k  # unchanged and never cut
+        assert wire(w.removeprefix("engine:")) == w  # stable
+    assert len(set(keys.values())) == len(keys)  # every kind, latch and trade distinct
+    latched = [w for k, w in keys.items() if "latched-" in k]
+    assert len(latched) == len(LATCH_KINDS) == 3
+    for kind in ("entry", "exit", "exit-failed", "protect-failed"):
+        per_trade = {w for k, w in keys.items() if k.startswith(f"options-clone-{kind}-2026")}
+        assert len(per_trade) == len(TRADES), kind
+
+
 def test_exit_failed_is_keyed_per_trade_never_by_the_contract(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     g = Rig(tmp_path)
     a = g.open_plan(n=1)
@@ -213,10 +348,9 @@ def test_exit_failed_is_keyed_per_trade_never_by_the_contract(tmp_path: Path, mo
         p.exit_ids = ["x1", "x2", "x3"]
         g.r.exit(p, "premium", g.clock.t, 0.9)
     keys = [k for k, *_ in g.pages.texts if "exit-failed" in k]
-    assert keys == [f"options-clone:exit-failed-{p.trade_id}:{SESSION}" for p in (a, b)]
+    assert keys == [f"options-clone-exit-failed-{SESSION}-trade-{n}" for n in (1, 2)]
     assert all(sc.OCC not in k and "SPY" not in k for k in keys)
-    wire = [scrub(k)[:KEY_MAX] for k in keys]  # what core sends: the key scrubbed and cut
-    assert len(set(wire)) == 2 and all(len(scrub(k)) <= KEY_MAX for k in keys)
+    assert len({wire(k) for k in keys}) == 2
     g.r.exit(a, "premium", g.clock.t, 0.9)  # still stuck: paged once per trade
     assert len([k for k, *_ in g.pages.texts if "exit-failed" in k]) == 2
 
@@ -228,7 +362,7 @@ def test_problem_keys_carry_the_session_date(tmp_path: Path) -> None:
     g.r.quote_ages = [(g.clock.t, 30.0)] * 5
     g.r.check_feed_fit()
     keys = [k for k, *_ in g.pages.texts]
-    assert keys == [f"options-clone:clock-skew:{SESSION}", f"options-clone:feed-unfit:{SESSION}"]
+    assert keys == [f"options-clone-clock-skew-{SESSION}", f"options-clone-feed-unfit-{SESSION}"]
 
 
 # ---- every page text ----------------------------------------------------------------------------------------------
@@ -242,7 +376,7 @@ GUARD_SAMPLES = {
     "day": [SESSION],
     "code": ["PAGE_LOST"],
 }
-PAGE_CALLS = {"page", "fire", "raw_fire", "critical"}  # the runner's page wrappers and core's Pager.fire
+PAGE_CALLS = {"page", "fire", "raw_fire", "critical", "trade_page"}  # the runner's page wrappers and core's Pager.fire
 RECEIVERS = {"self", "self.pager", "pager", "r"}
 PASS_THROUGH = "x"  # a wrapper's own parameter: what its callers pass is checked at their call
 
@@ -317,7 +451,12 @@ def page_texts() -> list[tuple[str, str]]:
     """(where, text) for every title and message the page calls can make."""
     out = []
     for where, kind, _, call, fn in page_sites():
-        nodes = [call.args[0]] if kind == "critical" else [call.args[1], call.args[2]]  # critical(why): the message
+        if kind == "critical":  # critical(why): the message
+            nodes = [call.args[0]]
+        elif kind == "trade_page":  # trade_page(kind, plan, title, message, ...)
+            nodes = [call.args[2], call.args[3]]
+        else:
+            nodes = [call.args[1], call.args[2]]
         for node in nodes:
             try:
                 out += [(where, t) for t in _render(node, fn)]
@@ -347,8 +486,8 @@ def test_core_s_scrubber_leaves_every_page_text_as_written() -> None:
 def test_the_wrapped_keys_are_dated_or_per_trade() -> None:
     checked = 0
     for where, kind, recv, call, fn in page_sites():
-        if kind in ("page", "critical") or (kind == "fire" and recv == "self"):
-            continue  # self.page and self.fire add the session date themselves
+        if kind in ("page", "critical", "trade_page") or (kind == "fire" and recv == "self"):
+            continue  # self.page and self.fire add the session date; trade_page's own raw_fire is read
         key = ast.unparse(call.args[0])
         if fn is not None and key in {a.arg for a in fn.args.args}:
             continue  # the wrapper's own parameter

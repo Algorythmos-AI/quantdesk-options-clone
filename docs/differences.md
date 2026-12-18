@@ -104,6 +104,17 @@ Not decision fields. Where QD-DEC-0001 registers the behaviour as a decision cha
    before it is raised, and after arm (and once a gateway that was down at arm is back) the runner sends, once, today's
    entry and exit pages that have no row: a restart between a fill or a close and its page, or a fill or close the
    restart's reconcile found. Such a page says it is late and gives the time of the fill or close (HH:MM ET).
+   York day (the date is in the key, as nothing resolves a key; exit-failed is keyed per trade). Keys are joined with `-`
+   (`options-clone-latched-day-<date>`, `options-clone-exit-failed-<date>-trade-<n>`) so the scrubber the api runs on
+   every key leaves them whole and distinct. No dead-man ping is sent from the engine. There is no page spool of the
+   engine's own and no SIGTERM drain: each entry and exit page is raised, then writes a journal `page` row, so a row
+   means "queued", not "delivered"; a page the pager's full queue dropped writes none. After arm (and once a gateway that
+   was down at arm is back) the runner sends, once, today's entry and exit pages that have no row: a restart between a
+   fill or a close and its page, or a fill or close the restart's reconcile found. Such a page says it is late, gives the
+   time of the fill or close (HH:MM ET), and goes under the original's key, so the api's once-per-day rule suppresses it
+   if the original did go out. Older than this change: a close the reconcile at arm finds gets no `lot-taken-by-hand`
+   page when unresolved and no name cooldown from `finish`, and a prior day's plan the reconcile closes is booked at the
+   next session.
 5a. **Clock skew**: `feeds.max_skew_s` (2) was configured and never read. Local clock against the broker's (market-data
    `/calendar`); over it, or unreadable, entries are off until it is back inside (checked every 30 s, never a latch).
 5b. **A restart neither tops up nor brings a name back**: a restart (this session's `names` record is already in the

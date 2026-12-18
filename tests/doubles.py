@@ -172,8 +172,13 @@ class Pages:
         self.fired: list[tuple[str, str]] = []
         self.texts: list[tuple[str, str, str, int]] = []  # every page as fired: key, title, message, priority
         self.lost = False
+        self.dropped = 0  # core's count of pages a full queue dropped
+        self.full = False  # the queue is full: the next pages are dropped
 
     def fire(self, key: str, title: str, msg: str, prio: int = 4) -> None:
+        if self.full:
+            self.dropped += 1
+            return
         self.fired.append((key, title))
         self.texts.append((key, title, msg, prio))
 
@@ -183,7 +188,13 @@ class Pages:
             raise PageLostError()
 
     def keys(self) -> list[str]:
-        return [k.rsplit(":", 1)[0] if k[-10:-6].isdigit() and k[-3] == "-" else k for k, _ in self.fired]
+        """The keys as `options-clone:<name>`, without a trailing session date."""
+        out = []
+        for k, _ in self.fired:
+            if k[-10:-6].isdigit() and k[-3] == "-" and k[-11] in ":-":
+                k = k[:-11]
+            out.append(k.replace("options-clone-", "options-clone:", 1))
+        return out
 
 
 def snapshot(bid: float, ask: float, at: dt.datetime, delta: float = 0.5, vol: float = 9000) -> dict[str, Any]:

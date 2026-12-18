@@ -179,7 +179,7 @@ def run(
                 time.sleep(CONNECT_WAIT_S)
         if calendar is None:
             pager.fire(
-                f"options-clone:calendar:{day.isoformat()}",
+                f"options-clone-calendar-{day.isoformat()}",
                 "Options clone could not read the calendar",
                 "Five tries failed.",
                 5,
@@ -193,7 +193,7 @@ def run(
                 return 0
         except CalendarError:
             pager.fire(
-                f"options-clone:calendar:{day.isoformat()}",
+                f"options-clone-calendar-{day.isoformat()}",
                 "Options clone: the calendar does not cover today",
                 "Entries are off.",
                 5,
