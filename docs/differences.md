@@ -132,10 +132,9 @@ Not decision fields. Where QD-DEC-0001 registers the behaviour as a decision cha
     in-session resend one collar wider is covered by `tests/test_runner_more.py`
     (`test_an_exit_that_ended_unfilled_is_replaced_one_collar_wider`), not by these suites. The gateway's intent record
     carries no fill time, so the engine dates a fill when it reads it (up to one poll late; the time stop runs from
-    there). One test, a broken log stream at arm, is a strict xfail (a suspected gap: `connect_at_arm` prints unguarded,
-    so arm raises; the session job still manages exits but sets entries off for the day: a gateway back at the 09:26
-    retry leaves entries off all day with no page, only an `arm_error` line, and one still down is paged at 09:26
-    instead of after retries until 09:58). **Unregistered**: the log line for a gateway failure at arm carries the
+    there). A broken log stream at arm was a gap these suites found (`connect_at_arm` printed unguarded, so arm raised and
+    the session job set entries off for the day, with no page if the gateway came back at the 09:26 retry); the
+    runner's line and the session job's `log` now drop a broken stream as the journal does, and the test passes. **Unregistered**: the log line for a gateway failure at arm carries the
     error's class only, where the paper desk logged its text. The fill-over-cap latch had no suite test at the base and
     is tested in `tests/test_runner_fill_cap.py`. Not carried:
     - the dashboard documents and the published-document check: not ported (item 11);
