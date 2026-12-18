@@ -41,6 +41,9 @@ decision field fails a replay whatever it is called (QD-DEC-0001 rule 2): a deci
   an option quote older than 5 s is not an entry candidate (`stale-quote`) and not a bid for an exit.
 - A quote stamped ahead of the clock by more than 2 s is never fresh (#725; decision change `future_dated_quote`); the paper desk's bid read counted its negative
   age as fresh.
+- A quote stamped ahead of the clock by more than 2 s is never fresh (#725); the paper desk's bid read counted its negative
+  age as fresh. Nor is its bid weighed against the position mark when no bid is fresh: the paper desk's #758 form (the
+  lower of bid and mark, aged by the newer) would count it, with its negative age.
 
 ### `levels_bars_quality`
 - Decision change (QD-DEC-0001, registered in quantdesk-research #3). A root whose daily bars or pre-market minutes carry

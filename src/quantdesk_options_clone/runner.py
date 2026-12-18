@@ -1,4 +1,4 @@
-# Ported from trading-lab-research@8f999d6d src/wt/live/runner_o.py; changes: decision logic moved to decide.py, every broker call is an intent (intent_book.py), data from market-data, focus and edition from quantdesk-api, the flat check reads the gateway's reconcile answer, the kill-file reads become a local entries_off file, the chain-broken flag reads core's ledger verification, blocking quote age, halt and shock pauses, clock skew and expiry-day rules enforced, research arms and dashboard publishing not ported; the day's order count leaves out intents refused before sending; a restart reuses the session's saved names (no top-up) and rebuilds loss cooldowns
+# Ported from trading-lab-research@25611366 src/wt/live/runner_o.py; changes: decision logic moved to decide.py, every broker call is an intent (intent_book.py), data from market-data, focus and edition from quantdesk-api, the flat check reads the gateway's reconcile answer, the kill-file reads become a local entries_off file, the chain-broken flag reads core's ledger verification, blocking quote age, halt and shock pauses, clock skew and expiry-day rules enforced, research arms and dashboard publishing not ported; the day's order count leaves out intents refused before sending; a restart reuses the session's saved names (no top-up) and rebuilds loss cooldowns; the exit bid ages only a price and takes the lower of bid and mark, a future-dated bid not counted
 """The options clone's session loop: one same-day or nearest-expiry call or put at a time, by the registered rules.
 
 One session, from arm (09:25 New York) to the close. Every 10 seconds it reads the account from the gateway, the stock bars
@@ -1023,9 +1023,9 @@ class Runner:
 
     def bid(self, p: OptionPlan, now: dt.datetime) -> tuple[float | None, float | None]:
         """The price a seller gets now, and its age in seconds: the live quote's bid when fresh (not older than
-        `feeds.quote_max_age_s`, not stamped ahead of the clock: #725), else the gateway's position mark when it moved
-        recently, else the latest quote's bid with its real age (the paper desk's order: fresh bid, mark, stale bid). The
-        age is what decides `blind` (`feeds.blind_exit_s`), so a quote a few seconds past fresh never closes a trade."""
+        `feeds.quote_max_age_s`, not stamped ahead of the clock: #725), else the lower of the latest quote's bid and the
+        gateway's position mark, aged by the newer of the two. The age is what decides `blind` (`feeds.blind_exit_s`), so
+        a quote a few seconds past fresh never closes a trade."""
         try:
             raw = self.data.quotes([p.symbol])
         except DataError:
@@ -1036,16 +1036,20 @@ class Runner:
             self.quote_ages.append((now, age))
             if q.fresh(now, float(self.cfg["feeds"]["quote_max_age_s"])):
                 return q.bid, max(age, 0.0)
+        # Only something with a price has an age here: a quote without a bid must not lend its fresh stamp to a mark
+        # that has stood still for minutes, or the blind exit never comes. A future-dated quote has no age, so its bid
+        # is left out (#725). Between a stale bid and the mark the lower price is taken: a bid under the stop is not
+        # masked by a higher mark, and a bid above the mark never arms breakeven or reaches the target. (A mark's age
+        # counts from its last change, so a mark that has not moved may still be right: neither price wins outright.)
+        priced: list[tuple[float, float]] = []
+        if q is not None and q.bid is not None and age is not None and age >= -chain.FUTURE_QUOTE_S:
+            priced.append((max(age, 0.0), q.bid))
         seen = self.mark_seen.get(p.symbol)
         if seen is not None:
-            m_age = (now - seen[1]).total_seconds()
-            usable = (
-                age if age is not None and age >= -chain.FUTURE_QUOTE_S else None
-            )  # a future-dated quote has no age
-            return seen[0], m_age if usable is None else min(max(usable, 0.0), m_age)
-        if q is not None and q.bid is not None and age is not None and age >= -chain.FUTURE_QUOTE_S:
-            return q.bid, max(age, 0.0)  # stale, but a price: its age says when the exit goes blind
-        return None, None
+            priced.append(((now - seen[1]).total_seconds(), seen[0]))
+        if not priced:
+            return None, None
+        return min(px for _, px in priced), min(a for a, _ in priced)
 
     def exit_reason(
         self,
