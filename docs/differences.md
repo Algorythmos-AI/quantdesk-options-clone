@@ -94,6 +94,19 @@ Not decision fields:
    write stops entries (H4) and exits go on.
 7. **Kill files**: the root `KILL` and `var/options/KILL` reads are gone (execution owns the kill states, #709); a local
    `entries_off` file turns entries off.
+7a. **No lease of its own** (the paper desk's lab #734, `dba2e9a4`, after the base of the port). The paper desk's clone
+   takes a per-host lease once a session and, when it is refused or in doubt, trades exits only. Here execution owns the
+   account lease (a fencing token per account, renewed on every poll): the gateway sends an entry only while it holds
+   the lease, and keeps reducing risk (exit, flatten, protect, cancel) while its own lease is unexpired even when the
+   lease store cannot be read; it refuses them only when another writer is known. So any lease doubt turns entries off
+   at the gateway while exits go on, and two gateways cannot both enter. Two engine processes on one host are kept apart
+   by the session job's exclusive lock on its state folder (`session_job.lock`, `tests/test_session_lock.py`), as the
+   paper desk's job lock did; a second engine with a different state folder behind the same gateway is ruled out only
+   by the host running one `session` job, and is otherwise bounded by the gateway's caps (one position per contract, the
+   arming's maximum positions, the budget). An entry refused with `LEASE_*` is not re-posted; an exit, flatten or
+   protect refused with `LEASE_*` is re-posted unchanged. Execution runs such a re-post again for `LEASE_EXPIRED`,
+   `LEASE_NOT_HELD`, `LEASE_MISSING` and `LEASE_STORE_UNREACHABLE` only: after `LEASE_FENCED` (another writer holds the
+   account) each re-post is refused again, which is harmless but does no work.
 8. **The flat check** reads the gateway's `/reconcile` (see `docs/gateway-contract.md`).
 9. **Data and focus** come from market-data and quantdesk-api; no request names a feed; the pipeline jobs record the stamp
    market-data gave. One chain read per finished bar (the paper desk re-read it for each signal).
