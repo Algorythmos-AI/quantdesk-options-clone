@@ -519,14 +519,6 @@ class _Broken:
         raise ValueError("closed")
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=BrokenPipeError,
-    reason="suspected port gap: runner.connect_at_arm prints its log line unguarded, so a broken log stream raises "
-    "out of arm. The session job catches it and manages exits but sets off['arm'] for the day: if the gateway is back "
-    "at the 09:26 retry, entries stay off all day with no page (only an arm_error journal line); if it stays down, the "
-    "arm-gateway page goes at 09:26 instead of after retries until 09:58. The paper desk's runner retried and paged.",
-)
 def test_a_broken_log_stream_at_arm_still_sends_the_page(world, monkeypatch):
     """A log stream that is closed or broken is no reason for arm to stop: the failure is still retried and paged. The
     engine writes its log lines to stdout (the journal already ignores a broken stream there)."""

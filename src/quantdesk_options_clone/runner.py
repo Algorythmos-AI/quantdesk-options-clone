@@ -13,6 +13,7 @@ feed checks, pages) and one decision line per name per finished bar in `<state>/
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import json
 import statistics
@@ -329,7 +330,8 @@ class Runner:
         except (GatewayError, DataError) as e:
             self.off["gateway"] = "gateway unreachable at arm"
             self.arm_failed["gateway"] = e
-            print(json.dumps({"event": "gateway_unreachable_at_arm", "error": e.__class__.__name__}), flush=True)
+            with contextlib.suppress(OSError, ValueError):  # a broken log stream is no reason to give up the retry
+                print(json.dumps({"event": "gateway_unreachable_at_arm", "error": e.__class__.__name__}), flush=True)
             return False
         a = self.acct
         self.account_holds = a.held()

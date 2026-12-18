@@ -40,7 +40,10 @@ LOCK_NAME = "options-clone-session.lock"
 
 
 def log(event: str, **kw: Any) -> None:
-    print(json.dumps({"event": event, **kw}), flush=True)
+    """One JSON line on stdout. A broken or closed log stream is ignored, as the journal ignores it: the job must go on
+    to manage any open position."""
+    with contextlib.suppress(OSError, ValueError):
+        print(json.dumps({"event": event, **kw}), flush=True)
 
 
 def lock(state: Path) -> TextIO | None:
