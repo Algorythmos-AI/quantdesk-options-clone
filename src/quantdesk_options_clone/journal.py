@@ -1,4 +1,4 @@
-# Ported from trading-lab-research@96b66c09 src/wt/live/runner_o.py (write, journaled_trades); changes: every line is chained and fsynced by quantdesk_core.ledger, a failed write is reported to the caller (which stops entries, H4), records are canonical JSON
+# Ported from trading-lab-research@cde6f7ae src/wt/live/runner_o.py (write, journaled_trades); changes: every line is chained and fsynced by quantdesk_core.ledger, a failed write is reported to the caller (which stops entries, H4), records are canonical JSON; the keys of the pages raised, read back after a restart
 """The engine's hash-chained journal: arm, intents, fills, exits, trades, latches, checks, pages."""
 
 from __future__ import annotations
@@ -69,6 +69,23 @@ class Journal:
         except FileNotFoundError:
             pass
         return False
+
+    def page_keys(self) -> set[str] | None:
+        """The keys of every `page` record: the pages this engine raised. None when the journal cannot be read, so a
+        caller that re-sends what is missing sends nothing rather than everything."""
+        out: set[str] = set()
+        try:
+            with self.path.open() as fh:
+                for line in fh:
+                    try:
+                        r = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(r, dict) and r.get("event") == "page" and r.get("key"):
+                        out.add(str(r["key"]))
+        except (OSError, UnicodeDecodeError):
+            return None
+        return out
 
     def booked_trades(self) -> set[str]:
         out: set[str] = set()

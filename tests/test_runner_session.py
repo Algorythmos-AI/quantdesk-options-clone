@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from quantdesk_core import ids, ledger
 
-from quantdesk_options_clone import chain, session
+from quantdesk_options_clone import chain, runner, session
 from quantdesk_options_clone import intents as it
 from quantdesk_options_clone.halt import HaltState
 from quantdesk_options_clone.plan import OptionPlan
@@ -122,7 +122,7 @@ def test_716_a_stop_that_cannot_be_rested_closes_the_position(tmp_path: Path) ->
     g.r.step()
     kinds = g.gw.kinds()
     assert kinds == ["flatten"] and g.gw.sent[0]["order"]["type"] == "limit"
-    assert "options-clone:protect-failed-" + p.trade_id in g.pages.keys()
+    assert "options-clone:protect-failed-" + runner.trade_key(p.trade_id) in g.pages.keys()
 
 
 def test_a_stop_that_has_just_been_asked_for_is_not_missing_yet(tmp_path: Path) -> None:

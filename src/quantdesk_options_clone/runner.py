@@ -1,4 +1,4 @@
-# Ported from trading-lab-research@25611366 src/wt/live/runner_o.py; changes: decision logic moved to decide.py, every broker call is an intent (intent_book.py), data from market-data, focus and edition from quantdesk-api, the flat check reads the gateway's reconcile answer, the kill-file reads become a local entries_off file, the chain-broken flag reads core's ledger verification, blocking quote age, halt and shock pauses, clock skew and expiry-day rules enforced, research arms and dashboard publishing not ported; the day's order count leaves out intents refused before sending; a restart reuses the session's saved names (no top-up) and rebuilds loss cooldowns; the exit bid ages only a price and takes the lower of bid and mark, a future-dated bid not counted
+# Ported from trading-lab-research@0ffb8d28 src/wt/live/runner_o.py; changes: decision logic moved to decide.py, every broker call is an intent (intent_book.py), data from market-data, focus and edition from quantdesk-api, the flat check reads the gateway's reconcile answer, the kill-file reads become a local entries_off file, the chain-broken flag reads core's ledger verification, blocking quote age, halt and shock pauses, clock skew and expiry-day rules enforced, research arms and dashboard publishing not ported; the day's order count leaves out intents refused before sending; a restart reuses the session's saved names (no top-up) and rebuilds loss cooldowns; the exit bid ages only a price and takes the lower of bid and mark, a future-dated bid not counted; a restart re-sends today's entry and exit pages it never raised, problem page keys are dated and exit-failed is per trade, entry and exit pages say when (HH:MM ET); page keys joined with -, raised before their journal row
 """The options clone's session loop: one same-day or nearest-expiry call or put at a time, by the registered rules.
 
 One session, from arm (09:25 New York) to the close. Every 10 seconds it reads the account from the gateway, the stock bars
@@ -67,6 +67,31 @@ def ny(t: dt.datetime) -> dt.datetime:
     return t.astimezone(NEW_YORK)
 
 
+KEY_PREFIX: Final = "options-clone-"  # every page key; `-` throughout, see `Runner.fire`
+
+
+def trade_key(trade_id: str) -> str:
+    """A trade id as a page key carries it, `<date>-trade-<n>`: core's scrubber reads the `O` of `<date>-O-<n>` as a
+    symbol. Unique per trade, so per day."""
+    day, sep, n = trade_id.rpartition("-O-")
+    return f"{day}-trade-{n}" if sep else trade_id
+
+
+LATE: Final = " Sent late, after a restart."  # a caught-up page says so: its time is the event's, not the page's
+
+
+def when(at: object) -> str:
+    """` at HH:MM ET` for an aware time or an ISO-8601 string with an offset, read in New York; "" for anything else
+    (no zone, unreadable). Never raises: it is on the fill path."""
+    try:
+        t = dt.datetime.fromisoformat(at) if isinstance(at, str) else at
+        if not isinstance(t, dt.datetime) or t.tzinfo is None:
+            return ""
+        return f" at {pg.hhmm(t.astimezone(NEW_YORK))} ET"
+    except (ValueError, TypeError, OverflowError):
+        return ""
+
+
 @dataclass
 class Name:
     root: str
@@ -127,6 +152,7 @@ class Runner:
     transient_off: dict[str, str] = field(default_factory=dict)
     last_skew_at: dt.datetime | None = None
     exit_held: set[str] = field(default_factory=set)
+    raised: set[str] = field(default_factory=set)  # entry and exit page keys raised (journal `page` rows)
 
     def __post_init__(self) -> None:
         self.session = self.day.isoformat()
@@ -149,19 +175,22 @@ class Runner:
         return [p for p in self.plans if p.date == self.session]
 
     def fire(self, key: str, title: str, msg: str, prio: int = 4) -> None:
-        """Page once per key and session: the key carries the New York date, because core's alert state keeps a key
-        firing until it is resolved and nothing here resolves one (a bare key would page once, ever)."""
-        try:
-            self.pager.fire(f"options-clone:{key}:{self.session}", title, msg, prio)
-        except PageLostError:
-            self.pages_lost()
+        """A problem page under a key that carries the New York date, so a key is never shared between days (nothing
+        here resolves a key; core latches it per 30-minute window). The callers page once per session. The date is
+        joined with `-`: core's scrubber, which the api runs on every key before its once-per-day rule, replaces a word
+        stuck to a `:`, and `latched-day:` and `latched-week:` came out the same."""
+        self.raw_fire(f"{KEY_PREFIX}{key}-{self.session}", title, msg, prio)
 
-    def raw_fire(self, key: str, title: str, msg: str, prio: int = 4) -> None:
-        """A page under its own key (no session suffix: these resolve themselves or are per trade), lost-page aware."""
+    def raw_fire(self, key: str, title: str, msg: str, prio: int = 4) -> bool:
+        """A page under its own key (a per-trade key carries the date in the trade), lost-page aware. True when the
+        pager took it: core's Pager counts a page its full queue dropped in `dropped`. Taken means queued, not
+        delivered."""
+        before = getattr(self.pager, "dropped", 0)
         try:
             self.pager.fire(key, title, msg, prio)
-        except PageLostError:
+        except PageLostError:  # an earlier priority-5 page was lost; this one was queued before the check
             self.pages_lost()
+        return getattr(self.pager, "dropped", 0) == before
 
     def check_pages(self) -> None:
         """Core's pager contract: a priority-5 page it could neither deliver nor spool is re-raised by `check()`, and the
@@ -182,6 +211,74 @@ class Runner:
     def page(self, key: str, title: str, msg: str, prio: int = 4) -> None:
         self.fire(key, title, msg, prio)
         self.write("page", key=key, title=title)
+
+    def trade_page(self, kind: str, p: OptionPlan, title: str, msg: str, prio: int, late: bool = False) -> None:
+        """A trade's page, at most once per process: raised first, then its journal `page` row (what `catch_up_pages`
+        reads), so a stop between the two leaves no row and the page goes again, late, under the same key, which the
+        api's once-per-day rule suppresses. A page the pager dropped writes no row. A row means queued, not delivered."""
+        key = f"{kind}-{p.trade_id}"
+        if key in self.raised:
+            return
+        if not self.raw_fire(f"{KEY_PREFIX}{kind}-{trade_key(p.trade_id)}", title, msg, prio):
+            self.write("page_dropped", key=key)
+            return
+        self.raised.add(key)
+        self.write("page", key=key, title=title, late=late)
+
+    def entry_page(self, p: OptionPlan, late: bool = False) -> None:
+        """The entry page of a trade (`trade_page`)."""
+        self.trade_page(
+            "entry",
+            p,
+            "Options clone entered",
+            f"The {pg.word(p.side, SIDES, 'option')} entry filled{when(p.filled_at)}. The journal's filled record and the plan file have the name, the setup and the level."
+            + (LATE if late else ""),
+            3,
+            late,
+        )
+
+    def exit_page(self, p: OptionPlan, late: bool = False) -> None:
+        """The exit page of a trade (`trade_page`)."""
+        rop = p.return_on_premium(self.fee)
+        self.trade_page(
+            "exit",
+            p,
+            "Options clone exited",
+            f"The {pg.word(p.side, SIDES, 'option')} position closed{when(p.exit_at)}"
+            + ("" if rop is None else f", {pg.pct(rop)} on premium")
+            + ". The journal's trade_closed record has the name and the reason."
+            + (LATE if late else ""),
+            3,
+            late,
+        )
+
+    def catch_up_pages(self) -> None:
+        """After arm, and again once a gateway that was down at arm is back: today's entry and exit pages that were never
+        raised (the engine stopped between a fill or a close and its page, or the fill or close was found by the restart's
+        reconcile, which never pages), each once. A page whose journal row exists is never raised again, so a second
+        restart sends nothing. A journal that cannot be read sends nothing. Never raises; a fault in one plan is logged
+        under its trade id and the next plan is still caught up."""
+        try:
+            keys = self.journal.page_keys()
+        except Exception as e:  # a catch-up must never cost the session its arm or a poll
+            self.write("page_catch_up_fault", error=e.__class__.__name__)
+            return
+        if keys is None:
+            self.write("page_catch_up", skipped="journal unreadable")
+            return
+        self.raised |= keys
+        for p in self.today():
+            try:
+                if p.fill is not None:
+                    self.entry_page(p, late=True)
+                if p.state in ("closed", "unresolved"):
+                    if not p.recorded and book(p, self.journaled, self.write, self.fee):  # as `finish`: record first
+                        p.recorded = True
+                        self.store.save(p)
+                    if p.recorded:
+                        self.exit_page(p, late=True)
+            except Exception as e:
+                self.write("page_catch_up_fault", trade_id=p.trade_id, error=e.__class__.__name__)
 
     def decision(self, rec: dict[str, Any]) -> None:
         p = self.state / "decisions" / f"{self.session}.jsonl"
@@ -277,7 +374,7 @@ class Runner:
             self.page(
                 "chain-broken",
                 "Options clone: journal chain broken",
-                f"{pg.count(len(breaks))} break(s); entries are off.",
+                f"Breaks in the chain: {pg.count(len(breaks))}; entries are off.",
                 5,
             )
         try:
@@ -309,7 +406,7 @@ class Runner:
             self.page(
                 "calendar",
                 "Options clone: calendar differs",
-                f"{pg.count(len(bad))} day(s) differ from the broker's.",
+                f"Days that differ from the broker's: {pg.count(len(bad))}.",
                 5,
             )
         if self.journal.failed:
@@ -320,6 +417,7 @@ class Runner:
             self.finish_arm()
         if self.arm_failed and self.now() >= self.arm_deadline():
             self.give_up_arm()
+        self.catch_up_pages()
         return not self.all_off()
 
     def connect_at_arm(self) -> bool:
@@ -348,7 +446,7 @@ class Runner:
             self.page(
                 "flatten-required",
                 "Options clone: a position no plan knows",
-                "Entries are off today. See docs/runbooks/options-clone.md.",
+                "Entries are off today. See the options clone runbook.",
                 5,
             )
         return True
@@ -366,8 +464,8 @@ class Runner:
         except ClockError:
             if "clock-skew" not in self.transient_off:
                 self.write("clock_skew", limit_s=float(self.cfg["feeds"]["max_skew_s"]))
-                self.raw_fire(
-                    "options-clone:clock-skew",
+                self.fire(
+                    "clock-skew",
                     "Options clone: clock skew",
                     "Entries are off until the clocks agree.",
                     4,
@@ -414,6 +512,7 @@ class Runner:
                 self.off.pop("gateway", None)
                 if self.connect_at_arm():
                     self.finish_arm()
+                    self.catch_up_pages()  # the reconcile just run may have found a fill or a close
             elif "levels" in self.arm_failed:
                 del self.arm_failed["levels"]
                 self.off.pop("levels", None)
@@ -603,7 +702,7 @@ class Runner:
             self.page(
                 "names-fallback",
                 "Options clone: trading the fallback names",
-                "No focus edition for today could be read (the api is unreachable, unsigned, or has no edition).",
+                "No focus edition for today could be read: the api is unreachable, unsigned, or has no edition.",
                 4,
             )
         self.write(
@@ -770,8 +869,8 @@ class Runner:
             self.write(
                 "latched", kind=latched, day=round(day_pnl, 2), week=round(week_pnl, 2), from_peak=round(from_peak, 2)
             )
-            self.raw_fire(
-                f"options-clone:latched-{latched}",
+            self.fire(
+                f"latched-{latched}",
                 "Options clone latched",
                 f"The {pg.word(latched, LATCH_KINDS, 'loss')} loss latch is on; no new entries.",
                 4,
@@ -811,7 +910,7 @@ class Runner:
             self.page(
                 "flatten-required",
                 "Options clone: FLATTEN REQUIRED",
-                why + ". Close it by hand in the Alpaca app (docs/runbooks/options-clone.md).",
+                why + ". Close it by hand in the Alpaca app; see the options clone runbook.",
                 5,
             )
 
@@ -964,8 +1063,8 @@ class Runner:
                 self.store.save(p)
             if failed:
                 self.raw_fire(
-                    f"options-clone:protect-failed-{p.trade_id}",
-                    "Options clone: stop could not be rested",
+                    f"{KEY_PREFIX}protect-failed-{trade_key(p.trade_id)}",
+                    "Options clone: the stop could not be rested",
                     "The position is being closed.",
                     5,
                 )
@@ -1010,12 +1109,7 @@ class Runner:
             quoted_ask=p.quoted_ask,
             slippage_pct=slip,
         )
-        self.raw_fire(
-            f"options-clone:entry-{p.trade_id}",
-            "Options clone entered",
-            f"A {pg.word(p.side, SIDES, 'option')} entry filled. The journal's filled record and the plan file have the name, the setup and the level.",
-            3,
-        )
+        self.entry_page(p)
         if p.fill is not None and p.fill > float(self.cfg["contract"]["max_ask"]) + 1e-9:
             self.off["fill-over-cap"] = "a fill above the premium cap"
             self.exit(p, "operational", self.now(), p.fill)
@@ -1112,12 +1206,14 @@ class Runner:
         if p.trade_id not in self.paged_exit and (tries >= 3 or waited >= EXIT_STUCK_S or unrecorded >= 3):
             self.paged_exit.add(p.trade_id)
             self.book.note(p, "exit-failed-paged")
-            self.page(
-                "exit-failed",
-                "Options clone: an exit has not filled",
-                f"A {pg.word(p.side, SIDES, 'option')} exit: {pg.count(tries)} tries. The plan file names the position.",
+            title = "Options clone: an exit has not filled"
+            self.raw_fire(  # per trade (its id, never the contract): two stuck exits page twice
+                f"{KEY_PREFIX}exit-failed-{trade_key(p.trade_id)}",
+                title,
+                f"The {pg.word(p.side, SIDES, 'option')} exit: {pg.count(tries)} tries. The plan file names the position.",
                 4,
             )
+            self.write("page", key=f"exit-failed-{p.trade_id}", title=title)
 
     def finish(self, p: OptionPlan) -> None:
         if book(p, self.journaled, self.write, self.fee):  # first: the pages below point at this record
@@ -1130,15 +1226,7 @@ class Runner:
                 "The account holds less of one name than the engine bought. Booked as unresolved; the journal's trade_closed record and its plan file name it.",
                 4,
             )
-        rop = p.return_on_premium(self.fee)
-        self.raw_fire(
-            f"options-clone:exit-{p.trade_id}",
-            "Options clone exited",
-            f"A {pg.word(p.side, SIDES, 'option')} position closed"
-            + ("" if rop is None else f", {pg.pct(rop)} on premium")
-            + ". The journal's trade_closed record has the name and the reason.",
-            3,
-        )
+        self.exit_page(p)
         if p.state == "closed" and (p.pnl(self.fee) or 0.0) < 0 and p.root in self.names:
             self.names[p.root].cooldown_until = self.now() + dt.timedelta(
                 minutes=float(self.cfg["day"]["name_cooldown_after_loss_min"])
@@ -1175,13 +1263,13 @@ class Runner:
                 self.exit(p, "flatten", now, self.last_bid.get(p.trade_id))  # a do-not-exercise flatten intent (H8)
         if own:
             self.page(
-                "not-flat", "Options clone NOT FLAT", f"{pg.count(len(own))} open at {pg.hhmm(now)}; retrying.", 5
+                "not-flat", "Options clone: not flat", f"{pg.count(len(own))} open at {pg.hhmm(now)}; retrying.", 5
             )
         elif not flat:
             self.page(
                 "not-flat-unplanned",
-                "Options clone NOT FLAT: positions no plan holds",
-                f"{pg.count(len(unplanned))} position(s) in the account at {pg.hhmm(now)} that no loaded plan holds, or the account could not be read. See docs/runbooks/options-clone.md.",
+                "Options clone: not flat, positions no plan holds",
+                f"Positions in the account at {pg.hhmm(now)} that no loaded plan holds: {pg.count(len(unplanned))}, or the account could not be read. See the options clone runbook.",
                 5,
             )
 
@@ -1202,8 +1290,8 @@ class Runner:
         if why and "quotes" not in self.off:
             self.off["quotes"] = "quotes-unfit"
             self.write("feed_unfit", why=why)
-            self.raw_fire(
-                "options-clone:feed-unfit",
+            self.fire(
+                "feed-unfit",
                 "Options clone: feed unfit, entries off",
                 f"Median {pg.word(what, FEED_UNFIT, 'feed measure')} over its limit.",
                 4,
