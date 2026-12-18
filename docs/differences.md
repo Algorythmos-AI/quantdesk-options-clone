@@ -179,3 +179,8 @@ Not decision fields. Where QD-DEC-0001 registers the behaviour as a decision cha
     count. Engine-side refusals are never posted and never counted. Posting stays bounded without the cap: one entry per
     name per finished bar, `exits.protect_max_rerest` protects (or 60 s unprotected), one exit or flatten per
     `exits.exit_resend_s`. There is no exit backstop on the count here: exits were never gated by it.
+17. **A restart neither tops up nor brings a name back**: a restart once entries could have run reuses the names the
+    session saved at its first arm (`<state>/names/<date>.json`), as the paper desk does from its #743, but adds no
+    `names.top_up` name, even when a kept name now fails its checks, so a root dropped under `levels_bars_quality` stays
+    out (the paper desk tops up again on a restart). A name the final pre-market read takes out after the open is removed
+    from the saved file too, and a file left with no name keeps the session without one.

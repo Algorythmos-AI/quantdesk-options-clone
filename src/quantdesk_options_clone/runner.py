@@ -1,4 +1,4 @@
-# Ported from trading-lab-research@f1fb813e src/wt/live/runner_o.py; changes: decision logic moved to decide.py, every broker call is an intent (intent_book.py), data from market-data, focus and edition from quantdesk-api, the flat check reads the gateway's reconcile answer, the kill-file reads become a local entries_off file, the chain-broken flag reads core's ledger verification, blocking quote age, halt and shock pauses, clock skew and expiry-day rules enforced, research arms and dashboard publishing not ported; the day's order count leaves out intents refused before sending
+# Ported from trading-lab-research@8f999d6d src/wt/live/runner_o.py; changes: decision logic moved to decide.py, every broker call is an intent (intent_book.py), data from market-data, focus and edition from quantdesk-api, the flat check reads the gateway's reconcile answer, the kill-file reads become a local entries_off file, the chain-broken flag reads core's ledger verification, blocking quote age, halt and shock pauses, clock skew and expiry-day rules enforced, research arms and dashboard publishing not ported; the day's order count leaves out intents refused before sending; a restart reuses the session's saved names (no top-up) and rebuilds loss cooldowns
 """The options clone's session loop: one same-day or nearest-expiry call or put at a time, by the registered rules.
 
 One session, from arm (09:25 New York) to the close. Every 10 seconds it reads the account from the gateway, the stock bars
@@ -16,6 +16,7 @@ from __future__ import annotations
 import contextlib
 import datetime as dt
 import json
+import os
 import statistics
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -51,6 +52,7 @@ LAST_MINUTE_GRACE: Final = decide.LAST_MINUTE_GRACE
 PREMARKET_FINAL_AFTER_S: Final = 3.0
 PREMARKET_MARKS: Final = ("PMKH", "PMKL")
 LEVELS_BARS_QUALITY: Final = "levels_bars_quality"  # QD-DEC-0001 decision change
+NAME_SOURCES: Final = ("focus", "focus+top-up", "fallback")  # the `source` values a saved names file may carry
 # A gateway or levels failure at arm is tried again this often until this long before `day.first_entry`, then paged.
 ARM_RETRY_EVERY: Final = dt.timedelta(seconds=60)
 ARM_RETRY_STOP_BEFORE: Final = dt.timedelta(minutes=2)
@@ -380,6 +382,7 @@ class Runner:
     def finish_arm(self) -> None:
         """Mark today's names and write the armed line: once, after the gateway part of arm has succeeded."""
         self.prepare()
+        self.restore_cooldowns()
         a = self.acct
         self.write(
             "armed",
@@ -479,22 +482,39 @@ class Runner:
     def prepare(self) -> None:
         """Today's names: the focus names that can be traded today (an expiry under `names.expiry`, readable levels), then
         the standing names, topped up from `names.top_up` in order until at least `names.min_names` can be traded."""
-        focus, edition = self.api.focus()
         cfg_n = self.cfg["names"]
         cap = int(cfg_n["max_names"])
-        focus, off_desk = clone_names.on_desk(focus, self.desk)  # only the desk's names; an unreadable desk leaves none
-        wanted, source = session.names(focus, edition, self.session, cfg_n["fallback"], cap)
-        off_desk = off_desk if edition == self.session else []
-        standing = [r for r in dict.fromkeys(str(x).upper() for x in cfg_n.get("standing", [])) if r not in wanted]
-        wanted = [*wanted, *standing]  # outside the cap: a standing name never displaces a focus name
-        top_up = [r for r in cfg_n.get("top_up", []) if r not in wanted]
+        # Once entries could have run (the first entry time has passed, or a plan exists today), a restart keeps the
+        # names this session chose at its first arm; before that it chooses afresh, as a first arm does.
+        chosen = self.chosen_names() if self.now() >= self.ck.first_entry or self.today() else None
+        if chosen is not None:
+            wanted, source = chosen
+            # The desk is checked again; a name from the configured lists is never off the desk.
+            listed = {str(x).upper() for k in ("fallback", "standing", "top_up") for x in cfg_n.get(k, [])}
+            on = {str(x).upper() for x in self.desk}
+            off_desk = [r for r in wanted if r not in on and r not in listed]
+            wanted = [r for r in wanted if r not in off_desk]
+            standing = [r for r in dict.fromkeys(str(x).upper() for x in cfg_n.get("standing", [])) if r in wanted]
+            top_up: list[str] = []  # a restart never adds a name the first arm did not choose
+        else:
+            focus, edition = self.api.focus()
+            focus, off_desk = clone_names.on_desk(focus, self.desk)  # only the desk's names; unreadable desk: none
+            wanted, source = session.names(focus, edition, self.session, cfg_n["fallback"], cap)
+            off_desk = off_desk if edition == self.session else []
+            standing = [r for r in dict.fromkeys(str(x).upper() for x in cfg_n.get("standing", [])) if r not in wanted]
+            wanted = [*wanted, *standing]  # outside the cap: a standing name never displaces a focus name
+            top_up = [r for r in cfg_n.get("top_up", []) if r not in wanted]
         start = dt.datetime.combine(self.day - dt.timedelta(days=420), dt.time(0), dt.UTC)
         end = dt.datetime.combine(self.day, dt.time(0), dt.UTC) - dt.timedelta(seconds=1)
         every = list(dict.fromkeys([*wanted, *top_up]))
+        daily: dict[str, list[dict[str, Any]]] = {}
+        pre: dict[str, list[dict[str, Any]]] = {}
+        daily_q = pre_q = BarsQuality({}, {})
         try:
-            daily, daily_q = self.data.daily_checked(every, start, end)
-            pre_start = dt.datetime.combine(self.day, dt.time(4, 0), NEW_YORK)
-            pre, pre_q = self.data.minutes_checked(every, pre_start, min(self.now(), self.ck.open))
+            if every:  # a restart that kept no name reads nothing
+                daily, daily_q = self.data.daily_checked(every, start, end)
+                pre_start = dt.datetime.combine(self.day, dt.time(4, 0), NEW_YORK)
+                pre, pre_q = self.data.minutes_checked(every, pre_start, min(self.now(), self.ck.open))
         except DataError as e:
             self.off["levels"] = "levels unavailable"
             self.arm_failed["levels"] = e  # retried until arm_deadline, paged there
@@ -564,9 +584,11 @@ class Runner:
                 break
             if add(root):
                 topped.append(root)
-        if topped:
+        if topped and not source.endswith("+top-up"):
             source = f"{source}+top-up"
         self.names_source = source
+        if chosen is None or sorted(self.names) != sorted(chosen[0]):
+            self.save_names(source)  # what this session trades, even none: a restart never brings a dropped name back
         if source.startswith("fallback"):
             self.page(
                 "names-fallback",
@@ -581,6 +603,7 @@ class Runner:
             dropped=dropped,
             topped_up=topped,
             off_desk=off_desk,
+            restart=chosen is not None,
             standing=[r for r in standing if r in self.names],
             policy=self.policy,
             expiries=expiries,
@@ -590,6 +613,64 @@ class Runner:
         )
         if not self.names:
             self.off["names"] = "no name to trade"
+
+    def names_path(self) -> Path:
+        return self.state / "names" / f"{self.session}.json"
+
+    def save_names(self, source: str) -> None:
+        """Keep the names this session trades (`<state>/names/<date>.json`, written atomically) for a later restart."""
+        path = self.names_path()
+        doc = {
+            "session": self.session,
+            "source": source,
+            "names": sorted(self.names),
+            "saved_at": self.now().astimezone(dt.UTC).isoformat(),
+        }
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_name(f".{path.name}.tmp")
+            with tmp.open("w") as fh:
+                fh.write(json.dumps(doc))
+                fh.flush()
+                os.fsync(fh.fileno())
+            tmp.replace(path)
+        except OSError as e:
+            self.write("names_not_saved", error=e.__class__.__name__)
+
+    def chosen_names(self) -> tuple[list[str], str] | None:
+        """The names an earlier arm of this session kept, and their source; None when there is no such file or it cannot
+        be used (unreadable, another session's, an unknown source). An empty list is kept: every name was dropped, and a
+        restart must not bring one back."""
+        try:
+            raw = json.loads(self.names_path().read_text())
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError) as e:
+            self.write("names_not_restored", error=e.__class__.__name__)
+            return None
+        if not isinstance(raw, dict) or raw.get("session") != self.session or raw.get("source") not in NAME_SOURCES:
+            return None
+        names = raw.get("names")
+        if not isinstance(names, list) or not all(isinstance(x, str) for x in names):
+            return None
+        return list(dict.fromkeys(x.upper() for x in names)), str(raw["source"])
+
+    def restore_cooldowns(self) -> None:
+        """Rebuild each name's cooldown after a losing trade from today's closed plans: the exit time plus
+        `day.name_cooldown_after_loss_min`, where that is still ahead."""
+        cool = dt.timedelta(minutes=float(self.cfg["day"]["name_cooldown_after_loss_min"]))
+        now = self.now()
+        for p in self.today():
+            nm = self.names.get(p.root)
+            if nm is None or p.state != "closed" or (p.pnl(self.fee) or 0.0) >= 0 or not p.exit_at:
+                continue
+            try:
+                until = dt.datetime.fromisoformat(p.exit_at) + cool
+                later = until > now and (nm.cooldown_until is None or until > nm.cooldown_until)
+            except (TypeError, ValueError):  # unreadable, or a time without its offset
+                continue
+            if later:
+                nm.cooldown_until = until
 
     # ---- one poll ----------------------------------------------------------------------------
     def read_account(self, now: dt.datetime) -> dict[str, float] | None:
@@ -744,6 +825,8 @@ class Runner:
             minutes=minutes,
             **({LEVELS_BARS_QUALITY: excluded} if excluded else {}),
         )
+        if excluded and self.names_source and self.names_path().exists():
+            self.save_names(self.names_source)  # a restart must not bring an excluded name back
         if excluded and not self.names:
             self.off["names"] = "no name to trade"
 
