@@ -127,3 +127,13 @@ Not decision fields:
     its limit (premiums under about $0.20 with the 25% stop) is refused before it is sent (guard `stop-not-below-limit`),
     which the gateway would refuse as `ENTRY_STOP_NOT_BELOW`. The paper desk would have sent it. A replay trace still
     shows `enter: true` for that bar; the live journal shows `guard-stop-not-below-limit`.
+
+## Owner's first-stage limits (owner decision, 2026-12-16; not a strategy difference)
+
+A recorded change of the engine's own limits for the first live stage, not an execution difference. The decider and the
+replay read neither key, so no replay changes; only the live runner and the session job do.
+- `config/risk.yaml` `O.max_entries_per_day`: 1 (was 5). `max_contracts` and `max_open_positions` stay 1.
+- `config/options_clone.yaml` `day.done_after_losses`: 1 (was 3): the first losing trade ends the day's entries.
+- The five dollar fields of section O (`max_premium`, `max_limit_price`, `day_loss_latch`, `week_loss_latch`,
+  `drawdown_latch`) are `TODO_OWNER` until the owner sets them. Until then `Limits.from_risk` raises `LimitsUnset`, the
+  session job exits 2 (`not_configured`), and `tests/test_first_stage_limits.py` fails. No value is suggested.

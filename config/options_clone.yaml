@@ -116,7 +116,7 @@ day:
   half_day: {last_entry: "11:30", flatten: "12:10", verify_flat: "12:20", critical: "12:25"}
   loss_pause_after: 2
   loss_pause_min: 30
-  done_after_losses: 3
+  done_after_losses: 1           # was 3 (paper desk); owner's first live stage, 2026-12-16 (docs/differences.md)
   name_cooldown_after_loss_min: 20
 
 costs:

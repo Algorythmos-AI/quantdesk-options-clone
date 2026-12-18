@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 from quantdesk_core import ledger
 from quantdesk_core.clock import CalendarError
 
@@ -353,10 +354,12 @@ def test_the_journal_is_created_once_by_an_explicit_init_and_never_by_a_write(tm
     empty.path.write_bytes(b"")
     with pytest.raises(FailClosedError):
         empty.init()
+    risk = tmp_path / "risk.yaml"
+    risk.write_text(yaml.safe_dump(sc.risk()))  # set limits: the 2 below must come from the missing journal
     assert (
         run(
             sc.ROOT / "config" / "options_clone.yaml",
-            sc.ROOT / "config" / "risk.yaml",
+            risk,
             tmp_path / "none",
             sc.ROOT / "config",
         )

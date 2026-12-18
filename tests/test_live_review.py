@@ -315,11 +315,10 @@ def test_c13_a_transient_unprotected_read_does_not_arm_a_timer_for_the_life_of_t
 
 # ---- guards the review broke by hand and found without a red test -------------------------------------------------------
 def _limits() -> Any:
-    import yaml
 
     from quantdesk_options_clone.limits import Limits
 
-    return Limits.from_risk(yaml.safe_load((sc.ROOT / "config" / "risk.yaml").read_text()))
+    return Limits.from_risk(sc.risk())
 
 
 def test_guard_1_the_premium_cap_refuses_an_entry_whose_premium_is_over_it_even_under_the_price_cap() -> None:

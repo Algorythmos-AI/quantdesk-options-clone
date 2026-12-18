@@ -1,14 +1,20 @@
 # Ported from trading-lab-research@96b66c09 config/risk.yaml section O; changes: section O only, comments rewritten
 # The engine's own decision-side limits for one contract, long only. The gateway applies the dollar limits of the
 # owner's arming record on top of these; neither side can raise the other's.
+#
+# First live stage (owner decision, 2026-12-16; recorded change, see docs/differences.md "Owner's first-stage limits"):
+# one contract, one entry a day, done for the day after the first loss (options_clone.yaml day.done_after_losses: 1).
+# The five dollar fields are the owner's to set. While any is TODO_OWNER the session refuses to start
+# (Limits.from_risk raises LimitsUnset; the session job exits 2, not_configured) and the test of the shipped limits
+# fails. No value is suggested here.
 O:
   max_contracts: 1
-  max_premium: 1500
-  max_limit_price: 15.00
-  max_entries_per_day: 5
+  max_premium: TODO_OWNER       # W: the most one entry may cost (premium x 100 x contracts), US$
+  max_limit_price: TODO_OWNER   # the highest limit price per share an entry may carry
+  max_entries_per_day: 1        # was 5 (paper desk)
   max_attempts_per_name: 2
   max_orders_per_day: 40
   max_open_positions: 1
-  day_loss_latch: 750
-  week_loss_latch: 2250
-  drawdown_latch: 3750
+  day_loss_latch: TODO_OWNER
+  week_loss_latch: TODO_OWNER
+  drawdown_latch: TODO_OWNER    # L: the drawdown floor

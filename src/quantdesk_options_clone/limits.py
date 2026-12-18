@@ -20,6 +20,19 @@ from pathlib import Path
 from typing import Any
 
 KINDS = ("day", "week", "drawdown")
+# The owner's dollar fields of section O. Each must be a number above zero: a placeholder such as TODO_OWNER, a blank or
+# a zero refuses the whole file, so the engine never runs on a limit nobody set.
+DOLLAR_KEYS = ("max_premium", "max_limit_price", "day_loss_latch", "week_loss_latch", "drawdown_latch")
+
+
+class LimitsUnset(ValueError):
+    """A dollar field of config/risk.yaml section O is not set: the owner sets it before the engine may run."""
+
+
+def _dollars_set(o: Mapping[str, Any]) -> None:
+    unset = [k for k in DOLLAR_KEYS if isinstance(o.get(k), bool) or not isinstance(o.get(k), int | float) or o[k] <= 0]
+    if unset:
+        raise LimitsUnset("set by the owner first: " + ", ".join(unset))
 
 
 class EntryRefused(Exception):
@@ -47,6 +60,7 @@ class Limits:
     @classmethod
     def from_risk(cls, risk: Mapping[str, Any]) -> Limits:
         o = risk["O"]
+        _dollars_set(o)
         return cls(
             int(o["max_contracts"]),
             float(o["max_premium"]),
