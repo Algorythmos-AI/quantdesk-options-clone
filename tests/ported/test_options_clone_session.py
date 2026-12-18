@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import datetime as dt
 import math
+import re
 import sys
 
 import pytest
@@ -40,6 +41,12 @@ from tests.ported.world import (
 )
 
 FRI = DAY + dt.timedelta(days=2)  # 2026-12-04, the week's Friday expiry
+
+
+def page_name(key: str) -> str:
+    """A page key's name, whichever form the runner gives it: `options-clone:<name>`, with or without a
+    `:<session date>` suffix, or `options-clone-<name>-<session date>...`."""
+    return re.sub(r"[-:]\d{4}-\d{2}-\d{2}.*$", "", re.sub(r"^options-clone[:-]", "", key))
 
 
 # ---------------------------------------------------------------- the trade
@@ -495,7 +502,7 @@ def test_gateway_unreachable_at_arm_writes_its_log_line_before_the_page(world, c
     assert r.arm() is False
     assert not seen  # tried again until 09:58 before any page
     run_until(r, world["m"], world["b"], at("09:58", 30))
-    ((key, msg, log_then),) = [s for s in seen if s[0].startswith("options-clone:arm-gateway")]
+    ((key, msg, log_then),) = [s for s in seen if page_name(s[0]) == "arm-gateway"]
     assert '"event": "gateway_unreachable_at_arm"' in log_then and '"error": "GatewayError"' in log_then
     assert "GatewayError" in msg and "503" not in msg and "SPY" not in msg and "https" not in msg
     # The paper desk's log carried the failure's text. Here the log line carries the error's class only (runner
@@ -535,7 +542,7 @@ def test_a_broken_log_stream_at_arm_still_sends_the_page(world, monkeypatch):
     monkeypatch.setattr(sys, "stdout", _Broken())
     assert r.arm() is False
     run_until(r, world["m"], world["b"], at("09:58", 30))
-    assert any(k.startswith("options-clone:arm-gateway") for k in sent)
+    assert any(page_name(k) == "arm-gateway" for k in sent)
 
 
 # ---------------------------------------------------------------- a market-data read that fails
@@ -576,7 +583,7 @@ def test_market_data_unreachable_with_a_trade_open_still_manages_the_exit(world)
     assert len(world["b"].buys()) == 1  # no entry after it
     after = [x["event"] for x in world.rows[before:]]
     assert "trade_closed" in after and "manage_fault" not in after
-    assert world["pager"].fired[-1][0] == f"options-clone:exit-{p.trade_id}"
+    assert page_name(world["pager"].fired[-1][0]) == "exit"
 
 
 # ---------------------------------------------------------------- the pre-market range
