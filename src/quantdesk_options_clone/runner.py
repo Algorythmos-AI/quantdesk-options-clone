@@ -634,7 +634,7 @@ class Runner:
         self.page(
             "names-unusable",
             "Options clone: saved names unusable",
-            "A restart could not use the session's saved names; entries are off today, exits go on.",
+            "After a restart the session's saved names could not be used; entries are off today, exits go on.",
             4,
         )
 

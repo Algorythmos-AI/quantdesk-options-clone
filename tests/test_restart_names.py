@@ -11,6 +11,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+from quantdesk_core.sanitise import is_page_safe
+
 from quantdesk_options_clone.plan import OptionPlan
 from tests import scenario as sc
 from tests.rig import Rig
@@ -204,6 +206,20 @@ def test_a_failed_save_is_journaled_and_paged(tmp_path: Path) -> None:
     (g.r.state / "names").write_text("")  # a file where the folder should be
     g.r.arm()
     assert _events(g, "names_not_saved") and "options-clone:names-not-saved" in g.pages.keys()
+
+
+def test_the_names_pages_reach_the_phone_as_written(tmp_path: Path) -> None:
+    """The relay sends core's `scrub(text)`; a text the scrubber would change reaches the phone mangled (a lone capital
+    letter reads as a symbol)."""
+    g, _ = _rig(tmp_path, "09:25")
+    sent: list[tuple[str, str]] = []
+    g.r.fire = lambda key, title, msg, prio=4: sent.append((title, msg))  # type: ignore[method-assign]
+    (g.r.state / "names").parent.mkdir(parents=True, exist_ok=True)
+    (g.r.state / "names").write_text("")  # names-not-saved
+    g.r.arm()
+    g.r.unusable_names()  # names-unusable
+    assert len(sent) >= 2
+    assert all(is_page_safe(title) and is_page_safe(msg) for title, msg in sent), sent
 
 
 def test_a_restart_with_an_empty_desk_keeps_only_the_listed_names_and_says_so(tmp_path: Path) -> None:
