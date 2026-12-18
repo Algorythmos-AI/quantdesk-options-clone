@@ -1,4 +1,4 @@
-# Ported from trading-lab-research@96b66c09 src/wt/oms/options.py; changes: the plan record, its store and the booking only; every broker call is gone (the plan now follows intents, see intent_book.py)
+# Ported from trading-lab-research@f1fb813e src/wt/oms/options.py; changes: the plan record, its store and the booking only; every broker call is gone (the plan now follows intents, see intent_book.py); the plan keeps how many of its intents were refused before sending (held_back)
 """One plan per trade: the engine's own record of a trade, saved before an intent is sent and after every change, so a
 restart resumes from what was last true and never sends a different intent for the same decision.
 
@@ -36,7 +36,8 @@ class OptionPlan:
     quote_age_s: float | None
     signal_bar: str  # HH:MM, the bar that completed the setup
     state: str = "new"  # new | entering | open | exiting | closed | cancelled | rejected | unresolved
-    seq: int = 0
+    seq: int = 0  # every new intent the trade posted
+    held_back: int = 0  # of those, the ones refused before any order left: not counted toward the day's orders
     entry_id: str = ""  # the entry intent's id
     entry_sent_at: str = ""
     stop_price: float = 0.0  # the resting stop that rides on the entry intent
