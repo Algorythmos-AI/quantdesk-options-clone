@@ -70,7 +70,8 @@ def test_a_restart_once_entries_could_run_keeps_the_names_the_first_arm_chose(tm
     assert _events(g, "names")[0]["restart"] is False
     saved = _saved(g)
     assert saved["names"] == chose and saved["session"] == g.day.isoformat() and saved["source"] == "focus"
-    assert dt.datetime.fromisoformat(saved["saved_at"]).utcoffset() == dt.timedelta(0)  # UTC, with its offset
+    assert saved["saved_at"].endswith("+00:00")  # UTC, with its offset
+    assert dt.datetime.fromisoformat(saved["saved_at"]) == sc.at("09:25", 2)
 
 
 def test_a_restart_before_the_first_entry_time_with_a_plan_today_keeps_the_names(tmp_path: Path) -> None:
@@ -110,14 +111,98 @@ def test_an_unreadable_or_other_sessions_names_file_is_not_used(tmp_path: Path) 
     assert g.r.chosen_names() is None
     path.write_text(json.dumps({"session": day, "source": "focus", "names": ["spy"]}))
     assert g.r.chosen_names() == (["SPY"], "focus")
+    reasons = [e["reason"] for e in _events(g, "names_not_restored")]
+    assert reasons == ["missing", "unreadable", "session", "source", "shape"]
 
 
-def test_a_restart_with_an_unusable_file_chooses_afresh(tmp_path: Path) -> None:
-    g, reads = _rig(tmp_path, "11:00")
-    g.r.names_path().parent.mkdir(parents=True)
-    g.r.names_path().write_text(json.dumps({"session": "2026-12-01", "source": "focus", "names": ["NVDA"]}))
+def test_every_source_prepare_can_write_is_read_back(tmp_path: Path) -> None:
+    g, _ = _rig(tmp_path, "11:00")
+    g.r.names["AMZN"] = g.r.names.get("AMZN") or _name("AMZN")
+    for source in ("focus", "focus+top-up", "fallback", "fallback+top-up"):
+        g.r.save_names(source)
+        assert g.r.chosen_names() == (["AMZN"], source)
+
+
+def _name(root: str) -> Any:
+    from quantdesk_options_clone.runner import Name
+
+    return Name(root, [], {})
+
+
+def _unusable_restart(tmp_path: Path, write: Any) -> tuple[Rig, list[int]]:
+    g, _ = _rig(tmp_path, "09:25")
     g.r.arm()
-    assert reads == [1] and set(FOCUS) <= set(g.r.names) and "NVDA" not in g.r.names
+    write(g.r.names_path())
+    again, reads = _rig(tmp_path, "11:00")
+    again.r.arm()
+    return again, reads
+
+
+def test_a_restart_whose_saved_names_cannot_be_used_keeps_entries_off_and_pages(tmp_path: Path) -> None:
+    day = "2026-12-01"
+    for i, write in enumerate(
+        [
+            lambda f: f.unlink(),
+            lambda f: f.write_text("{not json"),
+            lambda f: f.write_text(json.dumps({"session": day, "source": "focus", "names": ["NVDA"]})),
+            lambda f: f.write_text(json.dumps({"session": None, "source": "hand-edited", "names": ["NVDA"]})),
+        ]
+    ):
+        g, reads = _unusable_restart(tmp_path / str(i), write)
+        assert g.r.names == {} and reads == []  # the focus route is not read, nothing is topped up
+        assert g.r.off["names"] == "saved names unusable" and "options-clone:names-unusable" in g.pages.keys()
+        assert _events(g, "names")[-1]["restart"] is True and _events(g, "names_not_restored")
+
+
+def test_an_open_plan_is_still_managed_after_a_restart_that_keeps_no_name(tmp_path: Path) -> None:
+    g, _ = _unusable_restart(tmp_path, lambda f: f.unlink())
+    p = g.open_plan()  # SPY is always read; this plan is on a root that is no longer a name
+    p.root = "AMZN"
+    g.r.names.clear()  # as after the restart above, or a name the final pre-market read removed
+    g.minute_rows("11:00")
+    g.data.minutes_rows["AMZN"] = list(g.data.minutes_rows["SPY"])
+    _, _, stalled, bars_ok = g.r.read_tape(g.clock.t)
+    assert bars_ok.get("AMZN") is True and "AMZN" not in stalled  # managed on its own bars, not exited as stalled
+
+
+def test_a_late_first_arm_with_no_names_record_yet_chooses_normally(tmp_path: Path) -> None:
+    g, reads = _rig(tmp_path, "10:30")
+    g.r.arm()
+    assert reads == [1] and set(FOCUS) <= set(g.r.names) and "names" not in g.r.off
+    assert _events(g, "names")[-1]["restart"] is False and not _events(g, "names_not_restored")
+
+
+def test_a_restart_exactly_at_the_first_entry_time_keeps_the_names(tmp_path: Path) -> None:
+    g, _ = _rig(tmp_path, "09:25")
+    g.r.arm()
+    before, reads = _rig(tmp_path / "x", "09:25")  # one second earlier is still a normal arm
+    before.r.journal = g.journal
+    before.r.write = g.journal.write
+    before.r.state = g.r.state
+    before.clock.t = sc.at("10:00") - dt.timedelta(seconds=1)
+    before.r.prepare()
+    assert reads == [1] and _events(g, "names")[-1]["restart"] is False
+    again, reads = _rig(tmp_path, "10:00", focus=("NVDA",))
+    again.clock.t = sc.at("10:00")
+    again.r.arm()
+    assert reads == [] and _events(again, "names")[-1]["restart"] is True and "NVDA" not in again.r.names
+
+
+def test_a_failed_save_is_journaled_and_paged(tmp_path: Path) -> None:
+    g, _ = _rig(tmp_path, "09:25")
+    (g.r.state / "names").parent.mkdir(parents=True, exist_ok=True)
+    (g.r.state / "names").write_text("")  # a file where the folder should be
+    g.r.arm()
+    assert _events(g, "names_not_saved") and "options-clone:names-not-saved" in g.pages.keys()
+
+
+def test_a_restart_with_an_empty_desk_keeps_only_the_listed_names_and_says_so(tmp_path: Path) -> None:
+    g, _ = _rig(tmp_path, "09:25")
+    g.r.arm()
+    again, _ = _rig(tmp_path, "11:00")
+    again.r.desk = []  # an unreadable desk file reads as an empty desk
+    again.r.arm()
+    assert set(again.r.names) <= {"SPY", "QQQ"} and _events(again, "restart_desk_empty")
 
 
 def test_a_restart_drops_a_saved_name_taken_off_the_desk_and_keeps_the_listed_names(tmp_path: Path) -> None:
@@ -254,5 +339,16 @@ def test_a_winning_trade_or_an_exit_time_without_its_offset_restores_no_cooldown
     naive = _plan(g, "AMZN", 1.5, 1.0, "10:30", n=2)
     naive.exit_at = f"{g.day.isoformat()}T10:30:00"
     g.r.plans = [naive]
+    g.r.restore_cooldowns()
+    assert g.r.names["AMZN"].cooldown_until is None
+
+
+def test_a_losing_plan_from_the_day_before_restores_no_cooldown(tmp_path: Path) -> None:
+    g = _armed_after_a_loss(tmp_path, "10:40", exit_fill=1.9)  # today's trade won
+    old = _plan(g, "AMZN", 1.5, 1.0, "10:30", n=2)
+    yesterday = (g.day - dt.timedelta(days=1)).isoformat()
+    old.trade_id, old.date = f"{yesterday}-O-1", yesterday
+    old.exit_at = (sc.at("10:30") - dt.timedelta(minutes=5)).isoformat()  # its cooldown would still run if dated today
+    g.r.plans.append(old)
     g.r.restore_cooldowns()
     assert g.r.names["AMZN"].cooldown_until is None

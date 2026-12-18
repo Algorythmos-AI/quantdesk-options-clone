@@ -52,7 +52,7 @@ LAST_MINUTE_GRACE: Final = decide.LAST_MINUTE_GRACE
 PREMARKET_FINAL_AFTER_S: Final = 3.0
 PREMARKET_MARKS: Final = ("PMKH", "PMKL")
 LEVELS_BARS_QUALITY: Final = "levels_bars_quality"  # QD-DEC-0001 decision change
-NAME_SOURCES: Final = ("focus", "focus+top-up", "fallback")  # the `source` values a saved names file may carry
+NAME_SOURCES: Final = ("focus", "focus+top-up", "fallback", "fallback+top-up")  # what `prepare` may save as source
 # A gateway or levels failure at arm is tried again this often until this long before `day.first_entry`, then paged.
 ARM_RETRY_EVERY: Final = dt.timedelta(seconds=60)
 ARM_RETRY_STOP_BEFORE: Final = dt.timedelta(minutes=2)
@@ -382,7 +382,6 @@ class Runner:
     def finish_arm(self) -> None:
         """Mark today's names and write the armed line: once, after the gateway part of arm has succeeded."""
         self.prepare()
-        self.restore_cooldowns()
         a = self.acct
         self.write(
             "armed",
@@ -484,14 +483,24 @@ class Runner:
         the standing names, topped up from `names.top_up` in order until at least `names.min_names` can be traded."""
         cfg_n = self.cfg["names"]
         cap = int(cfg_n["max_names"])
-        # Once entries could have run (the first entry time has passed, or a plan exists today), a restart keeps the
-        # names this session chose at its first arm; before that it chooses afresh, as a first arm does.
-        chosen = self.chosen_names() if self.now() >= self.ck.first_entry or self.today() else None
+        # A restart (this session already journaled its names) once entries could have run (the first entry time has
+        # passed, or a plan exists today) keeps the names the session chose; before that it chooses afresh, as a first
+        # arm does. A first arm that starts late has no names record yet and chooses as usual.
+        restart = self.journal.has_event("names", self.day, NEW_YORK) and (
+            self.now() >= self.ck.first_entry or bool(self.today())
+        )
+        chosen = self.chosen_names() if restart else None
+        if restart and chosen is None:
+            self.unusable_names()
+            return
         if chosen is not None:
             wanted, source = chosen
-            # The desk is checked again; a name from the configured lists is never off the desk.
+            # The desk is checked again; a name from the configured lists is never off the desk. An unreadable desk
+            # cannot be told from an empty one here, so it leaves only those names, as at a first arm, and says so.
             listed = {str(x).upper() for k in ("fallback", "standing", "top_up") for x in cfg_n.get(k, [])}
             on = {str(x).upper() for x in self.desk}
+            if not on:
+                self.write("restart_desk_empty")
             off_desk = [r for r in wanted if r not in on and r not in listed]
             wanted = [r for r in wanted if r not in off_desk]
             standing = [r for r in dict.fromkeys(str(x).upper() for x in cfg_n.get("standing", [])) if r in wanted]
@@ -613,6 +622,20 @@ class Runner:
         )
         if not self.names:
             self.off["names"] = "no name to trade"
+        self.restore_cooldowns()
+
+    def unusable_names(self) -> None:
+        """A restart whose saved names cannot be used takes no name: entries are off for the day, open plans are still
+        managed to their exits, and the owner is paged."""
+        self.names_source = None
+        self.write("names", source=None, names=[], restart=True, saved="unusable")
+        self.off["names"] = "saved names unusable"
+        self.page(
+            "names-unusable",
+            "Options clone: saved names unusable",
+            "A restart could not use the session's saved names; entries are off today, exits go on.",
+            4,
+        )
 
     def names_path(self) -> Path:
         return self.state / "names" / f"{self.session}.json"
@@ -636,24 +659,36 @@ class Runner:
             tmp.replace(path)
         except OSError as e:
             self.write("names_not_saved", error=e.__class__.__name__)
+            self.page(
+                "names-not-saved",
+                "Options clone: today's names not saved",
+                f"{pg.exc_name(e)}; a restart later today will keep entries off.",
+                4,
+            )
 
     def chosen_names(self) -> tuple[list[str], str] | None:
         """The names an earlier arm of this session kept, and their source; None when there is no such file or it cannot
         be used (unreadable, another session's, an unknown source). An empty list is kept: every name was dropped, and a
         restart must not bring one back."""
+        error: str | None = None
         try:
-            raw = json.loads(self.names_path().read_text())
+            raw: Any = json.loads(self.names_path().read_text())
         except FileNotFoundError:
-            return None
+            reason = "missing"
         except (OSError, ValueError) as e:
-            self.write("names_not_restored", error=e.__class__.__name__)
-            return None
-        if not isinstance(raw, dict) or raw.get("session") != self.session or raw.get("source") not in NAME_SOURCES:
-            return None
-        names = raw.get("names")
-        if not isinstance(names, list) or not all(isinstance(x, str) for x in names):
-            return None
-        return list(dict.fromkeys(x.upper() for x in names)), str(raw["source"])
+            reason, error = "unreadable", e.__class__.__name__
+        else:
+            names = raw.get("names") if isinstance(raw, dict) else None
+            if not isinstance(raw, dict) or not isinstance(names, list) or not all(isinstance(x, str) for x in names):
+                reason = "shape"
+            elif raw.get("session") != self.session:
+                reason = "session"
+            elif raw.get("source") not in NAME_SOURCES:
+                reason = "source"
+            else:
+                return list(dict.fromkeys(x.upper() for x in names)), str(raw["source"])
+        self.write("names_not_restored", reason=reason, **({"error": error} if error else {}))
+        return None
 
     def restore_cooldowns(self) -> None:
         """Rebuild each name's cooldown after a losing trade from today's closed plans: the exit time plus
@@ -804,7 +839,8 @@ class Runner:
         for root in roots:
             if not pre_q.ok.get(root, False):
                 # levels_bars_quality: no pre-market levels from bars market-data did not vouch for; the name is out for
-                # the day (no entry has been looked for yet, so no position can be open on it)
+                # the day. After a restart a plan may be open on it: `read_tape` still reads its root, so it is managed
+                # to its exit as before
                 excluded[root] = list(pre_q.codes.get(root, ()))
                 del self.names[root]
                 continue
@@ -836,7 +872,8 @@ class Runner:
         """The 2-minute bars, tapes, the roots whose feed has stalled, and market-data's verdict on each root's bars
         (`bars_ok`; a root whose bars it did not vouch for is false, never assumed clean). The deciders treat a root with
         `bars_ok` false exactly as a stalled one: no entry on it, an open position on it exits `stock-feed-stalled`."""
-        roots = sorted(set(self.names) | {"SPY"})
+        # An open plan's root is read even when the root is no longer one of today's names, so it is managed as before.
+        roots = sorted(set(self.names) | {"SPY"} | {p.root for p in self.plans if p.active})
         bars: dict[str, list[regime.Bar]] = {}
         tapes: dict[str, regime.Tape] = {}
         stalled: set[str] = set()
