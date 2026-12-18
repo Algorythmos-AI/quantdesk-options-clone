@@ -99,6 +99,9 @@ _ENTRY_GUARD: Final = frozenset(
         "LATCH_WEEK",
         "LATCH_CORRELATED",
         "LATCH_ENGINE",
+        # standing latches: they stay until the owner removes the file, so refused entries must not use up the cap
+        "LATCH_UNPROTECTED",
+        "LATCH_STOP_SLIPPAGE",
         "LEASE_NOT_HELD",
         "RECONCILE_UNCLEAN",
         "BROKER_VIEW_STALE",

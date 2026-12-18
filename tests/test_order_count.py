@@ -65,6 +65,8 @@ def _send_entry(g: Rig, bar_end: str, ask: float = 1.50) -> OptionPlan:
     [
         ("entry", ("QUOTE_STALE",), True),
         ("entry", ("KILL_2", "LATCH_DAY", "SIZE_ZERO"), True),
+        ("entry", ("LATCH_UNPROTECTED",), True),  # a standing latch: on until the owner removes it
+        ("entry", ("LATCH_STOP_SLIPPAGE",), True),
         ("entry", ("ENTITLEMENT_LOST", "BROKER_CLOCK_STALE"), True),  # the gateway's own pauses
         ("entry", ("INTENT_INVALID",), True),
         ("entry", ("LEASE_NOT_HELD",), True),
@@ -108,6 +110,27 @@ def test_an_entry_the_gateway_refuses_before_sending_is_not_an_order_and_a_resta
     assert p.state == "rejected" and len(g.gw.sent) == 1 and (p.seq, p.held_back) == (1, 1)
     (back,) = PlanStore(g.r.store.root).load_all()
     assert back.seq - back.held_back == 0  # saved: a restart counts it the same way
+
+
+@pytest.mark.parametrize("latch", ["LATCH_UNPROTECTED", "LATCH_STOP_SLIPPAGE"])
+def test_entries_refused_under_a_standing_latch_leave_the_cap_whole_for_when_the_owner_clears_it(
+    tmp_path: Path, latch: str
+) -> None:
+    """A standing latch stays on until the owner removes its file, so every entry it refuses must stay uncounted:
+    otherwise the day's cap is used up while it is on and entries stay off after the owner clears it."""
+    g = Rig(tmp_path, "10:30")
+    _use(g, RefusingGateway(codes=(latch,)))
+    cap = g.r.lim.max_orders_per_day
+    minutes = int(g.r.cfg["bars"]["minutes"])
+    for _ in range(cap + 1):  # one entry per bar, each refused by the latch
+        _send_entry(g, _bar_end(g.clock.t, minutes))
+        g.clock.advance(minutes * 60)
+    assert len(g.gw.sent) == cap + 1 and all(p.state == "rejected" for p in g.r.plans)
+    assert g.r.context().orders_today == 0
+    try:  # the latch cleared: the cap is not what stops the next entry
+        check_entry(1, 1.5, g.r.context(), g.r.lim, sc.OCC, "SPY")
+    except EntryRefused as e:
+        assert e.code != "max-orders", e
 
 
 def test_an_entry_the_broker_refused_still_counts(tmp_path: Path) -> None:
