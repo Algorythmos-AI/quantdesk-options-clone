@@ -1,4 +1,4 @@
-# Ported from trading-lab-research@96b66c09 src/wt/live/runner_o.py; changes: decision logic moved to decide.py, every broker call is an intent (intent_book.py), data from market-data, focus and edition from quantdesk-api, the flat check reads the gateway's reconcile answer, the kill-file reads become a local entries_off file, the chain-broken flag reads core's ledger verification, blocking quote age, halt and shock pauses, clock skew and expiry-day rules enforced, research arms and dashboard publishing not ported
+# Ported from trading-lab-research@f1fb813e src/wt/live/runner_o.py; changes: decision logic moved to decide.py, every broker call is an intent (intent_book.py), data from market-data, focus and edition from quantdesk-api, the flat check reads the gateway's reconcile answer, the kill-file reads become a local entries_off file, the chain-broken flag reads core's ledger verification, blocking quote age, halt and shock pauses, clock skew and expiry-day rules enforced, research arms and dashboard publishing not ported; the day's order count leaves out intents refused before sending
 """The options clone's session loop: one same-day or nearest-expiry call or put at a time, by the registered rules.
 
 One session, from arm (09:25 New York) to the close. Every 10 seconds it reads the account from the gateway, the stock bars
@@ -250,7 +250,7 @@ class Runner:
             names_today=set(self.names),
             entries_today=len(filled),
             attempts=attempts,
-            orders_today=sum(p.seq for p in today),
+            orders_today=sum(p.seq - p.held_back for p in today),
             open_positions=sum(p.state in ("open", "exiting") for p in self.plans),
             unknown_outstanding=any(p.state == "entering" and p.trade_id != self.sending for p in self.plans),
             account_holds=set(self.account_holds),

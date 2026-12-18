@@ -127,3 +127,14 @@ Not decision fields:
     its limit (premiums under about $0.20 with the 25% stop) is refused before it is sent (guard `stop-not-below-limit`),
     which the gateway would refuse as `ENTRY_STOP_NOT_BELOW`. The paper desk would have sent it. A replay trace still
     shows `enter: true` for that bar; the live journal shows `guard-stop-not-below-limit`.
+17. **The day's order count leaves out intents refused before sending** (the paper desk did the same for its own guard
+    from lab #737; not `order_budget_counts_intent_chain`, which is about one order carried by successive intents):
+    `max_orders_per_day` counts every intent a trade posted (`seq`) less those the gateway refused before any order of it
+    left (`held_back`). The gateway's codes decide it, exact codes only, per kind (`intents.REFUSED_BEFORE_SEND`):
+    validation, id, arming, kill, latch, pause, time, quote and size refusals of an entry; `NO_TRADE` of an exit or
+    flatten; `NO_TRADE`, `NOT_OPEN` and `STOP_NOT_RAISED` of a protect. A broker refusal, `NOT_PLACED`, `SEND_FAILED`,
+    `EXIT_FAILED`, `JOURNAL_FAILURE`, `DUPLICATE_TERMS_DIFFER`, `OUTCOME_UNKNOWN`, `STOP_MOVE_*`, a passing refusal
+    (`BROKER_UNREADABLE`, `LEASE_*`, run again when re-posted), an unknown code, no code, and any re-post's answer still
+    count. Engine-side refusals are never posted and never counted. Posting stays bounded without the cap: one entry per
+    name per finished bar, `exits.protect_max_rerest` protects (or 60 s unprotected), one exit or flatten per
+    `exits.exit_resend_s`. There is no exit backstop on the count here: exits were never gated by it.

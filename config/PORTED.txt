@@ -4,3 +4,4 @@
 # that is not listed.
 source 96b66c09 2026-11-28: the base of the port
 config/events/macro_events.csv: ported from trading-lab-research@96b66c09 config/events/macro_events.csv; changes: none to the rows (a header line is not allowed in this file, so the provenance is stated here)
+source f1fb813e 2026-11-29: an intent refused before any order leaves is not counted toward the day's orders, lab #737
