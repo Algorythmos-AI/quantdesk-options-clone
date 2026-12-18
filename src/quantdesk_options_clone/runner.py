@@ -352,7 +352,7 @@ class Runner:
             self.page(
                 "chain-broken",
                 "Options clone: journal chain broken",
-                f"{pg.count(len(breaks))} break(s); entries are off.",
+                f"Breaks in the chain: {pg.count(len(breaks))}; entries are off.",
                 5,
             )
         try:
@@ -384,7 +384,7 @@ class Runner:
             self.page(
                 "calendar",
                 "Options clone: calendar differs",
-                f"{pg.count(len(bad))} day(s) differ from the broker's.",
+                f"Days that differ from the broker's: {pg.count(len(bad))}.",
                 5,
             )
         if self.journal.failed:
@@ -424,7 +424,7 @@ class Runner:
             self.page(
                 "flatten-required",
                 "Options clone: a position no plan knows",
-                "Entries are off today. See docs/runbooks/options-clone.md.",
+                "Entries are off today. See the options clone runbook.",
                 5,
             )
         return True
@@ -680,7 +680,7 @@ class Runner:
             self.page(
                 "names-fallback",
                 "Options clone: trading the fallback names",
-                "No focus edition for today could be read (the api is unreachable, unsigned, or has no edition).",
+                "No focus edition for today could be read: the api is unreachable, unsigned, or has no edition.",
                 4,
             )
         self.write(
@@ -888,7 +888,7 @@ class Runner:
             self.page(
                 "flatten-required",
                 "Options clone: FLATTEN REQUIRED",
-                why + ". Close it by hand in the Alpaca app (docs/runbooks/options-clone.md).",
+                why + ". Close it by hand in the Alpaca app; see the options clone runbook.",
                 5,
             )
 
@@ -1042,7 +1042,7 @@ class Runner:
             if failed:
                 self.raw_fire(
                     f"options-clone:protect-failed-{p.trade_id}",
-                    "Options clone: stop could not be rested",
+                    "Options clone: the stop could not be rested",
                     "The position is being closed.",
                     5,
                 )
@@ -1239,13 +1239,13 @@ class Runner:
                 self.exit(p, "flatten", now, self.last_bid.get(p.trade_id))  # a do-not-exercise flatten intent (H8)
         if own:
             self.page(
-                "not-flat", "Options clone NOT FLAT", f"{pg.count(len(own))} open at {pg.hhmm(now)}; retrying.", 5
+                "not-flat", "Options clone: not flat", f"{pg.count(len(own))} open at {pg.hhmm(now)}; retrying.", 5
             )
         elif not flat:
             self.page(
                 "not-flat-unplanned",
-                "Options clone NOT FLAT: positions no plan holds",
-                f"{pg.count(len(unplanned))} position(s) in the account at {pg.hhmm(now)} that no loaded plan holds, or the account could not be read. See docs/runbooks/options-clone.md.",
+                "Options clone: not flat, positions no plan holds",
+                f"Positions in the account at {pg.hhmm(now)} that no loaded plan holds: {pg.count(len(unplanned))}, or the account could not be read. See the options clone runbook.",
                 5,
             )
 

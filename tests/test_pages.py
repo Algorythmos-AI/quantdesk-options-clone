@@ -337,6 +337,13 @@ def test_every_page_text_the_engine_can_produce_has_no_symbol_price_or_account()
             assert ".symbol" not in key and ".root" not in key and "occ" not in key.lower(), where
 
 
+def test_core_s_scrubber_leaves_every_page_text_as_written() -> None:
+    """The relay sends `scrub(text)`: a text the scrubber would change reaches the phone mangled ("NOT FLAT" became
+    "(sym) (sym)", "break(s)" "break((sym))")."""
+    bad = [(where, t) for where, t in page_texts() if not is_page_safe(t)]
+    assert bad == []
+
+
 def test_the_wrapped_keys_are_dated_or_per_trade() -> None:
     checked = 0
     for where, kind, recv, call, fn in page_sites():
