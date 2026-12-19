@@ -21,8 +21,19 @@ ROOT = Path(__file__).resolve().parents[1]
 OCC = "SPY261202C00100000"
 
 
-def cfg() -> dict[str, Any]:
+REF = "live-main"  # the label the tests' intents carry; on the host it comes from the owner's account.yaml
+
+
+def raw() -> dict[str, Any]:
+    """The shipped configuration as it is in the image: no account_ref."""
     c: dict[str, Any] = yaml.safe_load((ROOT / "config" / "options_clone.yaml").read_text())
+    return c
+
+
+def cfg() -> dict[str, Any]:
+    """The configuration the session runs with: the shipped file and the owner's account_ref."""
+    c = raw()
+    c["gateway"]["account_ref"] = REF
     return c
 
 

@@ -26,7 +26,7 @@ from quantdesk_core.errors import FailClosedError
 
 from quantdesk_options_clone import clone_names, events
 from quantdesk_options_clone.apiclient import HttpApi
-from quantdesk_options_clone.config import load_config, load_yaml
+from quantdesk_options_clone.config import load_config, load_yaml, read_account_ref
 from quantdesk_options_clone.intents import HttpGateway
 from quantdesk_options_clone.journal import Journal
 from quantdesk_options_clone.limits import Limits
@@ -169,6 +169,19 @@ def run(
         )
         now = dt.datetime.now(NEW_YORK)
         day = day or now.date()
+        try:  # the owner's account label: required, never baked (an intent under another ref is refused at the gateway)
+            g["account_ref"] = read_account_ref(data_dir)
+        except FailClosedError as e:
+            log("account_not_configured", codes=list(e.codes))
+            journal.write("account_not_configured", codes=list(e.codes))
+            pager.fire(
+                f"options-clone-account-{day.isoformat()}",
+                "Options clone did not start: the account file",
+                "The owner's account file is missing or invalid; the code is in the journal. No session today.",
+                5,
+            )
+            pager.close()
+            return 2
         calendar = None
         for attempt in range(CONNECT_TRIES):
             try:

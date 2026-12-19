@@ -509,11 +509,11 @@ def test_the_shipped_config_is_valid_and_a_forbidden_key_is_refused(tmp_path: An
         ("", "orders"),
         ("", "account"),
     ):
-        bad = sc.cfg()
+        bad = sc.raw()
         (bad[path] if path else bad)[key] = "x"
         with pytest.raises(ConfigFileError):
             validate(bad)
-    slow = sc.cfg()
+    slow = sc.raw()
     slow["feeds"]["quote_max_age_s"] = 60
     with pytest.raises(ConfigFileError):
         validate(slow)
