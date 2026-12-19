@@ -96,10 +96,10 @@ purpose; the session still fails, because the paper desk's reference traces were
 Not decision fields. Where QD-DEC-0001 registers the behaviour as a decision change, its code is given with the item.
 5. **Pages** go through the api's internal relay (the engine has no egress; core `Alerts.for_relay`), one page per key and New
    York day (the date is in the key, as nothing resolves a key). No dead-man ping is sent from the engine.
-5b. **A lost priority-5 page turns entries off for the day** (`page_lost_fail_closed`, QD-DEC-0005, PROPOSED): with
+5b. **A lost priority-5 page turns entries off for the day** (`page_lost_fail_closed`, QD-DEC-0004, PROPOSED): with
    core 0.3.1 that includes a page the api's relay answers 503 `PAGE_LOST`, and one sent on no channel within 60 s.
    Exits go on; the engine journals `page_lost`. The session runner pages under the role `oc-session`, the pipeline
-   jobs under `oc-jobs`. Unregistered until QD-DEC-0005 is accepted.
+   jobs under `oc-jobs`. Unregistered until QD-DEC-0004 is accepted.
 5a. **Clock skew** (decision change `skew_enforced`): `feeds.max_skew_s` (2) was configured and never read. Local
    clock against the broker's (market-data `/calendar`); over it, or unreadable, entries are off until it is back inside
    (checked every 30 s, never a latch).

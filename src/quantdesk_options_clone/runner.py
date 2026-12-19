@@ -196,7 +196,7 @@ class Runner:
         """Core's pager contract: a priority-5 page it could neither deliver nor spool is re-raised by `check()`, and the
         loop must fail closed (entries off for the day, exits still managed). Doubles without `check` are left alone.
 
-        Authority: QD-DEC-0005 (`page_lost_fail_closed`, PROPOSED; not to be merged until ACCEPTED). With core 0.3.1 a
+        Authority: QD-DEC-0004 (`page_lost_fail_closed`, PROPOSED; not to be merged until ACCEPTED). With core 0.3.1 a
         priority-5 page the api's relay answers 503 `PAGE_LOST` (the api could neither send nor spool it) is lost too,
         and so is one sent on no channel within 60 s; both turn entries off here."""
         check = getattr(self.pager, "check", None)

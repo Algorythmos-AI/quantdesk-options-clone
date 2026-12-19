@@ -41,7 +41,7 @@ LOCK_NAME = "options-clone-session.lock"
 
 def close_pager(pager: Any, journal: Journal) -> bool:
     """Close the pager before any trading started. With core 0.3.1 `close` raises for a priority-5 page it leaves
-    unsent (or that the relay answered `PAGE_LOST`, QD-DEC-0005): journal and log it, and let the job exit with its own
+    unsent (or that the relay answered `PAGE_LOST`, QD-DEC-0004): journal and log it, and let the job exit with its own
     code rather than a traceback. False when a page was lost."""
     try:
         pager.close()

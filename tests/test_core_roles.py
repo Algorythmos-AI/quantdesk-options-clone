@@ -1,4 +1,4 @@
-"""Core 0.3.1 in the engine: the api relay's 503 `PAGE_LOST` is a lost page, so entries go off for the day (QD-DEC-0005,
+"""Core 0.3.1 in the engine: the api relay's 503 `PAGE_LOST` is a lost page, so entries go off for the day (QD-DEC-0004,
 `page_lost_fail_closed`); and the session runner and the pipeline jobs page under their own roles, so each has first
 claim on its own lost priority-5 pages and another role takes one only after core's grace.
 
@@ -51,8 +51,8 @@ def wait_for(cond: Callable[[], bool], within_s: float = 5.0) -> bool:
     return cond()
 
 
-# ---- QD-DEC-0005: PAGE_LOST from the relay is a loss --------------------------------------------------------------------
-def test_qd_dec_0005_page_lost_from_the_relay_turns_entries_off_for_the_day_and_exits_go_on(tmp_path: Path) -> None:
+# ---- QD-DEC-0004: PAGE_LOST from the relay is a loss --------------------------------------------------------------------
+def test_qd_dec_0004_page_lost_from_the_relay_turns_entries_off_for_the_day_and_exits_go_on(tmp_path: Path) -> None:
     g = Rig(tmp_path)
     g.minute_rows("11:00")
     p = g.open_plan()
