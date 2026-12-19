@@ -1,4 +1,4 @@
-# Ported from trading-lab-research@96b66c09 config/options_clone.yaml; changes: values kept; paper/account/orders keys removed, feed names removed (market-data chooses them), gateway/market-data/api blocks added, quote_stale_flat_s replaced by quote_max_age_s, the unread pause and skew keys are now read, comments rewritten
+# Ported from trading-lab-research@96b66c09 config/options_clone.yaml; changes: values kept; paper/account/orders keys removed, account_ref moved to the owner's file, feed names removed (market-data chooses them), gateway/market-data/api blocks added, quote_stale_flat_s replaced by quote_max_age_s, the unread pause and skew keys are now read, comments rewritten
 # Options clone: one single-leg call or put at a time. Times are America/New_York.
 # This file holds the values of the ported strategy. Changing one is a new registered record, not an edit in place.
 version: 1
@@ -13,7 +13,7 @@ gateway:
   state_path: /v1/state/options_clone
   reconcile_path: /v1/reconcile/options_clone
   key_id: options-clone-1             # the machine key id execution maps to this engine (secret file qd_publish_key)
-  account_ref: live-main              # the opaque label of the one live account, never its number
+  # account_ref is not here: the session reads it from the owner's file /data/owner/account.yaml (never a number)
   timeout_s: 5
 market_data:
   base_url: "http://market-data:8081"
