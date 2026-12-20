@@ -42,6 +42,12 @@ the lock. A job that finds an input missing never exits 0.
 One machine key id, `options-clone-1`, serves the gateway and the api's page relay (secret `qd_publish_key`). The owner registers it in
 execution's `qd_engine_keys` and in the api's `scopes.json` with the `alerts` scope plus the ingest scopes.
 
+The account label every intent carries is the owner's, not the image's: the session reads `/data/owner/account.yaml`
+(one line, `account_ref: <ref>`, core's `account_ref` shape: a name, never an account number), mounted read-only from
+`/srv/quantdesk/owner/options-clone/`. It must equal execution's `QD_ACCOUNT_REF` (the gateway refuses any other ref,
+`ACCOUNT_REF_MISMATCH`). Without a valid file the session does not start (exit 2, a priority-5 page, the code in the
+journal). The pipeline jobs do not read it.
+
 An image, `ghcr.io/algorythmos-ai/quantdesk-options-clone`, built by CI and pinned by digest in the job summary.
 At P5, `quantdesk-infra` will render `jobs.yaml` into systemd timers; until then the schedule is parked there
 (`jobs/parked/options-clone.yaml`) and no unit runs. It will run the image with the mounted data folder `/data` and the
