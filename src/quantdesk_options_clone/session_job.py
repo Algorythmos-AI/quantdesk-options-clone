@@ -189,7 +189,7 @@ def run(
                 "The owner's account file is missing or invalid; the code is in the journal. No session today.",
                 5,
             )
-            pager.close()
+            close_pager(pager, journal)
             return 2
         calendar = None
         for attempt in range(CONNECT_TRIES):

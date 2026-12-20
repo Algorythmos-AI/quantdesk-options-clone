@@ -209,3 +209,18 @@ def test_a_session_without_a_valid_owner_file_refuses_to_start_and_pages(
     assert [e["codes"] for e in refused] == [[code]]
     out = capsys.readouterr().out
     assert code in out and "5678" not in out and all("5678" not in m for f in p.fired for m in f[:3])
+
+
+def test_a_lost_page_about_the_account_file_is_journaled_and_the_job_still_exits_2(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No owner's file, and its page is lost: core's pager raises at the close (QD-DEC-0004). The job journals
+    `page_lost` and exits with its own code, never a traceback."""
+    _session(monkeypatch, tmp_path)
+
+    def lost(_self: _Pager) -> None:
+        raise core_alerts.PageLostError
+
+    monkeypatch.setattr(_Pager, "close", lost)
+    assert _run(tmp_path) == 2
+    assert [e["event"] for e in _events(tmp_path)][-2:] == ["account_not_configured", "page_lost"]
