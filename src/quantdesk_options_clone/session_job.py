@@ -24,7 +24,7 @@ from quantdesk_core.clock import CalendarError
 from quantdesk_core.config import read_secret
 from quantdesk_core.errors import FailClosedError
 
-from quantdesk_options_clone import clone_names, events
+from quantdesk_options_clone import clone_names, events, paths
 from quantdesk_options_clone.apiclient import HttpApi
 from quantdesk_options_clone.config import load_config, load_yaml, read_account_ref
 from quantdesk_options_clone.intents import HttpGateway
@@ -37,6 +37,19 @@ from quantdesk_options_clone.runner import ARM_AT, Runner
 CONNECT_TRIES, CONNECT_WAIT_S = 5, 60.0
 LOOP_ERRORS_PAGED = 3  # polls that raised in a row before the loop pages and turns entries off
 LOCK_NAME = "options-clone-session.lock"
+
+
+def close_pager(pager: Any, journal: Journal) -> bool:
+    """Close the pager before any trading started. With core 0.3.1 `close` raises for a priority-5 page it leaves
+    unsent (or that the relay answered `PAGE_LOST`, QD-DEC-0004): journal and log it, and let the job exit with its own
+    code rather than a traceback. False when a page was lost."""
+    try:
+        pager.close()
+    except core_alerts.PageLostError:
+        journal.write("page_lost")
+        log("page_lost")
+        return False
+    return True
 
 
 def log(event: str, **kw: Any) -> None:
@@ -162,11 +175,7 @@ def run(
         beat = Heartbeat(gateway, stale_after_s=max(120.0, 6 * poll))
         # The engine has no egress: its pages go to the api's internal relay, and it sends no dead-man ping (the
         # off-host check watches the api's snapshots and the host timers).
-        pager = core_alerts.Pager(
-            core_alerts.Alerts.for_relay(
-                state / "alerts", cfg["api"]["alert_relay_url"], key_id=str(cfg["api"]["key_id"]), key=key
-            )
-        )
+        pager = paths.session_pager(state, cfg["api"]["alert_relay_url"], str(cfg["api"]["key_id"]), key)
         now = dt.datetime.now(NEW_YORK)
         day = day or now.date()
         try:  # the owner's account label: required, never baked (an intent under another ref is refused at the gateway)
@@ -197,12 +206,12 @@ def run(
                 "Five tries failed.",
                 5,
             )
-            pager.close()
+            close_pager(pager, journal)
             return 2
         try:
             if calendar.session_for(day) is None:
                 journal.write("no_session", session=day.isoformat())
-                pager.close()
+                close_pager(pager, journal)
                 return 0
         except CalendarError:
             pager.fire(
@@ -211,7 +220,7 @@ def run(
                 "Entries are off.",
                 5,
             )
-            pager.close()
+            close_pager(pager, journal)
             return 2
         files_ok = True
         macro: list[dict[str, str]] = []

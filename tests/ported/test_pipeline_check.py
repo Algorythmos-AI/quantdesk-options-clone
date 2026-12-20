@@ -1249,9 +1249,11 @@ def test_a_missing_calendar_file_pages_at_priority_4_and_running_short_at_3(tmp_
 
 
 class Recording:
-    """The real Alerts' once-per-day state under a fixed clock; nothing is sent."""
+    """The real Alerts' once-per-day rule under a fixed clock, over a relay that takes every page (an httpx mock).
+    Core 0.3.1 latches inside its delivery, so the double records what core really sent rather than replacing it."""
 
     def __init__(self, root, monkeypatch, at: dt.datetime) -> None:
+        import httpx
         from pydantic import SecretStr
 
         from quantdesk_core import alerts as alerts_mod
@@ -1260,13 +1262,21 @@ class Recording:
         outer = self
 
         class _A(alerts_mod.Alerts):
-            def _deliver(self, title, message, priority, key):
-                if "calendar." in message:  # the slot's own page (the fixtures are a
+            def _deliver(self, title, message, priority, key, *args, **kw):
+                status = super()._deliver(title, message, priority, key, *args, **kw)
+                if status == "sent" and "calendar." in message:  # the slot's own page (the fixtures are a
                     outer.got.append((title, message))  # morning's editions) is another key
-                return "sent"
+                return status
 
         # relay mode, as the engine builds it (paths.make_alerts): the engine holds no Telegram token
-        self.alerts = _A.for_relay(root, "http://api:8000/internal/alerts", key_id="options-clone", key=SecretStr("k"))
+        self.alerts = _A.for_relay(
+            root,
+            "http://api:8000/internal/alerts",
+            key_id="options-clone",
+            key=SecretStr("k"),
+            client=httpx.Client(transport=httpx.MockTransport(lambda _req: httpx.Response(200, json={"ok": True}))),
+            owner="oc-jobs",
+        )
         self.got: list[tuple[str, str]] = []
 
 
