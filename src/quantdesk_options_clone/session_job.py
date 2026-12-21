@@ -197,7 +197,7 @@ def run(
                 calendar, _ = data.calendar()
                 break
             except DataError as e:
-                log("calendar_read_failed", attempt=attempt + 1, error=e.__class__.__name__)
+                log("calendar_read_failed", attempt=attempt + 1, error=e.__class__.__name__, detail=str(e)[:64])
                 time.sleep(CONNECT_WAIT_S)
         if calendar is None:
             pager.fire(

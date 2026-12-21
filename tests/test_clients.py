@@ -8,6 +8,7 @@ from typing import Any
 import httpx
 import pytest
 from quantdesk_core import contracts, ids
+from quantdesk_core.clock import ET
 from quantdesk_core.contracts import ContractError
 
 from quantdesk_options_clone import intents as it
@@ -594,6 +595,30 @@ def test_the_calendar_is_asked_for_a_window_and_a_missing_broker_time_is_refused
     with pytest.raises(DataError):
         HttpMarketData("http://md", client=client(h)).calendar()
     assert {"start", "end"} <= set(seen[0].url.params)
+
+
+def test_the_calendar_window_stays_inside_what_market_data_holds() -> None:
+    """Market-data holds 10 days before its UTC date and answers 503 for a range reaching further back; in the New York
+    evening its date is a day ahead. A start earlier than 9 days back failed every read and stopped the session job."""
+    seen: list[httpx.Request] = []
+
+    def h(r: httpx.Request) -> httpx.Response:
+        seen.append(r)
+        return httpx.Response(
+            200,
+            json={
+                "start": r.url.params["start"],
+                "end": r.url.params["end"],
+                "days": [],
+                "broker_time": dt.datetime.now(dt.UTC).isoformat(),
+            },
+        )
+
+    HttpMarketData("http://md", client=client(h)).calendar()
+    today = dt.datetime.now(ET).date()
+    start, end = (dt.date.fromisoformat(seen[0].url.params[k]) for k in ("start", "end"))
+    assert today - dt.timedelta(days=9) <= start <= today - dt.timedelta(days=5)
+    assert end >= today + dt.timedelta(days=14)
 
 
 def test_the_pipeline_get_routes_the_brokers_paths_and_translates_the_contracts_answer() -> None:
