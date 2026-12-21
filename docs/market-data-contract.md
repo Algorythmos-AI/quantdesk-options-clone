@@ -11,7 +11,7 @@ needs and are not in market-data's listed API yet.
 | `GET /option/chain/{root}?expiry=&page_token=` | Alpaca's snapshots plus `quality_failures: {OCC: [codes]}`; the engine marks a quote it failed `usable: false` |
 | `GET /option/contracts/{root}?expiry=` or `?expiry_gte=&expiry_lte=` | `{contracts, open_interest, next_page_token}` (an execution relay) |
 | `GET /halt/{symbol}` | `halted` is true for halted and unknown, with `halted_at` and `resumed_at` |
-| `GET /calendar?start=&end=` | `days`, `start`, `end`, `broker_time` (null refuses the skew check); the engine asks for 21 days either side of today |
+| `GET /calendar?start=&end=` | `days`, `start`, `end`, `broker_time` (null refuses the skew check); the engine asks for 7 days back and 21 ahead of today (market-data holds only 10 back and refuses a range before that) |
 | `GET /snapshots`, `/corporate_actions`, `/news` | the selection jobs' inputs; Alpaca's bodies. News is internal-only: never into a page or a log line |
 
 The engine names no feed and refuses a SIP or OPRA answer that is not stamped. `usable: true` is the only "may enter" word:
