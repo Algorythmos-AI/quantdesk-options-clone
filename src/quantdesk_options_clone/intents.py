@@ -131,6 +131,7 @@ _ENTRY_GUARD: Final = frozenset(
         "ENTRY_WITHOUT_PROTECTION",
         "ENTRY_STOP_NOT_BELOW",
         "ENTRY_STOP_LIMIT_ABOVE_STOP",
+        "ENTRY_STOP_AT_BID",  # execution G-D5: the stop, as sent, is not below the bid; refused before any send
         "ENTRY_NOT_A_BUY",
     }
 )
