@@ -40,10 +40,10 @@ class Rig:
         self.journal = Journal(tmp / "journal" / "options_clone.jsonl", now=self.clock)
         if not self.journal.exists():
             self.journal.init()
-        # The paper desk's day stop, so a scenario's trade ends by the rule it is about; the shipped one is the owner's and
-        # smaller (tests/test_live_review.py, "the shipped daily stop").
+        # The paper desk's loss stops, so a scenario's trade ends by the rule it is about; the shipped ones are the owner's
+        # and smaller (tests/test_live_review.py, "the shipped loss stops").
         shipped = Limits.from_risk(yaml.safe_load((sc.ROOT / "config" / "risk.yaml").read_text()))
-        lim = dataclasses.replace(shipped, day_loss_latch=750.0)
+        lim = dataclasses.replace(shipped, day_loss_latch=750.0, week_loss_latch=2250.0, drawdown_latch=3750.0)
         self.r = Runner(
             day,
             cfg,

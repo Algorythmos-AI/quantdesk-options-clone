@@ -9,6 +9,7 @@ entry rests until the bid falls to it (`option_resting_stop`). Nothing here reac
 
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
 import math
 from collections.abc import Callable
@@ -34,7 +35,12 @@ ROOT = Path(__file__).resolve().parents[2]
 CFG: dict[str, Any] = yaml.safe_load((ROOT / "config" / "options_clone.yaml").read_text())
 CFG["gateway"]["account_ref"] = "live-main"  # the owner's account.yaml on the host; never in the shipped file
 OI_CFG = {**CFG, "contract": {**CFG["contract"], "min_open_interest": 1000}}
-LIM = Limits.from_risk(yaml.safe_load((ROOT / "config" / "risk.yaml").read_text()))
+LIM = dataclasses.replace(  # the paper desk's loss stops, which these ported tests were written against
+    Limits.from_risk(yaml.safe_load((ROOT / "config" / "risk.yaml").read_text())),
+    day_loss_latch=750.0,
+    week_loss_latch=2250.0,
+    drawdown_latch=3750.0,
+)
 DESK = read_desk(ROOT / "config" / "options_desk.yaml")
 DAY = d.DAY  # 2026-12-02, a Wednesday: the script's contracts expire today
 YYMMDD = DAY.strftime("%y%m%d")

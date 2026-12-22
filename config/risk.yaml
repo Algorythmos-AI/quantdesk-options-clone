@@ -1,4 +1,4 @@
-# Ported from trading-lab-research@96b66c09 config/risk.yaml section O; changes: section O only, comments rewritten, day_loss_latch is the owner's
+# Ported from trading-lab-research@96b66c09 config/risk.yaml section O; changes: section O only, comments rewritten, the three loss latches scaled to the owner's contract size
 # The engine's own decision-side limits for one contract, long only. The gateway applies the dollar limits of the
 # owner's arming record on top of these; neither side can raise the other's.
 O:
@@ -9,6 +9,7 @@ O:
   max_attempts_per_name: 2
   max_orders_per_day: 40
   max_open_positions: 1
-  day_loss_latch: 50  # the owner's, 2026-12-23 (the paper desk's is 750); docs/differences.md
-  week_loss_latch: 2250
-  drawdown_latch: 3750
+  # The owner's, 2026-12-23: the paper desk's 750 / 2250 / 3750 for a 1500 contract, scaled to 200 (docs/differences.md)
+  day_loss_latch: 100
+  week_loss_latch: 300
+  drawdown_latch: 500
