@@ -32,6 +32,7 @@ from tests import doubles as d
 
 ROOT = Path(__file__).resolve().parents[2]
 CFG: dict[str, Any] = yaml.safe_load((ROOT / "config" / "options_clone.yaml").read_text())
+CFG["gateway"]["account_ref"] = "live-main"  # the owner's account.yaml on the host; never in the shipped file
 OI_CFG = {**CFG, "contract": {**CFG["contract"], "min_open_interest": 1000}}
 LIM = Limits.from_risk(yaml.safe_load((ROOT / "config" / "risk.yaml").read_text()))
 DESK = read_desk(ROOT / "config" / "options_desk.yaml")

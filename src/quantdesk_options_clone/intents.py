@@ -131,6 +131,7 @@ _ENTRY_GUARD: Final = frozenset(
         "ENTRY_WITHOUT_PROTECTION",
         "ENTRY_STOP_NOT_BELOW",
         "ENTRY_STOP_LIMIT_ABOVE_STOP",
+        "ENTRY_STOP_AT_BID",  # execution G-D5: the stop, as sent, is not below the bid; refused before any send
         "ENTRY_NOT_A_BUY",
     }
 )
@@ -198,6 +199,9 @@ class IntentStatus:
     protection: ProtectionView = ProtectionView()
     codes: tuple[str, ...] = ()
     answer: str = ""  # the answer the intent got: accepted | refused | unknown | already_protected
+    # An entry whose trade the gateway closed itself (its flatten at the expiry cut-off, at the session's end or on a
+    # kill): the contracts those legs sold and their average price. None for any other close and for every other intent.
+    gateway_close: tuple[int, float | None] | None = None
 
     @property
     def terminal(self) -> bool:
@@ -492,6 +496,9 @@ _LEG_DONE = {
 }
 
 
+GATEWAY_CLOSE_KINDS: Final = ("exit", "flatten")  # the leg kinds that sell a trade's lots, the stop apart
+
+
 def _leg_state(leg: Mapping[str, Any]) -> str:
     raw = str(leg.get("broker_status") or leg.get("state") or "").lower()
     return _LEG_DONE.get(raw, "working")
@@ -558,7 +565,22 @@ def parse_status(intent_id: str, body: Mapping[str, Any], protected: bool | None
     }.get(state, "unknown")
     if answer == "unknown":
         mapped = "unknown"
-    return IntentStatus(intent_id, mapped, filled_qty, avg, None, first, protection, codes, answer)
+    # An entry lists its own legs and those nobody asked for: a filled exit or flatten leg here is the gateway's own
+    # close (an engine's exit is listed under that exit's id, never here). Read only once the trade has closed and no
+    # stop filled, so it is taken once and whole.
+    own_close = None
+    if state == "closed" and stop_leg is None and answer != "unknown":
+        sold = [x for x in legs if x.get("kind") in GATEWAY_CLOSE_KINDS and int(x.get("filled_qty") or 0) > 0]
+        qty = sum(int(x.get("filled_qty") or 0) for x in sold)
+        if qty > 0:
+            priced = [x for x in sold if _num(x.get("avg_price")) is not None]
+            px = (
+                sum(float(x["avg_price"]) * int(x["filled_qty"]) for x in priced) / qty
+                if len(priced) == len(sold)
+                else None
+            )
+            own_close = (qty, px)
+    return IntentStatus(intent_id, mapped, filled_qty, avg, None, first, protection, codes, answer, own_close)
 
 
 @dataclass(frozen=True)

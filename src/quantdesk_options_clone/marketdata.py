@@ -34,6 +34,11 @@ from quantdesk_options_clone.halt import HaltState
 ALLOWED_FEEDS: Final = ("sip", "opra")
 FEED_HEADER: Final = "x-qd-feed"
 MAX_PAGES: Final = 12
+# Market-data holds its calendar from 10 days before its own UTC date (LOOK_BACK_DAYS in calendar_source.py) and answers
+# 503 for a range that reaches before it. In the New York evening its UTC date is a day ahead, so 9 days back is the most
+# it always covers; 7 leaves room. 21 back was refused on every call and stopped the session job (21 Dec 2026).
+CALENDAR_DAYS_BACK: Final = 7
+CALENDAR_DAYS_AHEAD: Final = 21
 
 
 class DataError(Exception):
@@ -285,10 +290,8 @@ class HttpMarketData:
     def calendar(self) -> tuple[Calendar, dt.datetime]:
         """The broker's calendar as a core Calendar, and the broker's own clock (for the skew check)."""
         today = dt.datetime.now(ET).date()  # a window around today: the calendar defaults to two weeks ahead only
-        got = self._get(
-            "/calendar",
-            {"start": (today - dt.timedelta(days=21)).isoformat(), "end": (today + dt.timedelta(days=21)).isoformat()},
-        )
+        start, end = today - dt.timedelta(days=CALENDAR_DAYS_BACK), today + dt.timedelta(days=CALENDAR_DAYS_AHEAD)
+        got = self._get("/calendar", {"start": start.isoformat(), "end": end.isoformat()})
         try:
             cal = Calendar(
                 got["days"], dt.date.fromisoformat(str(got["start"])), dt.date.fromisoformat(str(got["end"]))

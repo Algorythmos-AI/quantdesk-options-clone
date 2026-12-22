@@ -77,6 +77,7 @@ def _send_entry(g: Rig, bar_end: str, ask: float = 1.50) -> OptionPlan:
         ("entry", ("SEND_FAILED",), False),  # an error around the send: it may have gone out
         ("entry", ("DUPLICATE_TERMS_DIFFER",), False),  # also a leg reason after the broker answered
         ("entry", ("OUTCOME_UNKNOWN",), False),  # in doubt: counted
+        ("entry", ("ENTRY_STOP_AT_BID",), True),  # execution G-D5, refused by the guard before any send
         ("entry", ("QUOTE_STALE", "SOMETHING_NEW"), False),  # one code not known: counted
         ("entry", (), False),  # a refusal without a code: counted
         ("entry", ("NO_TRADE",), False),  # not an entry's refusal

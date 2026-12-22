@@ -8,6 +8,7 @@ from typing import Any
 import httpx
 import pytest
 from quantdesk_core import contracts, ids
+from quantdesk_core.clock import ET
 from quantdesk_core.contracts import ContractError
 
 from quantdesk_options_clone import intents as it
@@ -250,6 +251,22 @@ def test_each_intent_is_read_from_its_own_record_with_the_documented_fixtures() 
             }
         ],
     }
+    # the gateway's own close: the entry reads closed, with a filled flatten leg nobody asked for and no filled stop
+    flat_leg = {
+        **doc_entry["legs"][0],
+        "client_order_id": f"{iid}-f0",
+        "kind": "flatten",
+        "filled_qty": 1,
+        "avg_price": 1.2,
+    }
+    own = it.parse_status(iid, {**doc_entry, "state": "closed", "legs": [*doc_entry["legs"], flat_leg]})
+    assert own.state == "filled" and own.gateway_close == (1, 1.2) and own.protection.state == "none"
+    assert s.gateway_close is None  # an open trade has none
+    stopped = {**doc_entry["legs"][1], "broker_status": "filled", "filled_qty": 1, "avg_price": 1.1}
+    by_stop = it.parse_status(iid, {**doc_entry, "state": "closed", "legs": [doc_entry["legs"][0], stopped]})
+    assert by_stop.gateway_close is None and by_stop.protection.state == "filled"  # a stop that filled is the stop's
+    own_exit = it.parse_status(iid, {**doc_entry, "state": "closed"})  # the engine's exit: its legs are not listed here
+    assert own_exit.gateway_close is None
     assert it.parse_status("x", exit_doc).state == "working"
     done = {
         **exit_doc,
@@ -509,11 +526,11 @@ def test_the_shipped_config_is_valid_and_a_forbidden_key_is_refused(tmp_path: An
         ("", "orders"),
         ("", "account"),
     ):
-        bad = sc.cfg()
+        bad = sc.raw()
         (bad[path] if path else bad)[key] = "x"
         with pytest.raises(ConfigFileError):
             validate(bad)
-    slow = sc.cfg()
+    slow = sc.raw()
     slow["feeds"]["quote_max_age_s"] = 60
     with pytest.raises(ConfigFileError):
         validate(slow)
@@ -596,6 +613,30 @@ def test_the_calendar_is_asked_for_a_window_and_a_missing_broker_time_is_refused
     assert {"start", "end"} <= set(seen[0].url.params)
 
 
+def test_the_calendar_window_stays_inside_what_market_data_holds() -> None:
+    """Market-data holds 10 days before its UTC date and answers 503 for a range reaching further back; in the New York
+    evening its date is a day ahead. A start earlier than 9 days back failed every read and stopped the session job."""
+    seen: list[httpx.Request] = []
+
+    def h(r: httpx.Request) -> httpx.Response:
+        seen.append(r)
+        return httpx.Response(
+            200,
+            json={
+                "start": r.url.params["start"],
+                "end": r.url.params["end"],
+                "days": [],
+                "broker_time": dt.datetime.now(dt.UTC).isoformat(),
+            },
+        )
+
+    HttpMarketData("http://md", client=client(h)).calendar()
+    today = dt.datetime.now(ET).date()
+    start, end = (dt.date.fromisoformat(seen[0].url.params[k]) for k in ("start", "end"))
+    assert today - dt.timedelta(days=9) <= start <= today - dt.timedelta(days=5)
+    assert end >= today + dt.timedelta(days=14)
+
+
 def test_the_pipeline_get_routes_the_brokers_paths_and_translates_the_contracts_answer() -> None:
     from quantdesk_options_clone.marketdata import PipelineGet
 
@@ -636,3 +677,40 @@ def test_the_api_reads_an_edition_of_a_kind_with_a_signed_request_line() -> None
     api = HttpApi("http://api", client=client(h), key_id="options-clone", key=SecretStr("k"))
     assert api.edition(sc.DAY, "radar") == {"tickers": []}
     assert seen[0].url.path == "/api/edition/2026-12-02" and seen[0].url.params["kind"] == "radar"
+
+
+def test_the_gateways_own_expiry_flatten_reads_as_its_close() -> None:
+    """The entry's record as execution gives it after its own EXPIRY_FLAT (taken from execution's rig at e6d22f5): the
+    trade closed, the stop cancelled unfilled, and a filled flatten leg under the entry's id that no intent asked for."""
+    iid = "qd-options_clone-20261204-a504422c520fd466"
+    leg = {"qty": 1, "filled_qty": 1}
+    view: dict[str, Any] = {
+        "intent_id": iid,
+        "kind": "entry",
+        "status": "accepted",
+        "codes": [],
+        "state": "closed",
+        "filled_qty": 1,
+        "avg_entry": 2.0,
+        "held": 0,
+        "stop_order_id": None,
+        "stop_pending": None,
+        "legs": [
+            {**leg, "client_order_id": f"{iid}-e0", "broker_order_id": "b-00001", "kind": "entry", "state": "filled"}
+            | {"broker_status": "filled", "avg_price": 2.0},
+            {
+                **leg,
+                "client_order_id": f"{iid}-p0",
+                "broker_order_id": "b-00002",
+                "kind": "protect",
+                "state": "canceled",
+            }
+            | {"broker_status": "new", "filled_qty": 0, "avg_price": None},
+            {**leg, "client_order_id": f"{iid}-f0", "broker_order_id": "b-00003", "kind": "flatten", "state": "filled"}
+            | {"broker_status": "filled", "avg_price": 1.9},
+        ],
+    }
+    s = it.parse_status(iid, view)
+    assert s.state == "filled" and s.avg_fill_price == 2.0 and s.gateway_close == (1, 1.9)
+    unpriced = {**view, "legs": [*view["legs"][:2], {**view["legs"][2], "avg_price": None}]}
+    assert it.parse_status(iid, unpriced).gateway_close == (1, None)  # closed all the same; the price is not guessed
