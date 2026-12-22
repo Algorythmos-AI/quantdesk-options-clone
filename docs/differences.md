@@ -218,3 +218,16 @@ Not decision fields. Where QD-DEC-0001 registers the behaviour as a decision cha
     `names.top_up` name, even when a kept name now fails its checks, so a root dropped under `levels_bars_quality` stays
     out (the paper desk tops up again on a restart). A name the final pre-market read takes out after the open is removed
     from the saved file too, and a file left with no name keeps the session without one.
+
+## The owner's loss stops (owner decision, 2026-12-23; unregistered)
+
+The owner arms with at most 200 for one contract, where the paper desk allows 1500. The three loss stops of
+`config/risk.yaml` keep the paper desk's proportions to that figure:
+
+- `O.day_loss_latch` 100 (750 there). At or below it, the open trade's mark included, the open trade is closed
+  (`day-loss`) and no entry is made until the next session.
+- `O.week_loss_latch` 300 (2250 there). At or below it, no entry is made until the next week.
+- `O.drawdown_latch` 500 (3750 there), from the engine's own high-water mark. No entry until the owner clears it.
+
+No rule of the strategy changes. The paper desk trades on past these points, so its later entries, and an exit the daily
+stop makes, are differences that no `QD-DEC` code explains until a record registers them.
