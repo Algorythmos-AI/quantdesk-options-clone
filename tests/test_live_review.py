@@ -338,6 +338,19 @@ def test_guard_1_the_premium_cap_refuses_an_entry_whose_premium_is_over_it_even_
     assert e2.value.code == "limit-over-cap" and e2.value.detail["max_premium"] == lim2.max_premium
 
 
+def test_the_shipped_daily_stop_is_the_owners(tmp_path: Path) -> None:
+    """The owner's decision of 2026-12-23: down 50 on the day, the day's entries end; a smaller loss does not trip it."""
+    from quantdesk_options_clone.limits import Latches
+
+    lim = _limits()
+    assert lim.day_loss_latch == 50
+    now = dt.datetime(2026, 12, 23, 16, 0, tzinfo=dt.UTC)
+    latches = Latches(tmp_path / "latches")
+    assert latches.check(now.date(), now, lim, day_pnl=-49.99, week_pnl=-49.99, from_peak=-49.99) is None
+    assert latches.check(now.date(), now, lim, day_pnl=-50.0, week_pnl=-50.0, from_peak=-50.0) == "day"
+    assert latches.active(now.date() + dt.timedelta(days=1)) is None
+
+
 def test_guard_4_the_day_loss_rule_closes_a_trade_once_the_day_is_at_the_latch() -> None:
     from quantdesk_options_clone import decide
 
