@@ -222,6 +222,19 @@ class IntentBook:
                 p.state = "closed"
             self.store.save(p)
             return None
+        if s.gateway_close is not None:
+            # The gateway closed the trade itself (expiry cut-off, session end, kill): nothing is left to protect or
+            # sell. Read as open, the plan would re-send a stop for a trade that no longer exists and then report the
+            # lot as taken by hand.
+            sold, px = s.gateway_close
+            p.own_qty = 0
+            p.exit_fill = px
+            p.exit_at = self.now().isoformat()
+            p.exit_reason = p.exit_reason or "flatten"  # the engine's own word for a forced close; the note says whose
+            p.state = "closed"
+            self.store.save(p)
+            self.note(p, "closed-by-gateway", {"sold": sold})
+            return None
         if p.protect_deferred:
             return None  # a deferred stop move is the gateway's to finish; it is never posted again
         now = self.now()

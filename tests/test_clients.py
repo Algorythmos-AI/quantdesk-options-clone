@@ -251,6 +251,22 @@ def test_each_intent_is_read_from_its_own_record_with_the_documented_fixtures() 
             }
         ],
     }
+    # the gateway's own close: the entry reads closed, with a filled flatten leg nobody asked for and no filled stop
+    flat_leg = {
+        **doc_entry["legs"][0],
+        "client_order_id": f"{iid}-f0",
+        "kind": "flatten",
+        "filled_qty": 1,
+        "avg_price": 1.2,
+    }
+    own = it.parse_status(iid, {**doc_entry, "state": "closed", "legs": [*doc_entry["legs"], flat_leg]})
+    assert own.state == "filled" and own.gateway_close == (1, 1.2) and own.protection.state == "none"
+    assert s.gateway_close is None  # an open trade has none
+    stopped = {**doc_entry["legs"][1], "broker_status": "filled", "filled_qty": 1, "avg_price": 1.1}
+    by_stop = it.parse_status(iid, {**doc_entry, "state": "closed", "legs": [doc_entry["legs"][0], stopped]})
+    assert by_stop.gateway_close is None and by_stop.protection.state == "filled"  # a stop that filled is the stop's
+    own_exit = it.parse_status(iid, {**doc_entry, "state": "closed"})  # the engine's exit: its legs are not listed here
+    assert own_exit.gateway_close is None
     assert it.parse_status("x", exit_doc).state == "working"
     done = {
         **exit_doc,

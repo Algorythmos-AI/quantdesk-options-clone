@@ -337,6 +337,25 @@ def test_the_resting_stop_filling_closes_the_trade_as_a_broker_stop(tmp_path: Pa
     assert p.state == "closed" and p.exit_reason == "broker-stop" and g.gw.sent == []
 
 
+def test_a_close_the_gateway_made_itself_closes_and_books_the_trade(tmp_path: Path) -> None:
+    """The gateway flattens on its own at the expiry cut-off, at the session's end and on a kill. The entry then reads
+    closed with a filled flatten leg and no stop: the trade is over, at that leg's price. Nothing is sent for it: no
+    stop for a trade that no longer exists, no exit, and it is not a lot taken by hand."""
+    g = Rig(tmp_path)
+    g.minute_rows("11:00")
+    p = g.open_plan()
+    g.gw.statuses[p.entry_id] = it.IntentStatus(p.entry_id, "filled", 1, 1.5, p.filled_at, gateway_close=(1, 1.2))
+    g.clock.advance(600)  # long past the grace in which a missing stop is tolerated
+    g.quote(1.2)
+    g.r.step()
+    assert p.state == "closed" and p.exit_reason == "flatten" and p.exit_fill == 1.2 and p.own_qty == 0
+    assert g.gw.sent == []
+    assert any("closed-by-gateway" in n for n in p.notes)
+    booked = [x for x in ledger.read(g.journal.path) if x["event"] == "trade_closed"]
+    assert len(booked) == 1 and booked[0]["pnl"] < 0
+    assert not any("lot-taken-by-hand" in k or "protect-failed" in k for k in g.pages.keys())
+
+
 def test_the_journal_is_created_once_by_an_explicit_init_and_never_by_a_write(tmp_path: Path) -> None:
     from quantdesk_core.errors import FailClosedError
 
