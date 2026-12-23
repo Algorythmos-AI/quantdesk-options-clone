@@ -1,4 +1,4 @@
-# Ported from trading-lab-research@cde6f7ae src/wt/live/runner_o.py (run, reset_latch); changes: no mode or role switches, keys and the broker are gone, the gateway and market-data are reached over HTTP, pages through the api relay, no dead-man ping, the owner's latch reset stays; the calendar page keys carry the session date
+# Ported from trading-lab-research@cde6f7ae src/wt/live/runner_o.py (run, reset_latch); changes: no mode or role switches, keys and the broker are gone, the gateway and market-data are reached over HTTP, pages through the api relay, no dead-man ping, the owner's latch reset stays; the calendar page keys carry the session date; the flat check runs before session_end when no poll ran it, session_end says what it read, a page lost at the close is journaled
 """The production session job: `python -m quantdesk_options_clone session` (jobs.yaml: 09:00 New York).
 
 Exits 0 on a day with no session, and on a finished session; 2 when it could not start (configuration, calendar, pages);
@@ -40,9 +40,9 @@ LOCK_NAME = "options-clone-session.lock"
 
 
 def close_pager(pager: Any, journal: Journal) -> bool:
-    """Close the pager before any trading started. With core 0.3.1 `close` raises for a priority-5 page it leaves
-    unsent (or that the relay answered `PAGE_LOST`, QD-DEC-0004): journal and log it, and let the job exit with its own
-    code rather than a traceback. False when a page was lost."""
+    """Close the pager, before any trading started or at the session's end. With core 0.3.1 `close` raises for a
+    priority-5 page it leaves unsent (or that the relay answered `PAGE_LOST`, QD-DEC-0004): journal and log it, and let
+    the job exit with its own code rather than a traceback. False when a page was lost."""
     try:
         pager.close()
     except core_alerts.PageLostError:
@@ -280,16 +280,27 @@ def run(
                 errors = 0
                 beat.touch()  # the heartbeat attests a completed poll
             time.sleep(max(0.5, poll - (time.monotonic() - started)))
+        if r.flat is None:  # no poll completed the flat check: with no active plan the loop ends at the verify time
+            try:
+                r.verify(r.now(), ended=True)
+            except Exception as e:  # the session still ends, and says that the account was not checked
+                journal.write("verify_flat_error", error=f"{e.__class__.__name__}: {str(e)[:160]}")
+                r.page(
+                    "verify-flat-error",
+                    "Options clone: the flat check failed",
+                    "Whether the account is flat is not known. See the options clone runbook.",
+                    5,
+                )
         day_pnl, _, _ = r.pnl_view()
         journal.write(
             "session_end",
             trades=sum(p.fill is not None for p in r.today()),
             day=round(day_pnl, 2),
             open=[p.trade_id for p in r.plans if p.active],
+            flat_at_check=r.flat,  # the account's word at the flat check, not now; None: no check completed
         )
         beat.stop()
-        with contextlib.suppress(core_alerts.PageLostError):
-            pager.close()  # a lost page at the close is already journaled by the runner, or too late to act on
+        close_pager(pager, journal)  # the flat check may have paged just now: a loss is journaled
         return 0
     finally:
         held.close()
