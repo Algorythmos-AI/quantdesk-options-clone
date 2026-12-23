@@ -1,4 +1,4 @@
-# Ported from trading-lab-research@0ffb8d28 src/wt/live/runner_o.py; changes: decision logic moved to decide.py, every broker call is an intent (intent_book.py), data from market-data, focus and edition from quantdesk-api, the flat check reads the gateway's reconcile answer, the kill-file reads become a local entries_off file, the chain-broken flag reads core's ledger verification, blocking quote age, halt and shock pauses, clock skew and expiry-day rules enforced, research arms and dashboard publishing not ported; the day's order count leaves out intents refused before sending; a restart reuses the session's saved names (no top-up) and rebuilds loss cooldowns; the exit bid ages only a price and takes the lower of bid and mark, a future-dated bid not counted; a restart re-sends today's entry and exit pages it never raised, problem page keys are dated and exit-failed is per trade, entry and exit pages say when (HH:MM ET); page keys joined with -, raised before their journal row
+# Ported from trading-lab-research@0ffb8d28 src/wt/live/runner_o.py; changes: decision logic moved to decide.py, every broker call is an intent (intent_book.py), data from market-data, focus and edition from quantdesk-api, the flat check reads the gateway's reconcile answer, the kill-file reads become a local entries_off file, the chain-broken flag reads core's ledger verification, blocking quote age, halt and shock pauses, clock skew and expiry-day rules enforced, research arms and dashboard publishing not ported; the day's order count leaves out intents refused before sending; a restart reuses the session's saved names (no top-up) and rebuilds loss cooldowns; the exit bid ages only a price and takes the lower of bid and mark, a future-dated bid not counted; a restart re-sends today's entry and exit pages it never raised, problem page keys are dated and exit-failed is per trade, entry and exit pages say when (HH:MM ET); page keys joined with -, raised before their journal row; the flat check also runs once at the end of a session that did not reach it, and then sends nothing
 """The options clone's session loop: one same-day or nearest-expiry call or put at a time, by the registered rules.
 
 One session, from arm (09:25 New York) to the close. Every 10 seconds it reads the account from the gateway, the stock bars
@@ -137,6 +137,7 @@ class Runner:
     last_ref: dict[str, float] = field(default_factory=dict)
     paged_exit: set[str] = field(default_factory=set)
     verified: bool = False
+    flat: bool | None = None  # what the flat check read; None until one has completed
     sending: str = ""
     paged_critical: bool = False
     names_source: str | None = None
@@ -1236,10 +1237,13 @@ class Runner:
                 minutes=float(self.cfg["day"]["name_cooldown_after_loss_min"])
             )
 
-    def verify(self, now: dt.datetime) -> None:
+    def verify(self, now: dt.datetime, ended: bool = False) -> None:
         """The flat check (#717): the account's own word, from the gateway's reconcile answer, never the plans alone. A
         plan that could not be loaded, or a fill no plan saw, must never read as flat; an account that cannot be read is
-        not flat. On an expiry day anything still held is sent as a do-not-exercise flatten (H8)."""
+        not flat. On an expiry day anything still held is sent as a do-not-exercise flatten (H8).
+
+        `ended`: the session job's check after its loop, for a session that ended before a poll ran this one. It only
+        reads, writes its line and pages: no intent goes out once the loop that would follow it is over."""
         self.verified = True
         own = {p.symbol for p in self.plans if p.state in ("open", "exiting", "entering")}
         held = own & self.account_holds
@@ -1253,6 +1257,7 @@ class Runner:
             account = None  # unread is unknown, never "flat"
         unplanned = sorted(account - own) if account is not None else []
         flat = not own and account is not None and not unplanned and clean is True
+        self.flat = flat
         self.write(
             "verify_flat",
             flat=flat,
@@ -1263,12 +1268,11 @@ class Runner:
             reconcile_clean=clean,
         )
         for p in self.plans:
-            if p.state in ("open", "exiting") and self.expiry_day(p.symbol):
+            if not ended and p.state in ("open", "exiting") and self.expiry_day(p.symbol):
                 self.exit(p, "flatten", now, self.last_bid.get(p.trade_id))  # a do-not-exercise flatten intent (H8)
         if own:
-            self.page(
-                "not-flat", "Options clone: not flat", f"{pg.count(len(own))} open at {pg.hhmm(now)}; retrying.", 5
-            )
+            then = "the session has ended, see the options clone runbook" if ended else "retrying"
+            self.page("not-flat", "Options clone: not flat", f"{pg.count(len(own))} open at {pg.hhmm(now)}; {then}.", 5)
         elif not flat:
             self.page(
                 "not-flat-unplanned",

@@ -149,6 +149,10 @@ Not decision fields. Where QD-DEC-0001 registers the behaviour as a decision cha
    `LEASE_NOT_HELD`, `LEASE_MISSING` and `LEASE_STORE_UNREACHABLE` only: after `LEASE_FENCED` (another writer holds the
    account) each re-post is refused again, which is harmless but does no work.
 8. **The flat check** reads the gateway's `/reconcile` (see `docs/gateway-contract.md`).
+   Every session that ends runs it once: in the poll at the verify time while a trade is open, otherwise after the loop
+   and before `session_end`, where it only reads, writes `verify_flat` and pages, and sends no intent. `session_end`
+   carries what it read as `flat_at_check` (at the time of the check, so `false` for a trade that closed a minute
+   later; `null` when no check completed, with a `verify_flat_error` line).
 9. **Data and focus** come from market-data and quantdesk-api; no request names a feed; the pipeline jobs record the stamp
    market-data gave. One chain read per finished bar (the paper desk re-read it for each signal).
 10. **Entry stop level** (decision change `entry_stop_level`) is 25% under the entry limit (the fill is not known when the intent is sent); the software stop rule
