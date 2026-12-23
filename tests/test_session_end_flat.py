@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 from pydantic import SecretStr
-from quantdesk_core import ledger
+from quantdesk_core import ledger, sanitise
 from quantdesk_core.alerts import PageLostError
 
 from quantdesk_options_clone import intents as it
@@ -27,6 +27,7 @@ from tests import scenario as sc
 from tests.rig import Clock, Rig
 
 HALF_DAY = dt.date(2026, 11, 27)
+FLAT_KEYS = ("not-flat", "not-flat-unplanned", "flat-unknown", "flat-not-reconciled")
 HELD = it.HeldPosition("QQQ261202P00500000", 1, "option", 1.0, False)  # no plan holds it
 
 
@@ -96,7 +97,14 @@ def one_check(rows: list[dict[str, Any]]) -> tuple[dict[str, Any], dict[str, Any
 
 
 def not_flat_pages(job: Job) -> list[str]:
-    return [k for k in job.pages.keys() if "not-flat" in k]
+    """The keys of the pages of the flat check, whatever its reason."""
+    return [k for k in job.pages.keys() if k.partition(":")[2] in FLAT_KEYS]
+
+
+def text(job: Job, key: str) -> str:
+    return next(
+        f"{t} {m}" for k, (_, t, m, _) in zip(job.pages.keys(), job.pages.texts, strict=True) if k.endswith(f":{key}")
+    )
 
 
 def test_no_plans_and_a_flat_account(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -136,8 +144,45 @@ def test_an_account_that_cannot_be_read_is_not_flat(tmp_path: Path, monkeypatch:
     job.gw.account_down = True
     check, end = one_check(job.run())
     assert check["flat"] is False and check["account_read"] is False and end["flat_at_check"] is False
-    assert not_flat_pages(job) == ["options-clone:not-flat-unplanned"]
+    assert not_flat_pages(job) == ["options-clone:flat-unknown"]
+    assert "could not be read" in text(job, "flat-unknown")
     assert job.clock.t == sc.at("15:20")  # an unread account does not keep the session open
+
+
+def test_the_flat_pages_reach_the_phone_whole(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Core strips what looks like a symbol, an amount or an account from a page: these texts must lose nothing."""
+    seen = []
+    for name, held, down, clean in (("a", [HELD], False, True), ("b", [], True, True), ("c", [], False, False)):
+        (tmp_path / name).mkdir()
+        job = Job(tmp_path / name, monkeypatch)
+        job.gw.positions, job.gw.account_down = held, down
+        if not clean:
+            monkeypatch.setattr(job.gw, "reconcile", lambda: it.Reconcile(False, ()))
+        job.run()
+        seen += [(t, m) for k, t, m, _ in job.pages.texts if "flat" in k]
+    assert len(seen) == 3
+    assert [x for pair in seen for x in pair if not sanitise.is_page_safe(x)] == []
+
+
+def test_an_account_that_does_not_reconcile_says_so(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nothing is held, and the gateway's own check is not clean: neither "positions" nor "could not be read" is true."""
+    job = Job(tmp_path, monkeypatch)
+    monkeypatch.setattr(job.gw, "reconcile", lambda: it.Reconcile(False, ()))
+    check, end = one_check(job.run())
+    assert check["flat"] is False and check["account_read"] is True and check["unplanned"] == 0
+    assert end["flat_at_check"] is False and not_flat_pages(job) == ["options-clone:flat-not-reconciled"]
+    assert "shows no open position" in text(job, "flat-not-reconciled")
+
+
+def test_a_second_position_beside_its_own_trade_is_told_too(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Its own trade closes a minute later and `open` ends empty: only this page and this row tell of the other one."""
+    job = Job(tmp_path, monkeypatch)
+    with_open_plan(job, tmp_path)
+    job.gw.positions = [*job.gw.positions, HELD]
+    check, _ = one_check(job.run())
+    assert len(check["own_open"]) == 1 and check["unplanned"] == 1
+    assert not_flat_pages(job) == ["options-clone:not-flat", "options-clone:not-flat-unplanned"]
+    assert HELD.symbol not in "".join(m for _, _, m, _ in job.pages.texts), "no symbol in a page"
 
 
 @pytest.mark.parametrize("held", [False, True])

@@ -1273,11 +1273,27 @@ class Runner:
         if own:
             then = "the session has ended, see the options clone runbook" if ended else "retrying"
             self.page("not-flat", "Options clone: not flat", f"{pg.count(len(own))} open at {pg.hhmm(now)}; {then}.", 5)
-        elif not flat:
+        if unplanned:  # also beside a trade of its own: that one closes, and nothing else would tell of the other
             self.page(
                 "not-flat-unplanned",
-                "Options clone: not flat, positions no plan holds",
-                f"Positions in the account at {pg.hhmm(now)} that no loaded plan holds: {pg.count(len(unplanned))}, or the account could not be read. See the options clone runbook.",
+                "Options clone: positions no plan holds",
+                f"Positions in the account at {pg.hhmm(now)} that no loaded plan holds: {pg.count(len(unplanned))}. The clone does not manage them. Look at the broker's app: what is open, and does it have a stop?",
+                5,
+            )
+        elif own or flat:
+            pass  # its own trade is paged above, and is reason enough for a reconcile that is not clean yet
+        elif account is None:
+            self.page(
+                "flat-unknown",
+                "Options clone: not known whether the account is flat",
+                f"The account could not be read or checked at {pg.hhmm(now)}. The clone holds no trade that it knows of. Look at the broker's app: is any position open?",
+                5,
+            )
+        else:
+            self.page(
+                "flat-not-reconciled",
+                "Options clone: the account does not reconcile",
+                f"At {pg.hhmm(now)} the account shows no open position, but the gateway's check against the broker is not clean. Look at the broker's app: is any position or order open?",
                 5,
             )
 
