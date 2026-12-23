@@ -2,6 +2,12 @@
 
 - **Entries off today**: read the journal's `armed` line (`off` lists the codes) and the day's `decisions/<date>.jsonl`.
   `entries_off` in the state folder turns entries off by hand (touch it); remove it to allow them again.
+- **Positions no plan holds**: the account holds something the clone does not know, so nothing manages it. In the Alpaca
+  app: what is open, and does it have a stop? Close it by hand, or with the gateway's flatten (kill 3, the owner's).
+- **Not known whether the account is flat** / **the flat check failed**: the check at 15:20 (12:20 on a half day) had no
+  answer. In the Alpaca app: is any position open? None: note it, and look for the cause after the close.
+- **The account does not reconcile**: no open position was seen, but the gateway and the broker do not agree. In the
+  Alpaca app: any position or working order? Then the gateway's evening reconcile says what differs.
 - **Not flat / FLATTEN REQUIRED**: the account holds something at 15:20 or 15:25. Close it by hand in the Alpaca app; the
   gateway's flatten (kill 3) is the owner's. The engine never opens anything after that time.
 - **Chain broken**: the journal or the gateway's ledger fails verification. Entries stay off for the day; the owner looks

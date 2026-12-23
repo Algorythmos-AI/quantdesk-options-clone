@@ -44,6 +44,9 @@ from quantdesk_options_clone.regime import NEW_YORK
 SIDES: Final = ("call", "put")  # what a page may say about a position
 FEED_UNFIT: Final = ("quote age", "entry slippage")
 ARM_AT: Final = dt.time(9, 25)
+# The gateway's reconcile codes that say the broker holds something no trade does (its state answer lists only our own).
+# Its other codes are about orders, a lot that is missing, or a finding it has not confirmed yet.
+STRANGER_CODES: Final = frozenset({"UNKNOWN_POSITION", "SHORT_POSITION"})
 EXPIRY_POLICIES: Final = ("same_day", "nearest")
 LAST_MINUTE_GRACE: Final = decide.LAST_MINUTE_GRACE
 # The consolidated tape is the clone's only stock feed (market-data names it). The pre-market high and low are those of
@@ -1249,21 +1252,23 @@ class Runner:
         held = own & self.account_holds
         account: set[str] | None
         clean: bool | None = None
+        codes: set[str] = set()
         try:
             self.acct = self.gateway.account()
-            account = self.acct.held() | set(self.acct.unknown_positions)
+            account, codes = self.acct.held(), set(self.acct.unknown_positions)
             clean = self.gateway.reconcile().clean  # the gateway's own reconcile verdict against the broker (#717)
         except GatewayError:
             account = None  # unread is unknown, never "flat"
-        unplanned = sorted(account - own) if account is not None else []
-        flat = not own and account is not None and not unplanned and clean is True
+        # at least this many: a code says that there is such a position, not how many
+        unplanned = 0 if account is None else max(len(account - own), int(bool(codes & STRANGER_CODES)))
+        flat = not own and account is not None and not unplanned and not codes and clean is True
         self.flat = flat
         self.write(
             "verify_flat",
             flat=flat,
             own_open=sorted(own),
             held=sorted(held),
-            unplanned=len(unplanned),
+            unplanned=unplanned,
             account_read=account is not None,
             reconcile_clean=clean,
         )
@@ -1273,11 +1278,27 @@ class Runner:
         if own:
             then = "the session has ended, see the options clone runbook" if ended else "retrying"
             self.page("not-flat", "Options clone: not flat", f"{pg.count(len(own))} open at {pg.hhmm(now)}; {then}.", 5)
-        elif not flat:
+        if unplanned:  # also beside a trade of its own: that one closes, and nothing else would tell of the other
             self.page(
                 "not-flat-unplanned",
-                "Options clone: not flat, positions no plan holds",
-                f"Positions in the account at {pg.hhmm(now)} that no loaded plan holds: {pg.count(len(unplanned))}, or the account could not be read. See the options clone runbook.",
+                "Options clone: positions no plan holds",
+                f"At {pg.hhmm(now)} the account holds something that no plan of the clone holds. The clone does not manage it. Look at the broker's app: what is open, and does it have a stop?",
+                5,
+            )
+        elif own or flat:
+            pass  # its own trade is paged above, and is reason enough for a reconcile that is not clean yet
+        elif account is None:
+            self.page(
+                "flat-unknown",
+                "Options clone: not known whether the account is flat",
+                f"The account could not be read or checked at {pg.hhmm(now)}. The clone holds no trade that it knows of. Look at the broker's app: is any position open?",
+                5,
+            )
+        else:
+            self.page(
+                "flat-not-reconciled",
+                "Options clone: the account does not reconcile",
+                f"At {pg.hhmm(now)} the clone sees no open position, but the gateway's check against the broker is not clean. It can clear by itself. Look at the broker's app: is any position or order open?",
                 5,
             )
 
