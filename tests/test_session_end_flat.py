@@ -18,7 +18,7 @@ from quantdesk_core import ledger, sanitise
 from quantdesk_core.alerts import PageLostError
 
 from quantdesk_options_clone import intents as it
-from quantdesk_options_clone import paths, session_job
+from quantdesk_options_clone import journal, paths, session_job
 from quantdesk_options_clone.journal import Journal
 from quantdesk_options_clone.plan import PlanStore
 from quantdesk_options_clone.runner import Runner
@@ -46,13 +46,15 @@ class Pager(d.Pages):
 class Job:
     """`session_job.run` on doubles, from `hhmm` New York; its sleeps move the clock."""
 
-    def __init__(self, tmp: Path, mp: pytest.MonkeyPatch, hhmm: str = "15:19", day: dt.date = d.DAY) -> None:
+    def __init__(
+        self, tmp: Path, mp: pytest.MonkeyPatch, hhmm: str = "15:19", day: dt.date = d.DAY, half: bool = False
+    ) -> None:
         self.tmp, self.day = tmp, day
         self.clock = Clock(sc.at(hhmm, day=day))
         self.gw = d.FakeGateway(now=self.clock.t)
         self.pages = Pager()
         self.runner: Runner | None = None
-        data = d.FakeData(cal=d.calendar(day), broker_time=self.clock.t)
+        data = d.FakeData(cal=d.calendar(day, day if half else None), broker_time=self.clock.t)
         self.journal = Journal(tmp / "journal" / "options_clone.jsonl", now=self.clock)
         self.journal.init()
         owner = tmp / "owner" / "account.yaml"
@@ -70,6 +72,17 @@ class Job:
             self.runner = Runner(day_, cfg, lim, data_, api, gw, cal, self.clock, lambda s: None, *rest)
             return self.runner
 
+        clock = self.clock
+
+        class Now(dt.datetime):
+            """The job waits for 09:25, and stamps its journal, by the wall clock: here that is the test's clock."""
+
+            @classmethod
+            def now(cls, tz: dt.tzinfo | None = None) -> Any:
+                return clock.t.astimezone(tz)
+
+        for module in (session_job, journal):
+            mp.setattr(module, "dt", SimpleNamespace(**{**vars(dt), "datetime": Now}))
         mp.setattr(session_job, "read_key", lambda: SecretStr("k"))
         mp.setattr(session_job, "make_api", lambda *_a: d.FakeApi())
         mp.setattr(session_job, "HttpGateway", lambda *_a: self.gw)
@@ -105,6 +118,14 @@ def text(job: Job, key: str) -> str:
     return next(
         f"{t} {m}" for k, (_, t, m, _) in zip(job.pages.keys(), job.pages.texts, strict=True) if k.endswith(f":{key}")
     )
+
+
+def test_a_half_day_is_checked_and_ends_at_12_20(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Christmas Eve closes at 13:00: the check at 12:20, never at 15:20 when the market has been closed for hours."""
+    job = Job(tmp_path, monkeypatch, "12:19", dt.date(2026, 12, 24), half=True)
+    verify, end = one_check(job.run())
+    assert verify["ts"][:16] == end["ts"][:16] == "2026-12-24T17:20"
+    assert verify["flat"] is True and end["flat_at_check"] is True and "calendar" not in job.pages.keys()
 
 
 def test_no_plans_and_a_flat_account(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
