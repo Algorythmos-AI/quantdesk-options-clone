@@ -166,6 +166,7 @@ def test_an_account_that_cannot_be_read_is_not_flat(tmp_path: Path, monkeypatch:
     check, end = one_check(job.run())
     assert check["flat"] is False and check["account_read"] is False and end["flat_at_check"] is False
     assert not_flat_pages(job) == ["options-clone:flat-unknown"]
+    assert [p for _, t, _, p in job.pages.texts if "not known whether" in t] == [5]
     assert "could not be read" in text(job, "flat-unknown")
     assert job.clock.t == sc.at("15:20")  # an unread account does not keep the session open
 
@@ -192,7 +193,44 @@ def test_an_account_that_does_not_reconcile_says_so(tmp_path: Path, monkeypatch:
     check, end = one_check(job.run())
     assert check["flat"] is False and check["account_read"] is True and check["unplanned"] == 0
     assert end["flat_at_check"] is False and not_flat_pages(job) == ["options-clone:flat-not-reconciled"]
-    assert "shows no open position" in text(job, "flat-not-reconciled")
+    assert "sees no open position" in text(job, "flat-not-reconciled")
+
+
+@pytest.mark.parametrize(
+    ("codes", "strangers", "page"),
+    [
+        (["UNKNOWN_POSITION"], 1, "not-flat-unplanned"),
+        (["SHORT_POSITION", "UNKNOWN_ORDER"], 1, "not-flat-unplanned"),
+        (["UNKNOWN_ORDER"], 0, "flat-not-reconciled"),
+        (["POSITION_SHORTFALL"], 0, "flat-not-reconciled"),
+        (["UNKNOWN_POSITION_UNCONFIRMED"], 0, "flat-not-reconciled"),
+    ],
+)
+@pytest.mark.parametrize("own", [False, True])
+def test_the_page_follows_the_gateway_s_real_answer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, codes: list[str], strangers: int, page: str, own: bool
+) -> None:
+    """Execution lists only our own positions and tells of any other by a code: a code is not a position."""
+    g = Rig(tmp_path, "15:20")
+    if own:
+        g.open_plan()
+    mine = [{"symbol": "SPY", "occ": p.symbol, "qty": 1, "asset_class": "option"} for p in g.r.plans]
+    body = {
+        "as_of": g.clock.t.isoformat(),
+        "armed": True,
+        "ledger_ok": True,
+        "positions": mine,
+        "reconcile": {"clean": False, "codes": codes, "as_of": g.clock.t.isoformat()},
+    }
+    monkeypatch.setattr(g.gw, "account", lambda: it.parse_state(body))
+    monkeypatch.setattr(g.gw, "reconcile", lambda: it.Reconcile(False, tuple(codes)))
+    g.r.verify(g.clock.t)
+    row = [dict(x) for x in ledger.read(g.journal.path) if x["event"] == "verify_flat"][-1]
+    assert row["flat"] is False and row["unplanned"] == strangers and g.r.flat is False
+    want = ([] if not own else ["not-flat"]) + ([page] if strangers or not own else [])
+    assert [(k.partition(":")[2], p) for k, (_, _, _, p) in zip(g.pages.keys(), g.pages.texts, strict=True)] == [
+        (k, 5) for k in want
+    ], "each cause by its name, and each wakes the owner"
 
 
 def test_a_second_position_beside_its_own_trade_is_told_too(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -278,6 +316,7 @@ def test_a_check_that_raises_still_ends_the_session_and_pages(tmp_path: Path, mo
     assert "verify_flat" not in names and names.index("verify_flat_error") < names.index("session_end")
     assert rows[names.index("session_end")]["flat_at_check"] is None
     assert "options-clone:verify-flat-error" in job.pages.keys()
+    assert [p for _, t, _, p in job.pages.texts if "flat check failed" in t] == [5]
 
 
 def test_a_not_flat_page_lost_at_the_close_is_journaled(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
