@@ -237,7 +237,8 @@ def test_on_its_expiry_day_a_contract_is_not_opened_after_14_30(
 @pytest.mark.xfail(
     strict=True,
     reason="src/quantdesk_options_clone/decide.py:207 refuses from 14:30:00 itself (`now >= expiry_no_open_from`); "
-    "docs/differences.md:61 and decide.py:62 say nothing opens after 14:30",
+    "docs/differences.md:61 and decide.py:62 say nothing opens after 14:30, which leaves 14:30:00 open, as the "
+    "session's own last entry is (runner.py:889). docs/gateway-contract.md:57 words it as the code has it",
 )
 def test_on_its_expiry_day_a_contract_may_still_be_opened_at_14_30_00_itself(monkeypatch: pytest.MonkeyPatch) -> None:
     dec = e.decided(monkeypatch, e.inputs(e.hms("14:30:00"), expiry_day=True))

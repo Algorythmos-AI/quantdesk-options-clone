@@ -201,8 +201,8 @@ def test_the_shipped_entry_is_one_contract(tmp_path: Path, monkeypatch: pytest.M
 # ---- max_limit_price (15.00) ---------------------------------------------------------------------------------------------
 @pytest.mark.parametrize(("limit", "refused"), [(14.99, False), (15.00, False), (15.01, True), (15.10, True)])
 def test_the_guard_refuses_a_limit_above_15_00(limit: float, refused: bool) -> None:
-    """The limit-price cap on its own. At one contract the premium cap falls on the same price (15.00 a share is the
-    whole premium cap), so it is lifted in this test's copy of the limits; the next test holds the two together."""
+    """The limit-price cap on its own. At one contract the premium cap falls on the same price, so it is lifted in this
+    test's copy of the limits; the next test holds the two together."""
     lim = dataclasses.replace(e.shipped_limits(), max_premium=math.inf)
     if refused:
         with pytest.raises(EntryRefused) as x:
