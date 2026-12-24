@@ -560,17 +560,20 @@ def test_market_data_unreachable_at_arm_turns_entries_off_and_is_paged_once_at_t
 def test_market_data_unreachable_with_a_trade_open_still_manages_the_exit(world):
     """Mid-trade, the tape and the quote cannot be read, so the exit rules still run and the trade is closed. The paper
     desk fell back to the broker's mark and closed it as a stalled feed; execution's account carries no mark
-    (intents.parse_state), so here no price is left at all and the trade goes out blind, on the last price it saw, with
-    the wider collar (collared_exit)."""
+    (intents.parse_state), so here the last quote stands in for it, at its own age. It is not older than
+    `feeds.blind_exit_s` yet, so the trade is not blind: the stalled stock feed closes it, as on the paper desk. No bid
+    was read, so the sell is still priced on the last price it saw, with the wider collar (collared_exit)."""
     r, p = entered(world)
     before = len(world.rows)
     world["m"].bid_fn = lambda t: 1.45
     run_until(r, world["m"], world["b"], at("10:26", 30))
     world["m"].down = True
     run_until(r, world["m"], world["b"], at("10:40"))
-    assert p.state == "closed" and p.exit_reason == "blind"
+    assert p.state == "closed" and p.exit_reason == "stock-feed-stalled"
     (x,) = [s for s in world["b"].sent if s["kind"] == "exit"]
-    assert x["reason_code"] == "EXIT_BLIND" and x["order"]["limit_price"] == pytest.approx(1.30)  # 1.45 less 10 %
+    assert x["reason_code"] == "EXIT_STOCK_FEED_STALLED" and x["order"]["limit_price"] == pytest.approx(
+        1.30
+    )  # 1.45 less 10 %
     assert world["b"].pos[p.symbol] == 0
     assert len(world["b"].buys()) == 1  # no entry after it
     after = [x["event"] for x in world.rows[before:]]

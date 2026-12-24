@@ -200,3 +200,112 @@ def test_guard_m3_a_quote_really_stamped_ahead_is_still_no_price(tmp_path: Path)
     g.data.quotes = future  # type: ignore[method-assign]
     _poll(g)
     assert g.r.last_bid[p.trade_id] == HEALTHY and p.exit_reason != "premium"
+
+
+# ---- the other ways one read brings no price ---------------------------------------------------------------------------
+@pytest.mark.parametrize("bad", ["no-bid", "stamped-ahead"])
+def test_t3_one_quote_that_is_no_price_never_sells_a_healthy_trade(tmp_path: Path, bad: str) -> None:
+    g, p = _healthy(tmp_path)
+    g.clock.advance(10)
+    g.sync()
+    if bad == "no-bid":
+        g.quote(0.0)
+    else:
+        g.quote(HEALTHY, age_s=-600)
+    g.r.step()
+    assert g.gw.sent == [] and p.state == "open"
+
+
+def test_t3_one_lost_read_right_after_a_restart_never_sells_a_healthy_trade(tmp_path: Path) -> None:
+    before, was = _healthy(tmp_path)
+    g = Rig(tmp_path)  # a new process on the same state folder
+    g.clock.t, g.gw = before.clock.t, before.gw
+    g.r.gateway = g.r.book.g = before.gw
+    g.r.plans = g.r.store.load_all()
+    (p,) = g.r.plans
+    assert p is not was and p.state == "open"
+    g.data.quotes = _raises  # type: ignore[method-assign]
+    _poll(g)
+    assert g.gw.sent == [] and p.state == "open"
+    for _ in range(12):
+        if not g.gw.sent:
+            _poll(g)
+    assert g.gw.kinds() == ["exit"] and p.exit_reason == "blind"
+    assert g.gw.sent[0]["order"]["limit_price"] == it.collared_limit(HEALTHY, 10.0)  # the last bid, not the fill
+
+
+def test_t3_the_entrys_own_quote_stands_when_the_first_read_after_the_fill_is_lost(tmp_path: Path) -> None:
+    g = _SignalRig(tmp_path)
+    g.enter()
+    p = g.rig.r.plans[0]
+    assert p.last_quote_bid == 1.46 and dt.datetime.fromisoformat(p.last_quote_at) <= g.rig.clock.t
+    p.state, p.fill, p.filled_at, p.own_qty = "open", 1.5, g.rig.clock.t.isoformat(), 1
+    g.rig.data.quotes = _raises  # type: ignore[method-assign]
+    price, age = g.rig.r.last_price(p, g.rig.clock.t, *g.rig.r.bid(p, g.rig.clock.t))
+    assert price == 1.46 and age is not None and age < BLIND_S
+
+
+def test_guard_t3_an_exit_with_no_bid_to_read_keeps_the_wide_collar(tmp_path: Path) -> None:
+    """The remembered quote feeds the exit rules only. A sell sent when no bid was read is priced as before."""
+    g, p = _healthy(tmp_path)
+    g.data.quotes = _raises  # type: ignore[method-assign]
+    g.clock.advance(10)
+    g.sync()
+    g.minute_rows(g.clock.t.strftime("%H:%M"), price=90.0)  # the stock closes through the invalidation (95)
+    p.filled_at = sc.at("10:50").isoformat()
+    g.r.step()
+    assert g.gw.kinds() == ["exit"] and p.exit_reason == "chart"
+    assert g.gw.sent[0]["order"]["limit_price"] == it.collared_limit(HEALTHY, 10.0)
+
+
+# ---- an entry's own reads ------------------------------------------------------------------------------------------------
+class _SignalRig:
+    """A finished 10:30 bar with a signal that passes every gate, judged once."""
+
+    def __init__(self, tmp_path: Path) -> None:
+        self.rig = Rig(tmp_path, "10:30")
+        name = self.rig.r.names["SPY"]
+        name.oi, name.marks = {sc.OCC: 5000.0}, list(sc.inputs().marks)
+        self.rig.r.halts["SPY"] = HaltState(False)
+        snap = d.snapshot(1.46, 1.50, self.rig.clock.t - dt.timedelta(seconds=1))
+        snap["impliedVolatility"] = 0.5
+        self.rig.data.snapshots = {sc.OCC: snap}
+
+    def enter(self) -> None:
+        with pytest.MonkeyPatch.context() as m:
+            m.setattr(decide, "find_signals", lambda two, *a, **k: ([], [sc.signal("10:30")]))
+            bars, tapes = {"SPY": [sc.bar("10:30")]}, {"SPY": sc.tape()}
+            for _ in range(2):  # the second poll finds the bar judged
+                self.rig.r.entries(self.rig.clock.t, bars, tapes, set(), 0, None, False, False, None)
+
+
+@pytest.mark.parametrize("read", ["chain", "usable"])
+@pytest.mark.parametrize(("lost", "sent"), [(1, ["entry"]), (2, [])])
+def test_t3_one_lost_read_does_not_lose_the_signal_and_two_refuse_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, read: str, lost: int, sent: list[str]
+) -> None:
+    g = _SignalRig(tmp_path)
+    real, asked = getattr(g.rig.data, read), []
+
+    def flaky(*a: Any) -> Any:
+        asked.append(a)
+        if len(asked) <= lost:
+            raise DataError("down")
+        return real(*a)
+
+    monkeypatch.setattr(g.rig.data, read, flaky)
+    g.enter()
+    assert g.rig.gw.kinds() == sent and len(asked) == 2
+
+
+def test_guard_t3_a_contract_market_data_calls_not_usable_is_asked_once_and_refused(tmp_path: Path) -> None:
+    g = _SignalRig(tmp_path)
+    asked = []
+
+    def no(occ: str) -> bool:
+        asked.append(occ)
+        return False
+
+    g.rig.data.usable = no  # type: ignore[method-assign]
+    g.enter()
+    assert g.rig.gw.sent == [] and len(asked) == 1

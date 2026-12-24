@@ -1,4 +1,4 @@
-# Ported from trading-lab-research@0ffb8d28 src/wt/live/runner_o.py; changes: decision logic moved to decide.py, every broker call is an intent (intent_book.py), data from market-data, focus and edition from quantdesk-api, the flat check reads the gateway's reconcile answer, the kill-file reads become a local entries_off file, the chain-broken flag reads core's ledger verification, blocking quote age, halt and shock pauses, clock skew and expiry-day rules enforced, research arms and dashboard publishing not ported; the day's order count leaves out intents refused before sending; a restart reuses the session's saved names (no top-up) and rebuilds loss cooldowns; the exit bid ages only a price and takes the lower of bid and mark, a future-dated bid not counted; a restart re-sends today's entry and exit pages it never raised, problem page keys are dated and exit-failed is per trade, entry and exit pages say when (HH:MM ET); page keys joined with -, raised before their journal row; the flat check also runs once at the end of a session that did not reach it, and then sends nothing
+# Ported from trading-lab-research@0ffb8d28 src/wt/live/runner_o.py; changes: decision logic moved to decide.py, every broker call is an intent (intent_book.py), data from market-data, focus and edition from quantdesk-api, the flat check reads the gateway's reconcile answer, the kill-file reads become a local entries_off file, the chain-broken flag reads core's ledger verification, blocking quote age, halt and shock pauses, clock skew and expiry-day rules enforced, research arms and dashboard publishing not ported; the day's order count leaves out intents refused before sending; a restart reuses the session's saved names (no top-up) and rebuilds loss cooldowns; the exit bid ages only a price and takes the lower of bid and mark, a future-dated bid not counted, and the last quote stands at its own age when a read brings no price; an entry's failed chain or usable read is tried once more; a restart re-sends today's entry and exit pages it never raised, problem page keys are dated and exit-failed is per trade, entry and exit pages say when (HH:MM ET); page keys joined with -, raised before their journal row; the flat check also runs once at the end of a session that did not reach it, and then sends nothing
 """The options clone's session loop: one same-day or nearest-expiry call or put at a time, by the registered rules.
 
 One session, from arm (09:25 New York) to the close. Every 10 seconds it reads the account from the gateway, the stock bars
@@ -20,6 +20,7 @@ import os
 import statistics
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Any, Final
 
@@ -1074,10 +1075,11 @@ class Runner:
                     5,
                 )
                 self.write("protect_failed", trade_id=p.trade_id)
+            price, age = self.last_price(p, now, bid, age)  # for the exit rules only: an exit is still priced on `bid`
             reason = failed or self.exit_reason(
                 p,
                 now,
-                bid,
+                price,
                 age,
                 bars.get(p.root, []),
                 tapes.get(p.root),
@@ -1123,16 +1125,20 @@ class Runner:
     def bid(self, p: OptionPlan, now: dt.datetime) -> tuple[float | None, float | None]:
         """The price a seller gets now, and its age in seconds: the live quote's bid when fresh (not older than
         `feeds.quote_max_age_s`, not stamped ahead of the clock: #725), else the lower of the latest quote's bid and the
-        gateway's position mark, aged by the newer of the two. The age is what decides `blind` (`feeds.blind_exit_s`), so
-        a quote a few seconds past fresh never closes a trade."""
+        gateway's position mark, aged by the newer of the two. (None, None) when this read brought no price at all:
+        `last_price` then says what the exit rules go by. The quote is aged by the clock after the read: `now` is the
+        poll's start, and a quote stamped while a slow poll ran is not one stamped ahead of the clock."""
         try:
             raw = self.data.quotes([p.symbol])
         except DataError:
             raw = {}
+        now = max(now, self.now())
         q = next(iter(chain.parse_snapshots(raw)), None)
         age = q.age_s(now) if q is not None else None
-        if q is not None and q.bid is not None and age is not None:
+        if q is not None and q.bid is not None and q.quoted_at is not None and age is not None:
             self.quote_ages.append((now, age))
+            if age >= -chain.FUTURE_QUOTE_S:
+                p.last_quote_bid, p.last_quote_at = q.bid, q.quoted_at.isoformat()
             if q.fresh(now, float(self.cfg["feeds"]["quote_max_age_s"])):
                 return q.bid, max(age, 0.0)
         # Only something with a price has an age here: a quote without a bid must not lend its fresh stamp to a mark
@@ -1149,6 +1155,20 @@ class Runner:
         if not priced:
             return None, None
         return min(px for _, px in priced), min(a for a, _ in priced)
+
+    def last_price(
+        self, p: OptionPlan, now: dt.datetime, bid: float | None, age: float | None
+    ) -> tuple[float | None, float | None]:
+        """The price the exit rules go by, and its age: what this poll read (`bid`), weighed with the last quote that
+        had a price by the same rule as a stale bid and the mark (the lower price, the newer age). A read that failed,
+        or brought no price, leaves that quote standing at its own age, so a trade is blind only once its last good price
+        is older than `feeds.blind_exit_s`, never because one read was lost."""
+        if p.last_quote_bid is None or not p.last_quote_at:
+            return bid, age
+        since = max((max(now, self.now()) - dt.datetime.fromisoformat(p.last_quote_at)).total_seconds(), 0.0)
+        if bid is None or age is None:
+            return p.last_quote_bid, since
+        return min(bid, p.last_quote_bid), min(age, since)
 
     def exit_reason(
         self,
@@ -1196,7 +1216,10 @@ class Runner:
                 self.write("exit_held_halt", trade_id=p.trade_id, reason=reason)
             return
         self.exit_held.discard(p.trade_id)
-        ref = bid if bid is not None else self.last_ref.get(p.trade_id) or (self.mark_seen.get(p.symbol) or (None,))[0]
+        ref = bid
+        if ref is None:  # the last bid seen, also by the process before a restart, else the mark
+            mark = (self.mark_seen.get(p.symbol) or (None,))[0]
+            ref = self.last_ref.get(p.trade_id) or p.last_quote_bid or mark
         held = None
         if self.acct is not None:
             held = sum(x.qty for x in self.acct.positions if x.symbol == p.symbol)
@@ -1381,6 +1404,15 @@ class Runner:
             why["cooldown"] = {"until": nm.cooldown_until.astimezone(NEW_YORK).strftime("%H:%M")}
         return blocks, why
 
+    @staticmethod
+    def read_twice[T](read: Callable[[], T]) -> T:
+        """A bar is judged once, so an entry's read that fails is tried once more: one lost answer never loses a signal.
+        An answer is never asked for again, whatever it says; a second failure stands."""
+        try:
+            return read()
+        except DataError:
+            return read()
+
     def entries(
         self,
         now: dt.datetime,
@@ -1409,7 +1441,9 @@ class Runner:
             quotes: list[chain.Quote] | None = None
             if tape is not None and sigs:
                 try:
-                    quotes = chain.with_model(chain.parse_snapshots(self.data.chain(root, expiry)), tape.close, now)
+                    raw = self.read_twice(partial(self.data.chain, root, expiry))
+                    now = max(now, self.now())  # after the read: its quotes are aged by the clock they arrived at
+                    quotes = chain.with_model(chain.parse_snapshots(raw), tape.close, now)
                 except DataError:
                     quotes = None
             dec = decide.decide_bar(
@@ -1454,7 +1488,7 @@ class Runner:
         q = choice.quote
         assert q is not None and q.ask is not None and tape is not None
         try:  # market-data's `usable` on the contract's own quote is the only "may enter" word (halt state included)
-            usable = self.data.usable(q.contract.symbol)
+            usable = self.read_twice(partial(self.data.usable, q.contract.symbol))
         except DataError:
             usable = False
         if not usable:
@@ -1483,6 +1517,8 @@ class Runner:
             q.ask,
             age,
             sig.bar_end,
+            last_quote_bid=q.bid,
+            last_quote_at=q.quoted_at.isoformat() if q.quoted_at is not None else "",
         )
         self.plans.append(p)
         self.sending = p.trade_id

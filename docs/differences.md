@@ -159,6 +159,13 @@ Not decision fields. Where QD-DEC-0001 registers the behaviour as a decision cha
     still uses 25% under the fill. The two differ by at most the 2% entry buffer, or one grid tick when the buffer
     reaches no grid price (item 15). The stop goes out to the cent and the gateway rests it rounded up
     onto the grid (1.12 rests at 1.15).
+10a. **A read that brings no price** (failed, without the contract or a bid, or stamped ahead of the clock): the exit
+    rules go by the last quote that had a price, at its own age, kept in the plan file; the paper desk went by the
+    broker's mark, which execution's account does not carry. The trade is `blind` once that quote is older than
+    `feeds.blind_exit_s`. A sell sent when no bid was read still takes the wide collar on the last price. A quote is aged
+    by the clock after its read, not by the poll's start.
+10b. **An entry's read that fails** (the chain, or the last look at `usable`) is tried once more in the same poll, as a
+    bar is judged once; a second failure refuses the entry. The paper desk did not try again.
 11. **Not ported**: the research arms and their virtual book (a shadow book may not ship), the dashboard documents, the
     paper/orders/role switches, the options-level check (the gateway's), the dry run. `scripts/gen_bs_vectors.py`, the
     long-option helpers and the paper desk's review statistics are not ported; `review.py` is new and only counts.

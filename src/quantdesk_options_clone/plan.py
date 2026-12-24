@@ -61,6 +61,8 @@ class OptionPlan:
     exit_reason: str = ""
     best_bid: float | None = None  # the highest bid seen in the trade (favourable excursion)
     worst_bid: float | None = None
+    last_quote_bid: float | None = None  # the contract's last quote that had a price, and the quote's own time: the
+    last_quote_at: str = ""  # blind exit counts from here when a read brings no price, also after a restart
     breakeven: bool = False
     sent_docs: dict[str, dict[str, Any]] = field(
         default_factory=dict
