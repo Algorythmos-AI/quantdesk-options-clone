@@ -44,12 +44,12 @@ def _exit(**kw: Any) -> str | None:
     return decide.exit_reason(decide.ExitInputs(**{**base, **kw}), sc.cfg())
 
 
-def _held(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bid: float, **plan: Any) -> Rig:
-    """One poll with a call open at 2.00 and quoted at `bid` a second ago."""
+def _held(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bid: float, fill: float = 2.00, **plan: Any) -> Rig:
+    """One poll with a call open at `fill` and quoted at `bid` a second ago."""
     g = Rig(tmp_path, "11:00")
     g.clock.t = e.hms("11:00:00")
     e.ready(g)
-    p = g.open_plan(symbol=e.OCC_LATER, fill=2.00)
+    p = g.open_plan(symbol=e.OCC_LATER, fill=fill)
     for k, v in plan.items():
         setattr(p, k, v)
     g.quote(bid, symbol=e.OCC_LATER)
@@ -107,6 +107,30 @@ def test_breakeven_arms_once_the_bid_is_25_percent_over_the_fill(
     g = _held(tmp_path, monkeypatch, bid)
     (p,) = g.r.plans
     assert p.breakeven is armed and p.state == "open" and g.gw.sent == []
+
+
+@pytest.mark.parametrize(("fill", "bid"), [(1.00, 1.25), (1.20, 1.50), (2.40, 3.00), (4.00, 5.00)])
+def test_a_bid_exactly_25_percent_over_other_fills_arms_breakeven(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fill: float, bid: float
+) -> None:
+    g = _held(tmp_path, monkeypatch, bid, fill=fill)
+    (p,) = g.r.plans
+    assert p.breakeven
+
+
+@pytest.mark.parametrize(("fill", "bid"), [(0.28, 0.35), (1.12, 1.40), (1.84, 2.30), (2.24, 2.80)])
+@pytest.mark.xfail(
+    strict=True,
+    reason="src/quantdesk_options_clone/runner.py:1063 compares the bid with fill * 1.25 in floating point and with no "
+    "tolerance, so at these fills a bid exactly 25% over the fill does not arm breakeven (1.12 * 1.25 is a hair over "
+    "1.40); the target and the premium stop carry a 1e-9 tolerance for this (decide.py:359-388)",
+)
+def test_a_bid_exactly_25_percent_over_the_fill_arms_breakeven_at_every_cent_fill(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fill: float, bid: float
+) -> None:
+    g = _held(tmp_path, monkeypatch, bid, fill=fill)
+    (p,) = g.r.plans
+    assert p.breakeven
 
 
 @pytest.mark.parametrize(("bid", "sells"), [(2.01, False), (2.00, True), (1.99, True)])
