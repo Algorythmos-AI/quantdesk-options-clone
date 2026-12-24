@@ -859,9 +859,10 @@ class Runner:
         self.observe_skew()
         if self.journal.failed:
             self.off["journal"] = "journal write failed"  # H4: entries stop until the journal is back; exits go on
+        read_at = self.acct.marks_read_at() if self.acct is not None else {}
         for sym, px in marks.items():
             if self.mark_seen.get(sym, (None, now))[0] != px:
-                self.mark_seen[sym] = (px, now)
+                self.mark_seen[sym] = (px, min(now, read_at.get(sym, now)))  # never younger than the broker read
         self.read_halts()
         self.finalise_premarket(now)
         bars, tapes, stalled, bars_ok = self.read_tape(now)

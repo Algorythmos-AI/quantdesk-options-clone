@@ -45,6 +45,7 @@ class Broker:
 
     def __init__(self, g: Rig, mark: Any = None) -> None:
         self.mark = mark
+        self.read_at: dt.datetime | None = None  # a view that has stopped updating; None: read on every poll
         real = g.gw.account
 
         def account() -> it.AccountView:
@@ -57,7 +58,7 @@ class Broker:
                     "qty": x.qty,
                     "protected_at_broker": x.protected,
                     "mark_price": self.mark,
-                    "mark_at": v.as_of.isoformat(),
+                    "mark_at": (self.read_at or v.as_of).isoformat(),
                 }
                 for x in v.positions
             ]
@@ -211,7 +212,7 @@ def test_t3_after_a_restart_the_brokers_mark_covers_a_lost_quote_read(tmp_path: 
     ],
 )
 def test_t3_the_state_answers_mark_is_read_and_one_that_is_no_price_is_none(raw: Any, mark: float | None) -> None:
-    row = {"occ": sc.OCC, "qty": 1, "mark_price": raw}
+    row = {"occ": sc.OCC, "qty": 1, "mark_price": raw, "mark_at": sc.at("10:59").isoformat()}
     body = {
         "as_of": sc.at("11:00").isoformat(),
         "armed": True,
@@ -222,6 +223,47 @@ def test_t3_the_state_answers_mark_is_read_and_one_that_is_no_price_is_none(raw:
     assert it.parse_state(body).positions[0].mark == mark
     del row["mark_price"]  # a release that does not publish it
     assert it.parse_state(body).positions[0].mark is None
+
+
+@pytest.mark.parametrize("stamp", [None, "", "10:59", "2026-12-02T10:59:00"])
+def test_t3_a_mark_whose_time_cannot_be_read_is_none(stamp: Any) -> None:
+    row = {"occ": sc.OCC, "qty": 1, "mark_price": 1.6, "mark_at": stamp}
+    body = {
+        "as_of": sc.at("11:00").isoformat(),
+        "armed": True,
+        "ledger_ok": True,
+        "positions": [row],
+        "reconcile": {"clean": True},
+    }
+    assert it.parse_state(body).marks() == {}
+    row["mark_at"] = sc.at("10:59").isoformat()
+    assert it.parse_state(body).marks() == {sc.OCC: 1.6}
+
+
+@pytest.mark.parametrize(("read_s_ago", "sells"), [(100, False), (130, True)])
+def test_t3_after_a_restart_an_old_broker_read_does_not_look_new(
+    tmp_path: Path, read_s_ago: float, sells: bool
+) -> None:
+    """The first mark a process sees is aged from the gateway's read of it, not from this process's first look."""
+    g = Rig(tmp_path)
+    p = g.open_plan()
+    Broker(g, HEALTHY).read_at = g.clock.t - dt.timedelta(seconds=read_s_ago)
+    g.minute_rows("11:00")
+    g.data.quotes = _raises  # type: ignore[method-assign]
+    g.r.step()
+    assert (g.gw.kinds() == ["exit"] and p.exit_reason == "blind") if sells else g.gw.sent == []
+
+
+def test_t3_a_broker_view_that_stops_updating_reaches_blind_at_blind_exit_s(tmp_path: Path) -> None:
+    g, p = _healthy(tmp_path)
+    broker = Broker(g, HEALTHY)
+    broker.read_at = g.clock.t
+    g.data.quotes = _raises  # type: ignore[method-assign]
+    waited = 0
+    while not g.gw.sent and waited < 300:
+        _poll(g)
+        waited += 10
+    assert p.exit_reason == "blind" and BLIND_S <= waited <= BLIND_S + 10
 
 
 # ---- T3: left as it is on purpose, the owner's decision -----------------------------------------------------------------
@@ -334,6 +376,21 @@ def test_m3_a_slow_poll_never_sells_a_healthy_trade(tmp_path: Path, slow_s: floa
     _live_quote(g, HEALTHY)
     for _ in range(3):
         _poll(g)
+    assert g.gw.sent == [] and p.state == "open"
+
+
+@pytest.mark.parametrize("slow", [1.0, 3.0, 4.9])
+def test_m3_a_slow_quote_read_never_sells_a_healthy_trade(tmp_path: Path, slow: float) -> None:
+    """The quote read itself takes `slow` seconds, and the quote it brings is 0.2 s old."""
+    g, p = _healthy(tmp_path)
+
+    def quotes(symbols: Sequence[str]) -> dict[str, Any]:
+        g.clock.advance(slow)
+        g.data.broker_time = g.clock.t
+        return {s: d.snapshot(HEALTHY, HEALTHY + 0.04, g.clock.t - dt.timedelta(seconds=0.2)) for s in symbols}
+
+    g.data.quotes = quotes  # type: ignore[method-assign]
+    _poll(g)
     assert g.gw.sent == [] and p.state == "open"
 
 

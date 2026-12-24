@@ -217,6 +217,7 @@ class HeldPosition:
     ours: bool = False
     protected: bool = False
     intent_id: str = ""
+    mark_at: dt.datetime | None = None  # when the gateway read the mark from the broker
 
 
 @dataclass(frozen=True)
@@ -238,6 +239,9 @@ class AccountView:
 
     def marks(self) -> dict[str, float]:
         return {p.symbol: p.mark for p in self.positions if p.qty and p.mark is not None}
+
+    def marks_read_at(self) -> dict[str, dt.datetime]:
+        return {p.symbol: p.mark_at for p in self.positions if p.mark_at is not None}
 
 
 class Gateway(Protocol):
@@ -589,11 +593,18 @@ class Reconcile:
     codes: tuple[str, ...]
 
 
-def _mark(v: Any) -> float | None:
-    """The broker's own current price of a position (`mark_price`), or None: absent or null (an execution release that
-    does not publish it, or a broker that gave none), or not a price. It never makes the state unreadable."""
-    px = _num(v)
-    return px if px is not None and 0 <= px < float("inf") else None
+def _mark(p: Mapping[str, Any]) -> tuple[float | None, dt.datetime | None]:
+    """The broker's own current price of a position (`mark_price`) and when the gateway read it (`mark_at`), or neither:
+    absent or null (an execution release that does not publish them, or a broker that gave no price), not a price, or
+    without a readable time (its age cannot be told). It never makes the state unreadable."""
+    px = _num(p.get("mark_price"))
+    if px is None or not 0 <= px < float("inf"):
+        return None, None
+    try:
+        at = dt.datetime.fromisoformat(str(p.get("mark_at")))
+    except ValueError:
+        return None, None
+    return (px, at.astimezone(ET)) if at.tzinfo is not None else (None, None)
 
 
 def parse_state(body: Mapping[str, Any]) -> AccountView:
@@ -608,10 +619,11 @@ def parse_state(body: Mapping[str, Any]) -> AccountView:
                 symbol=str(p.get("occ") or p["symbol"]),
                 qty=int(p["qty"]),
                 asset_class=str(p.get("asset_class", "option")),
-                mark=_mark(p.get("mark_price")),
+                mark=_mark(p)[0],
                 ours=True,
                 protected=bool(p.get("protected_at_broker", False)),
                 intent_id=str(p.get("intent_id", "")),
+                mark_at=_mark(p)[1],
             )
             for p in body["positions"]
         )
