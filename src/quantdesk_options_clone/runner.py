@@ -1124,11 +1124,13 @@ class Runner:
         """The price a seller gets now, and its age in seconds: the live quote's bid when fresh (not older than
         `feeds.quote_max_age_s`, not stamped ahead of the clock: #725), else the lower of the latest quote's bid and the
         gateway's position mark, aged by the newer of the two. The age is what decides `blind` (`feeds.blind_exit_s`), so
-        a quote a few seconds past fresh never closes a trade."""
+        a quote a few seconds past fresh never closes a trade. A quote is aged by the clock after its read: `now` is the
+        poll's start, and a quote stamped while a slow poll ran is not one stamped ahead of the clock."""
         try:
             raw = self.data.quotes([p.symbol])
         except DataError:
             raw = {}
+        now = max(now, self.now())
         q = next(iter(chain.parse_snapshots(raw)), None)
         age = q.age_s(now) if q is not None else None
         if q is not None and q.bid is not None and age is not None:
@@ -1409,7 +1411,9 @@ class Runner:
             quotes: list[chain.Quote] | None = None
             if tape is not None and sigs:
                 try:
-                    quotes = chain.with_model(chain.parse_snapshots(self.data.chain(root, expiry)), tape.close, now)
+                    raw = self.data.chain(root, expiry)
+                    now = max(now, self.now())  # after the read, as in `bid`
+                    quotes = chain.with_model(chain.parse_snapshots(raw), tape.close, now)
                 except DataError:
                     quotes = None
             dec = decide.decide_bar(

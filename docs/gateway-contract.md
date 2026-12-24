@@ -40,7 +40,8 @@ Refusal codes the engine may see (logged, none is a disarm): `ENTITLEMENT_LOST`,
   its own legs sold. The engine reads each exit, protect and cancel by its own id; `absent` and an unknown outcome are never
   "not placed".
 - `GET /v1/state/options_clone`: `armed` (excludes pauses), `entries_off_codes` (pauses that end by themselves), `kill_state`
-  (an integer 0 to 3; above 0 keeps entries off), `ledger_ok`, positions with `protected_at_broker`, and the reconcile verdict.
+  (an integer 0 to 3; above 0 keeps entries off), `ledger_ok`, positions with `protected_at_broker` and, when the release publishes
+  it, `mark_price` (the broker's own current price of the position; absent or null: none), and the reconcile verdict.
 - `GET /v1/reconcile/options_clone`: the reconcile object; the 15:20 flat check needs `clean: true` and no position (#717).
 - `POST /v1/heartbeat`: `{}` every 5 s from its own thread.
 

@@ -1,13 +1,14 @@
 """T3 and M3 of the 24 Dec 2026 review (quantdesk-infra, docs/handover).
 
-The registered rule (`feeds.blind_exit_s`): in a trade, sell when the quote and the position mark are both OLDER than
-120 seconds. Execution's account carries no mark, so the quote alone decides.
+The registered rule (`feeds.blind_exit_s`): in a trade, sell when the quote and the position mark are both older than
+120 seconds.
 
-T3: one read that fails, or answers without the contract, is not a price 120 seconds old: it sells nothing.
+T3: the broker's mark in the gateway's state was never read, so one quote read that brought no price sold at once.
 M3: a poll reads the clock once, at its start. When its reads are slow, a quote stamped while it ran looks stamped ahead
     of the clock. It is the freshest price there is: it neither sells a healthy trade nor loses a signal.
 
-The tests named `guard_` pass without the fix: they hold the rule a careless fix would break.
+The tests named `guard_` pass without the fix: they hold the rule a careless fix would break. Those named `pin_` hold
+behaviour left as it is on purpose until the owner decides; a decision flips exactly them.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ from quantdesk_options_clone import decide
 from quantdesk_options_clone import intents as it
 from quantdesk_options_clone.halt import HaltState
 from quantdesk_options_clone.marketdata import DataError
+from quantdesk_options_clone.plan import trade_row
 from tests import doubles as d
 from tests import scenario as sc
 from tests.rig import Rig
@@ -38,10 +40,46 @@ def _poll(g: Rig, seconds: float = 10) -> None:
     g.r.step()
 
 
-def _healthy(tmp_path: Path) -> tuple[Rig, Any]:
-    """An open trade that has just been polled with a fresh, healthy quote."""
+class Broker:
+    """The gateway's engine state as HttpGateway reads it (through `parse_state`), with the broker's mark in it."""
+
+    def __init__(self, g: Rig, mark: Any = None) -> None:
+        self.mark = mark
+        real = g.gw.account
+
+        def account() -> it.AccountView:
+            v = real()
+            rows = [
+                {
+                    "intent_id": x.intent_id,
+                    "asset_class": x.asset_class,
+                    "occ": x.symbol,
+                    "qty": x.qty,
+                    "protected_at_broker": x.protected,
+                    "mark_price": self.mark,
+                    "mark_at": v.as_of.isoformat(),
+                }
+                for x in v.positions
+            ]
+            return it.parse_state(
+                {
+                    "as_of": v.as_of.isoformat(),
+                    "armed": v.armed,
+                    "ledger_ok": v.ledger_ok,
+                    "positions": rows,
+                    "reconcile": {"clean": v.ok, "codes": []},
+                }
+            )
+
+        g.gw.account = account  # type: ignore[method-assign]
+
+
+def _healthy(tmp_path: Path, mark: float | None = None) -> tuple[Rig, Any]:
+    """An open trade that has just been polled with a fresh, healthy quote, and the broker's mark if one is given."""
     g = Rig(tmp_path)
     p = g.open_plan()
+    if mark is not None:
+        Broker(g, mark)
     g.minute_rows("11:00")
     g.quote(HEALTHY)
     g.r.step()
@@ -61,17 +99,32 @@ def _no_quote(symbols: Sequence[str]) -> dict[str, Any]:
     return {s: {"usable": True} for s in symbols}
 
 
+def _one_sided(symbols: Sequence[str]) -> dict[str, Any]:
+    return {s: d.snapshot(0.0, 1.64, sc.at("11:00")) for s in symbols}
+
+
+def _crossed(symbols: Sequence[str]) -> dict[str, Any]:
+    return {s: d.snapshot(1.70, 1.60, sc.at("11:00")) for s in symbols}
+
+
+def _ahead(symbols: Sequence[str]) -> dict[str, Any]:
+    return {s: d.snapshot(0.5, 0.54, sc.at("11:30")) for s in symbols}
+
+
 LOST: dict[str, Callable[[Sequence[str]], dict[str, Any]]] = {
     "read-failed": _raises,
     "contract-missing": _empty,
     "no-quote-in-answer": _no_quote,
+    "no-bid": _one_sided,
+    "crossed": _crossed,
+    "stamped-ahead": _ahead,
 }
 
 
-# ---- T3 ----------------------------------------------------------------------------------------------------------------
+# ---- T3: with the broker's mark ----------------------------------------------------------------------------------------
 @pytest.mark.parametrize("lost", list(LOST))
 def test_t3_one_lost_quote_read_never_sells_a_healthy_trade(tmp_path: Path, lost: str) -> None:
-    g, p = _healthy(tmp_path)
+    g, p = _healthy(tmp_path, mark=HEALTHY)
     good = g.data.quotes
     g.data.quotes = LOST[lost]  # type: ignore[method-assign, assignment]
     _poll(g)
@@ -83,8 +136,9 @@ def test_t3_one_lost_quote_read_never_sells_a_healthy_trade(tmp_path: Path, lost
 
 
 @pytest.mark.parametrize("lost", list(LOST))
-def test_t3_lost_reads_sell_only_once_the_last_price_is_older_than_blind_exit_s(tmp_path: Path, lost: str) -> None:
-    g, p = _healthy(tmp_path)
+def test_t3_lost_reads_sell_only_once_the_newest_price_is_older_than_blind_exit_s(tmp_path: Path, lost: str) -> None:
+    """The mark stands still from the first poll on: it is aged from its last change."""
+    g, p = _healthy(tmp_path, mark=HEALTHY)
     g.data.quotes = LOST[lost]  # type: ignore[method-assign, assignment]
     waited = 0
     while not g.gw.sent and waited < 300:
@@ -95,14 +149,140 @@ def test_t3_lost_reads_sell_only_once_the_last_price_is_older_than_blind_exit_s(
     assert g.gw.sent[0]["order"]["limit_price"] == it.collared_limit(HEALTHY, 10.0)  # the last price, the blind collar
 
 
-def test_t3_reads_that_fail_now_and_then_never_add_up_to_a_blind_exit(tmp_path: Path) -> None:
+def test_t3_a_mark_that_moves_carries_a_trade_through_a_long_quote_outage(tmp_path: Path) -> None:
     g, p = _healthy(tmp_path)
-    good = g.data.quotes
-    for i in range(40):  # nearly seven minutes, two reads of three lost
-        g.data.quotes = good if i % 3 == 0 else _raises  # type: ignore[method-assign]
-        g.quote(HEALTHY, age_s=-10)  # stamped as this poll will read it
+    broker = Broker(g, HEALTHY)
+    g.data.quotes = _raises  # type: ignore[method-assign]
+    for i in range(30):
+        broker.mark = HEALTHY + 0.01 * (i % 3)
         _poll(g)
     assert g.gw.sent == [] and p.state == "open"
+
+
+def test_t3_a_mark_under_the_stop_sells_as_the_stop_while_the_quotes_are_lost(tmp_path: Path) -> None:
+    g, p = _healthy(tmp_path)
+    Broker(g, 1.0)  # the premium stop is 1.125
+    g.data.quotes = _raises  # type: ignore[method-assign]
+    _poll(g)
+    assert g.gw.kinds() == ["exit"] and p.exit_reason == "premium"
+
+
+def test_t3_a_first_quote_read_that_is_lost_does_not_sell_when_the_broker_gives_a_mark(tmp_path: Path) -> None:
+    g = Rig(tmp_path)
+    p = g.open_plan()
+    Broker(g, HEALTHY)
+    g.minute_rows("11:00")
+    g.data.quotes = _raises  # type: ignore[method-assign]
+    g.r.step()
+    assert g.gw.sent == [] and p.state == "open"
+
+
+def _restarted(tmp_path: Path, mark: float | None) -> tuple[Rig, Any]:
+    """A new process on the state folder of one that held a healthy trade; its first quote read fails."""
+    before, _ = _healthy(tmp_path, mark)
+    g = Rig(tmp_path)
+    g.clock.t, g.gw = before.clock.t, before.gw
+    g.r.gateway = g.r.book.g = before.gw
+    g.r.plans = g.r.store.load_all()
+    (p,) = g.r.plans
+    assert p.state == "open"
+    g.data.quotes = _raises  # type: ignore[method-assign]
+    _poll(g)
+    return g, p
+
+
+def test_t3_after_a_restart_the_brokers_mark_covers_a_lost_quote_read(tmp_path: Path) -> None:
+    g, p = _restarted(tmp_path, HEALTHY)
+    assert g.gw.sent == [] and p.state == "open"
+
+
+@pytest.mark.parametrize(
+    ("raw", "mark"),
+    [
+        (1.6, 1.6),
+        ("1.6", None),
+        (float("inf"), None),
+        (0, 0.0),
+        (None, None),
+        ("", None),
+        (-1.0, None),
+        (float("nan"), None),
+        (True, None),
+    ],
+)
+def test_t3_the_state_answers_mark_is_read_and_one_that_is_no_price_is_none(raw: Any, mark: float | None) -> None:
+    row = {"occ": sc.OCC, "qty": 1, "mark_price": raw}
+    body = {
+        "as_of": sc.at("11:00").isoformat(),
+        "armed": True,
+        "ledger_ok": True,
+        "positions": [row],
+        "reconcile": {"clean": True},
+    }
+    assert it.parse_state(body).positions[0].mark == mark
+    del row["mark_price"]  # a release that does not publish it
+    assert it.parse_state(body).positions[0].mark is None
+
+
+# ---- T3: left as it is on purpose, the owner's decision -----------------------------------------------------------------
+def _sold_blind_at_once(g: Rig, p: Any) -> bool:
+    return g.gw.kinds() == ["exit"] and p.exit_reason == "blind"
+
+
+def test_pin_t3_no_quote_and_no_mark_ever_seen_sells_blind_at_once(tmp_path: Path) -> None:
+    g = Rig(tmp_path)
+    p = g.open_plan()
+    g.minute_rows("11:00")
+    g.data.quotes = _raises  # type: ignore[method-assign]
+    g.r.step()
+    assert _sold_blind_at_once(g, p)
+
+
+def test_pin_t3_without_a_mark_one_lost_read_sells_blind_at_once(tmp_path: Path) -> None:
+    """The bot in front of an execution release that does not publish the mark."""
+    g, p = _healthy(tmp_path)
+    g.data.quotes = _raises  # type: ignore[method-assign]
+    _poll(g)
+    assert _sold_blind_at_once(g, p)
+
+
+def test_pin_t3_after_a_restart_without_a_mark_a_lost_read_sells_blind_at_once(tmp_path: Path) -> None:
+    assert _sold_blind_at_once(*_restarted(tmp_path, None))
+
+
+def test_pin_t3_a_mark_that_has_stood_still_past_blind_exit_s_and_one_lost_read_sell_blind(tmp_path: Path) -> None:
+    """The quote was good 10 s ago; the mark has not moved for longer. The paper desk's rule, as registered."""
+    g, p = _healthy(tmp_path, mark=HEALTHY)
+    for _ in range(12):
+        g.quote(HEALTHY, age_s=-10)  # stamped as the next poll will read it
+        _poll(g)
+    assert g.gw.sent == []
+    g.data.quotes = _raises  # type: ignore[method-assign]
+    _poll(g)
+    assert _sold_blind_at_once(g, p)
+
+
+# ---- T3: what else must hold -------------------------------------------------------------------------------------------
+@pytest.mark.parametrize(
+    ("read", "reason", "code"),
+    [("quotes", "blind", "EXIT_BLIND"), ("minutes_checked", "stock-feed-stalled", "EXIT_STOCK_FEED_STALLED")],
+)
+def test_guard_t3_the_record_says_which_lost_read_sold(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, read: str, reason: str, code: str
+) -> None:
+    """Only one of the two reads fails, and goes on failing. How soon each sells is not this test's matter."""
+    g, p = _healthy(tmp_path, mark=HEALTHY)
+
+    def down(*a: Any) -> Any:
+        raise DataError("down")
+
+    monkeypatch.setattr(g.data, read, down)
+    for _ in range(30):
+        if not g.gw.sent:
+            g.quote(HEALTHY, age_s=-10)
+            _poll(g)
+    assert [x["reason_code"] for x in g.gw.sent] == [code]
+    assert p.exit_reason == reason and trade_row(p, 0.0)["exit_reason"] == reason  # what `trade_closed` journals
 
 
 def test_guard_t3_a_lost_read_does_not_hold_back_the_flatten(tmp_path: Path) -> None:

@@ -589,6 +589,13 @@ class Reconcile:
     codes: tuple[str, ...]
 
 
+def _mark(v: Any) -> float | None:
+    """The broker's own current price of a position (`mark_price`), or None: absent or null (an execution release that
+    does not publish it, or a broker that gave none), or not a price. It never makes the state unreadable."""
+    px = _num(v)
+    return px if px is not None and 0 <= px < float("inf") else None
+
+
 def parse_state(body: Mapping[str, Any]) -> AccountView:
     """GET /v1/state/{engine}: the engine's own view, with its reconcile verdict and ledger check."""
     try:
@@ -601,7 +608,7 @@ def parse_state(body: Mapping[str, Any]) -> AccountView:
                 symbol=str(p.get("occ") or p["symbol"]),
                 qty=int(p["qty"]),
                 asset_class=str(p.get("asset_class", "option")),
-                mark=None,
+                mark=_mark(p.get("mark_price")),
                 ours=True,
                 protected=bool(p.get("protected_at_broker", False)),
                 intent_id=str(p.get("intent_id", "")),

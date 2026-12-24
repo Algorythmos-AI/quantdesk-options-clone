@@ -159,6 +159,14 @@ Not decision fields. Where QD-DEC-0001 registers the behaviour as a decision cha
     still uses 25% under the fill. The two differ by at most the 2% entry buffer, or one grid tick when the buffer
     reaches no grid price (item 15). The stop goes out to the cent and the gateway rests it rounded up
     onto the grid (1.12 rests at 1.15).
+10a. **The position mark was missing until execution published it.** The paper desk reads the broker's mark of each
+    position every poll and goes by it when a quote read brings no price (the "no mark for 120 s" of `collared_exit`).
+    The engine kept that rule, but its account view carried no mark, so one failed quote read sold `blind` at once. It
+    now reads `mark_price` from the engine state. Absent or null still means no mark: with no quote and no mark ever seen
+    the exit is blind at once, as before.
+10b. **A quote is aged by the clock after its read**, not by the poll's start: after a slow gateway answer a live quote
+    looked stamped ahead of the clock and was refused by the 2 s rule of `blocking_quote_check`. The rule itself stands.
+    The paper desk ages by the poll's start and its exit has no such rule, so there the quote counted.
 11. **Not ported**: the research arms and their virtual book (a shadow book may not ship), the dashboard documents, the
     paper/orders/role switches, the options-level check (the gateway's), the dry run. `scripts/gen_bs_vectors.py`, the
     long-option helpers and the paper desk's review statistics are not ported; `review.py` is new and only counts.
