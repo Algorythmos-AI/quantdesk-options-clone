@@ -131,6 +131,7 @@ class Runner:
     off: dict[str, str] = field(default_factory=dict)  # why entries are off for the rest of the session
     quote_ages: list[tuple[dt.datetime, float]] = field(default_factory=list)
     mark_seen: dict[str, tuple[float, dt.datetime]] = field(default_factory=dict)
+    mark_trade: dict[str, str] = field(default_factory=dict)  # the trade `mark_seen` was read for, by symbol
     gateway_faults: int = 0
     gateway_down_since: dt.datetime | None = None
     last_bid: dict[str, float] = field(default_factory=dict)
@@ -859,6 +860,10 @@ class Runner:
         self.observe_skew()
         if self.journal.failed:
             self.off["journal"] = "journal write failed"  # H4: entries stop until the journal is back; exits go on
+        for p in [p for p in self.plans if p.active]:
+            if self.mark_trade.get(p.symbol) != p.trade_id:  # a new trade never goes by an earlier trade's mark
+                self.mark_seen.pop(p.symbol, None)
+                self.mark_trade[p.symbol] = p.trade_id
         read_at = self.acct.marks_read_at() if self.acct is not None else {}
         for sym, px in marks.items():
             if self.mark_seen.get(sym, (None, now))[0] != px:
@@ -1125,14 +1130,13 @@ class Runner:
         """The price a seller gets now, and its age in seconds: the live quote's bid when fresh (not older than
         `feeds.quote_max_age_s`, not stamped ahead of the clock: #725), else the lower of the latest quote's bid and the
         gateway's position mark, aged by the newer of the two. The age is what decides `blind` (`feeds.blind_exit_s`), so
-        a quote a few seconds past fresh never closes a trade. A quote is aged by the clock after its read: `now` is the
-        poll's start, and a quote stamped while a slow poll ran is not one stamped ahead of the clock."""
+        a quote a few seconds past fresh never closes a trade. `now` is the poll's start; a quote made while a slow poll
+        ran is as new as can be, not stamped ahead of the clock (`chain.stamped_during`)."""
         try:
             raw = self.data.quotes([p.symbol])
         except DataError:
             raw = {}
-        now = max(now, self.now())
-        q = next(iter(chain.parse_snapshots(raw)), None)
+        q = next(iter(chain.stamped_during(chain.parse_snapshots(raw), now, self.now())), None)
         age = q.age_s(now) if q is not None else None
         if q is not None and q.bid is not None and age is not None:
             self.quote_ages.append((now, age))
@@ -1413,8 +1417,8 @@ class Runner:
             if tape is not None and sigs:
                 try:
                     raw = self.data.chain(root, expiry)
-                    now = max(now, self.now())  # after the read, as in `bid`
-                    quotes = chain.with_model(chain.parse_snapshots(raw), tape.close, now)
+                    read = chain.stamped_during(chain.parse_snapshots(raw), now, self.now())  # as in `bid`
+                    quotes = chain.with_model(read, tape.close, now)
                 except DataError:
                     quotes = None
             dec = decide.decide_bar(

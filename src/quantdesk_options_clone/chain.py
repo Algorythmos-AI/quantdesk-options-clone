@@ -9,10 +9,11 @@ the entry limit comes from the live ask, capped.
 
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
 import math
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from typing import Any
@@ -71,6 +72,20 @@ class Quote:
         future-dated quote has a negative age, and an age check that only looks at the upper bound counts it fresh."""
         age = self.age_s(now)
         return age is not None and -FUTURE_QUOTE_S <= age <= max_age_s
+
+
+def stamped_during(quotes: Iterable[Quote], start: dt.datetime, after: dt.datetime) -> list[Quote]:
+    """The quotes of a read that began in a poll of clock `start` and was answered at `after`. A quote stamped more
+    than FUTURE_QUOTE_S ahead of `start`, but not of `after`, was made while the poll ran: it is as new as can be, not
+    stamped ahead of the clock, so it counts as stamped at `start` (age 0). Every other quote, and every rule, keeps the
+    poll's own clock: a slow read makes no quote older and moves no time gate."""
+    ahead = dt.timedelta(seconds=FUTURE_QUOTE_S)
+    return [
+        dataclasses.replace(q, quoted_at=start)
+        if q.quoted_at is not None and start + ahead < q.quoted_at <= after + ahead
+        else q
+        for q in quotes
+    ]
 
 
 def _num(v: Any) -> float | None:

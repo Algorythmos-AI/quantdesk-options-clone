@@ -165,10 +165,14 @@ Not decision fields. Where QD-DEC-0001 registers the behaviour as a decision cha
     now reads `broker_mark` from the engine state. Absent or null still means no mark: with no quote and no mark ever seen
     the exit is blind at once, as before. As there, a mark ages from its last change. Unlike there, it is never taken as
     younger than the gateway's read of it from the broker (`broker_mark_at`): the paper desk reads the broker itself, the engine
-    may be served an old read.
-10b. **A quote is aged by the clock after its read**, not by the poll's start: after a slow gateway answer a live quote
-    looked stamped ahead of the clock and was refused by the 2 s rule of `blocking_quote_check`. The rule itself stands.
-    The paper desk ages by the poll's start and its exit has no such rule, so there the quote counted.
+    may be served an old read. A mark can be null here for some polls; the last one then stands as an unchanged mark and
+    ages. A new trade never goes by the mark of an earlier trade in the same contract. With a stale quote and a mark, the
+    price is the lower of the two and the age the newer (#758); a quote is stale after 5 s here (`feeds.quote_max_age_s`),
+    after 60 s on the paper desk (`quote_stale_flat_s`), so this rule applies sooner here.
+10b. **A quote made while a slow poll ran is not stamped ahead of the clock.** After a slow gateway answer a live quote
+    looked stamped ahead of the poll's clock and was refused by the 2 s rule of `blocking_quote_check`. It now counts as
+    stamped at the poll's start (age 0); one ahead of the clock read after the answer is refused as before. Every age and
+    every time gate keeps the poll's start, as on the paper desk, whose exit has no such 2 s rule.
 11. **Not ported**: the research arms and their virtual book (a shadow book may not ship), the dashboard documents, the
     paper/orders/role switches, the options-level check (the gateway's), the dry run. `scripts/gen_bs_vectors.py`, the
     long-option helpers and the paper desk's review statistics are not ported; `review.py` is new and only counts.

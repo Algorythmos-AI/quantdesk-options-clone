@@ -241,7 +241,8 @@ class AccountView:
         return {p.symbol: p.mark for p in self.positions if p.qty and p.mark is not None}
 
     def marks_read_at(self) -> dict[str, dt.datetime]:
-        return {p.symbol: p.mark_at for p in self.positions if p.mark_at is not None}
+        """The times of `marks()`: the same rows, so an empty row never lends its newer time."""
+        return {p.symbol: p.mark_at for p in self.positions if p.qty and p.mark is not None and p.mark_at is not None}
 
 
 class Gateway(Protocol):
@@ -593,18 +594,22 @@ class Reconcile:
     codes: tuple[str, ...]
 
 
+MAX_PRICE: Final = 1_000_000.0  # the highest price an order may carry (core's intent contract, `price`)
+
+
 def _mark(p: Mapping[str, Any]) -> tuple[float | None, dt.datetime | None]:
     """The broker's own current price of a position (`broker_mark`) and when the gateway read it (`broker_mark_at`), or neither:
     absent or null (an execution release that does not publish them, or a broker that gave no price), not a price, or
-    without a readable time (its age cannot be told). It never makes the state unreadable."""
-    px = _num(p.get("broker_mark"))
-    if px is None or not 0 <= px < float("inf"):
-        return None, None
+    without a readable time (its age cannot be told), or a price no order could carry. Whatever the two fields hold, this
+    never raises: a mark is worth less than the state it came with, and the flatten needs that state."""
     try:
+        px = _num(p.get("broker_mark"))
         at = dt.datetime.fromisoformat(str(p.get("broker_mark_at")))
-    except ValueError:
+        if px is None or not 0 <= px <= MAX_PRICE or at.tzinfo is None:
+            return None, None
+        return px, at.astimezone(ET)
+    except (ValueError, OverflowError):  # a number too large for a float, a time that leaves the calendar in New York
         return None, None
-    return (px, at.astimezone(ET)) if at.tzinfo is not None else (None, None)
 
 
 def parse_state(body: Mapping[str, Any]) -> AccountView:
