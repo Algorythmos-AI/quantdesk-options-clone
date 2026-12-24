@@ -242,3 +242,12 @@ def unfilled(g: Rig, n: int, root: str, state: str = "cancelled", seq: int = 1) 
     )
     g.r.plans.append(p)
     return p
+
+
+def inputs(now: dt.datetime, **kw: Any) -> decide.BarInputs:
+    """`scenario.inputs` at `now` on the bar that just finished, with the contract quoted as `snap` quotes it (so the
+    reach gate passes at any time of day)."""
+    import dataclasses
+
+    x = sc.inputs(now, bars=[sc.bar(bar_end(now))], **kw)
+    return dataclasses.replace(x, quotes=quotes(now))
