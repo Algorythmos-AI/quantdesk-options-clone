@@ -1,0 +1,125 @@
+"""T1, the engine's half (24 Dec 2026 review): an exit the gateway could not send yet.
+
+The engine is the one that posts it again: the same intent, so the same id and the same limit. A forced close (flatten,
+day loss, a stop that cannot rest, an operational exit) takes its place, once, and never widens the collar for an exit
+that sent nothing. What the old exit may still sell is credited to the trade before anything else is concluded.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from quantdesk_options_clone import intents as it
+from tests import scenario as sc
+from tests.test_runner_more import _exit_started
+
+HELD = {
+    "pending": ("pending", ()),
+    "refused-for-a-passing-reason": ("rejected", ("EXIT_FAILED",)),
+    "refused-for-the-lease": ("rejected", ("LEASE_NOT_HELD",)),
+}
+
+
+def _held(tmp_path: Path, how: str = "pending", qty: int = 1) -> tuple[Any, Any, str]:
+    g, p = _exit_started(tmp_path)
+    p.own_qty = qty
+    xid = p.exit_ids[-1]
+    _says(g, xid, *HELD[how])
+    return g, p, xid
+
+
+def _says(g: Any, xid: str, state: str, codes: tuple[str, ...] = (), qty: int = 0, px: float | None = None) -> None:
+    g.gw.statuses[xid] = it.IntentStatus(xid, state, qty, px, None, codes[0] if codes else "", codes=codes)
+
+
+def _ask(g: Any, p: Any, reason: str, held: int | None = 1, bid: float = 0.9) -> bool:
+    g.clock.advance(10)
+    return bool(g.r.book.exit_now(p, reason, bid, held, False))
+
+
+@pytest.mark.parametrize("reason", ["flatten", "day-loss", "protect-failed", "operational"])
+@pytest.mark.parametrize("how", list(HELD))
+def test_t1_a_forced_close_takes_the_place_of_a_held_exit_once(tmp_path: Path, how: str, reason: str) -> None:
+    g, p, xid = _held(tmp_path, how)
+    first = g.gw.sent[0]
+    assert not _ask(g, p, reason)
+    forced = g.gw.sent[-1]
+    assert forced["kind"] == "flatten" and p.exit_ids == [xid, forced["intent_id"]]
+    assert forced["order"]["limit_price"] == first["order"]["limit_price"]  # nothing went out: no wider collar
+    _says(g, forced["intent_id"], *HELD[how])
+    for _ in range(12):
+        _ask(g, p, reason, bid=0.8)
+    assert len(p.exit_ids) == 2 and [x["intent_id"] for x in g.gw.sent[2:]] == [forced["intent_id"]] * 12
+
+
+@pytest.mark.parametrize("how", list(HELD))
+def test_t1_another_reason_never_replaces_a_held_exit(tmp_path: Path, how: str) -> None:
+    g, p, xid = _held(tmp_path, how)
+    for reason in ("time", "blind", "chart", "premium"):
+        _ask(g, p, reason, bid=0.5)
+    assert p.exit_ids == [xid] and all(x == g.gw.sent[0] for x in g.gw.sent) and len(g.gw.sent) == 5
+
+
+def test_guard_t1_a_forced_close_never_replaces_an_exit_that_works(tmp_path: Path) -> None:
+    g, p, xid = _held(tmp_path)
+    _says(g, xid, "working")
+    for _ in range(12):
+        _ask(g, p, "flatten")
+    assert p.exit_ids == [xid] and len(g.gw.sent) == 1
+
+
+def test_guard_t1_an_exit_whose_outcome_is_unknown_is_not_replaced(tmp_path: Path) -> None:
+    g, p, xid = _held(tmp_path)
+    _says(g, xid, "unknown")
+    for _ in range(3):
+        _ask(g, p, "flatten")
+    assert p.exit_ids == [xid] and {x["intent_id"] for x in g.gw.sent} == {xid}
+
+
+@pytest.mark.parametrize("held", [0, None])
+def test_t1_the_replaced_exit_sold_after_all_and_the_trade_closes_on_its_fill(tmp_path: Path, held: int | None) -> None:
+    """A post of the old exit was still on its way: it sold. The gateway has no trade left for the forced close."""
+    g, p, xid = _held(tmp_path)
+    _ask(g, p, "flatten")
+    _says(g, xid, "filled", (), 1, 0.88)
+    _says(g, p.exit_ids[-1], "rejected", ("NO_TRADE",))
+    for _ in range(4):
+        if _ask(g, p, "flatten", held):
+            break
+    assert (p.state, p.own_qty, p.exit_fill) == ("closed", 0, 0.88) and len(p.exit_ids) == 2
+
+
+def test_t1_what_the_replaced_exit_sold_is_never_sold_again(tmp_path: Path) -> None:
+    """Three contracts: the old exit sold one after all, the forced close one, and one is left."""
+    g, p, xid = _held(tmp_path, qty=3)
+    _ask(g, p, "flatten", 3)
+    _says(g, xid, "cancelled", (), 1, 0.88)
+    _says(g, p.exit_ids[-1], "cancelled", (), 1, 0.87)
+    for _ in range(4):
+        _ask(g, p, "flatten", 1)
+    assert p.own_qty == 1 and p.state == "exiting" and g.gw.sent[-1]["qty"] == 1 and len(p.exit_ids) == 3
+
+
+def test_t1_the_next_exit_after_a_forced_close_that_went_out_is_one_collar_wider(tmp_path: Path) -> None:
+    g, p, _ = _held(tmp_path)
+    _ask(g, p, "flatten")
+    first = g.gw.sent[-1]["order"]["limit_price"]
+    _says(g, p.exit_ids[-1], "cancelled")
+    for _ in range(4):
+        _ask(g, p, "flatten")
+    base = float(g.r.cfg["exits"]["collar_pct"])
+    assert len(p.exit_ids) == 3
+    assert (first, g.gw.sent[-1]["order"]["limit_price"]) == (
+        it.collared_limit(0.9, base),
+        it.collared_limit(0.9, 2 * base),
+    )
+
+
+def test_t1_the_replaced_exit_is_remembered_after_a_restart(tmp_path: Path) -> None:
+    g, p, xid = _held(tmp_path)
+    _ask(g, p, "flatten")
+    (again,) = [x for x in g.r.store.load_all() if x.trade_id == p.trade_id]
+    assert again.exit_unsent == [xid] and again.exit_ids == p.exit_ids and again.symbol == sc.OCC

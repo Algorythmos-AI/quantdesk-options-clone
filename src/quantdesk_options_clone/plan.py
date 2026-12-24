@@ -55,6 +55,8 @@ class OptionPlan:
         default_factory=list
     )  # codes of re-posts refused before the gateway recorded them
     exit_ids: list[str] = field(default_factory=list)
+    exit_unsent: list[str] = field(default_factory=list)  # of those, the held ones a forced close took the place of
+    exit_credits: dict[str, int] = field(default_factory=dict)  # what each exit's fills have taken off own_qty
     exit_sent_at: str = ""
     exit_fill: float | None = None
     exit_at: str = ""

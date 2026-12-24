@@ -321,6 +321,25 @@ class IntentBook:
         return None
 
     # ---- the one way out ---------------------------------------------------------------------
+    def _credit(self, p: OptionPlan, exit_id: str, s: it.IntentStatus) -> bool:
+        """Take what this exit sold, and was not taken before, off the engine's own lots. True once none is left."""
+        before = p.exit_credits.get(exit_id, p.exit_credited_qty if p.exit_credited_id == exit_id else 0)
+        if s.filled_qty > before:
+            p.own_qty = max(p.own_qty - (s.filled_qty - before), 0)
+            p.exit_credits[exit_id] = p.exit_credited_qty = s.filled_qty
+            p.exit_credited_id = exit_id
+            if p.own_qty == 0:
+                p.exit_fill = s.avg_fill_price
+                p.exit_at = (_t(s.filled_at) if s.filled_at else self.now()).isoformat()
+                p.state = "closed"
+            self.store.save(p)
+        return p.state == "closed"
+
+    def _credit_earlier(self, p: OptionPlan) -> bool:
+        """The same for every exit before the last: one that was replaced, or had ended, may have sold after all (a post
+        still on its way, a late fill). Read before new lots are asked for or a lot is called taken by hand."""
+        return any(self._credit(p, x, self.g.status(x)) for x in p.exit_ids[:-1])
+
     def exit_now(
         self,
         p: OptionPlan,
@@ -342,17 +361,9 @@ class IntentBook:
         if p.exit_ids:
             last = p.exit_ids[-1]
             s = self.g.status(last)
-            credited = p.exit_credited_qty if p.exit_credited_id == last else 0
-            if s.filled_qty > credited:
-                p.own_qty = max(p.own_qty - (s.filled_qty - credited), 0)
-                p.exit_credited_id, p.exit_credited_qty = last, s.filled_qty
-                if p.own_qty == 0:
-                    p.exit_fill = s.avg_fill_price
-                    p.exit_at = (_t(s.filled_at) if s.filled_at else now).isoformat()
-                    p.state = "closed"
-                self.store.save(p)
-                if p.state == "closed":
-                    return True
+            if self._credit(p, last, s):
+                return True
+            last_forced = (p.sent_docs.get(last) or {}).get("kind") == "flatten"
             if s.state == "unknown":
                 ack = self._resend(p, last)  # never "not placed" on a 404 (C1): the same exit, unchanged and re-signed
                 if ack is not None and ack.refused and not ack.passing:
@@ -362,29 +373,42 @@ class IntentBook:
                     self.store.save(p)
                     self.note(p, "exit-refused", ack.code)
                 return False
-            if s.state == "rejected":
-                if any(c in it.PASSING_CODES or c.startswith("LEASE_") for c in s.codes):
-                    self._resend(p, last)  # a passing refusal is run again when the same exit is re-posted
-                    return False
+            # held: accepted with nothing sent yet, or refused for a passing reason. The gateway runs it again only when
+            # the same exit is posted again (T1), so the engine does that, unchanged and never wider
+            held = s.state == "pending" or (
+                s.state == "rejected" and any(c in it.PASSING_CODES or c.startswith("LEASE_") for c in s.codes)
+            )
+            replace = held and reason in FORCED_REASONS and not last_forced
+            if held and not replace:
+                self._resend(p, last)
+                return False
+            if replace:
+                # a forced close takes the place of a held exit, once: the gateway can price and send a flatten where an
+                # exit has to wait, and from then on it never runs the old one. Two sells of one trade are never out
+                p.exit_unsent.append(last)
+                self.store.save(p)
+                self.note(p, "exit-replaced", reason)
+            elif s.state == "rejected":
                 if "NO_TRADE" in s.codes and held_qty == 0:
+                    if self._credit_earlier(p):
+                        return True
                     p.state = "unresolved"  # the gateway has no trade and the account holds nothing of it
                     self.note(p, "lot-taken-by-hand", {"account": held_qty, "own": p.own_qty})
                     return True
                 # refused for good (a guard, the broker, the collar): nothing of it works, so it ended like a cancelled
                 # exit, and what is left goes out again below, one collar wider (paper: the next call sends anew)
-            elif s.state in ("working", "pending", "partially_filled"):
-                return (
-                    False  # live, or accepted with "flat": false (it could not go out yet): read it again, never widen
-                )
+            elif s.state in ("working", "partially_filled"):
+                return False  # live: read it again, never widen
             # done or refused: it ended. Whatever it sold is credited above; what is left is a new exit, one collar
             # wider: no sooner than `exit_resend_s` after the last one went out, except the first forced one (the
             # flatten, a failed stop) when the last was not, which goes at once. A flatten refused again and again
             # is one intent every `exit_resend_s`, never one every poll.
-            last_forced = (p.sent_docs.get(last) or {}).get("kind") == "flatten"
             if (reason not in FORCED_REASONS or last_forced) and p.exit_sent_at:
                 since = (now - _t(p.exit_sent_at)).total_seconds()
                 if since < float(self.ex["exit_resend_s"]):
                     return False
+            if self._credit_earlier(p):
+                return True
         # 2. the engine's own lots, checked against the account when it could be read
         if p.own_qty <= 0:
             p.state = "closed"
@@ -404,7 +428,7 @@ class IntentBook:
             occ=p.symbol,
             qty=p.own_qty,
             reference=ref,
-            collar_pct=self._collar(blind, len(p.exit_ids)),
+            collar_pct=self._collar(blind, len(p.exit_ids) - len(p.exit_unsent)),  # none for one that sent nothing
             why=reason,
             attempt=len(p.exit_ids),
             forced=reason in FORCED_REASONS,
