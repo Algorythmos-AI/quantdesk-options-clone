@@ -594,14 +594,14 @@ class Reconcile:
 
 
 def _mark(p: Mapping[str, Any]) -> tuple[float | None, dt.datetime | None]:
-    """The broker's own current price of a position (`mark_price`) and when the gateway read it (`mark_at`), or neither:
+    """The broker's own current price of a position (`broker_mark`) and when the gateway read it (`broker_mark_at`), or neither:
     absent or null (an execution release that does not publish them, or a broker that gave no price), not a price, or
     without a readable time (its age cannot be told). It never makes the state unreadable."""
-    px = _num(p.get("mark_price"))
+    px = _num(p.get("broker_mark"))
     if px is None or not 0 <= px < float("inf"):
         return None, None
     try:
-        at = dt.datetime.fromisoformat(str(p.get("mark_at")))
+        at = dt.datetime.fromisoformat(str(p.get("broker_mark_at")))
     except ValueError:
         return None, None
     return (px, at.astimezone(ET)) if at.tzinfo is not None else (None, None)

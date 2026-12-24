@@ -57,8 +57,8 @@ class Broker:
                     "occ": x.symbol,
                     "qty": x.qty,
                     "protected_at_broker": x.protected,
-                    "mark_price": self.mark,
-                    "mark_at": (self.read_at or v.as_of).isoformat(),
+                    "broker_mark": self.mark,
+                    "broker_mark_at": (self.read_at or v.as_of).isoformat(),
                 }
                 for x in v.positions
             ]
@@ -212,7 +212,7 @@ def test_t3_after_a_restart_the_brokers_mark_covers_a_lost_quote_read(tmp_path: 
     ],
 )
 def test_t3_the_state_answers_mark_is_read_and_one_that_is_no_price_is_none(raw: Any, mark: float | None) -> None:
-    row = {"occ": sc.OCC, "qty": 1, "mark_price": raw, "mark_at": sc.at("10:59").isoformat()}
+    row = {"occ": sc.OCC, "qty": 1, "broker_mark": raw, "broker_mark_at": sc.at("10:59").isoformat()}
     body = {
         "as_of": sc.at("11:00").isoformat(),
         "armed": True,
@@ -221,13 +221,13 @@ def test_t3_the_state_answers_mark_is_read_and_one_that_is_no_price_is_none(raw:
         "reconcile": {"clean": True},
     }
     assert it.parse_state(body).positions[0].mark == mark
-    del row["mark_price"]  # a release that does not publish it
+    del row["broker_mark"]  # a release that does not publish it
     assert it.parse_state(body).positions[0].mark is None
 
 
 @pytest.mark.parametrize("stamp", [None, "", "10:59", "2026-12-02T10:59:00"])
 def test_t3_a_mark_whose_time_cannot_be_read_is_none(stamp: Any) -> None:
-    row = {"occ": sc.OCC, "qty": 1, "mark_price": 1.6, "mark_at": stamp}
+    row = {"occ": sc.OCC, "qty": 1, "broker_mark": 1.6, "broker_mark_at": stamp}
     body = {
         "as_of": sc.at("11:00").isoformat(),
         "armed": True,
@@ -236,7 +236,7 @@ def test_t3_a_mark_whose_time_cannot_be_read_is_none(stamp: Any) -> None:
         "reconcile": {"clean": True},
     }
     assert it.parse_state(body).marks() == {}
-    row["mark_at"] = sc.at("10:59").isoformat()
+    row["broker_mark_at"] = sc.at("10:59").isoformat()
     assert it.parse_state(body).marks() == {sc.OCC: 1.6}
 
 

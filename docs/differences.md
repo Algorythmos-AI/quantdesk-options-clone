@@ -162,9 +162,9 @@ Not decision fields. Where QD-DEC-0001 registers the behaviour as a decision cha
 10a. **The position mark was missing until execution published it.** The paper desk reads the broker's mark of each
     position every poll and goes by it when a quote read brings no price (the "no mark for 120 s" of `collared_exit`).
     The engine kept that rule, but its account view carried no mark, so one failed quote read sold `blind` at once. It
-    now reads `mark_price` from the engine state. Absent or null still means no mark: with no quote and no mark ever seen
+    now reads `broker_mark` from the engine state. Absent or null still means no mark: with no quote and no mark ever seen
     the exit is blind at once, as before. As there, a mark ages from its last change. Unlike there, it is never taken as
-    younger than the gateway's read of it from the broker (`mark_at`): the paper desk reads the broker itself, the engine
+    younger than the gateway's read of it from the broker (`broker_mark_at`): the paper desk reads the broker itself, the engine
     may be served an old read.
 10b. **A quote is aged by the clock after its read**, not by the poll's start: after a slow gateway answer a live quote
     looked stamped ahead of the clock and was refused by the 2 s rule of `blocking_quote_check`. The rule itself stands.
