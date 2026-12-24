@@ -14,7 +14,7 @@ import pytest
 
 from quantdesk_options_clone import intents as it
 from tests import scenario as sc
-from tests.test_runner_more import _exit_started
+from tests.test_runner_more import _exit_started, _poll
 
 HELD = {
     "pending": ("pending", ()),
@@ -123,3 +123,24 @@ def test_t1_the_replaced_exit_is_remembered_after_a_restart(tmp_path: Path) -> N
     _ask(g, p, "flatten")
     (again,) = [x for x in g.r.store.load_all() if x.trade_id == p.trade_id]
     assert again.exit_unsent == [xid] and again.exit_ids == p.exit_ids and again.symbol == sc.OCC
+
+
+@pytest.mark.parametrize("why", ["flatten", "day-loss"])
+@pytest.mark.parametrize("how", list(HELD))
+def test_t1_the_runner_gets_a_forced_close_out_past_a_held_exit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str, why: str
+) -> None:
+    """Through the engine's own poll: the flatten time comes, or the day's loss limit is reached."""
+    g, p, xid = _held(tmp_path, how)
+    _poll(g)
+    assert p.exit_ids == [xid]
+    if why == "flatten":
+        monkeypatch.setattr(g.r, "flatten_for", lambda _p: g.clock.t)
+    else:
+        monkeypatch.setattr(g.r, "pnl_view", lambda: (-10_000.0, 0.0, 0.0))
+    _poll(g)
+    assert [x["kind"] for x in g.gw.sent][-1] == "flatten" and len(p.exit_ids) == 2
+    _says(g, p.exit_ids[-1], *HELD[how])
+    for _ in range(6):
+        _poll(g)
+    assert len(p.exit_ids) == 2
