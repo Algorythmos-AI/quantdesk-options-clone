@@ -217,3 +217,28 @@ def losses(g: Rig, results: Sequence[bool], last_exit: dt.datetime) -> None:
     for i, lost in enumerate(results):
         when = last_exit - dt.timedelta(minutes=len(results) - 1 - i)
         closed(g, i + 1, roots[i], when, exit_fill=1.90 if lost else 2.10)
+
+
+def unfilled(g: Rig, n: int, root: str, state: str = "cancelled", seq: int = 1) -> OptionPlan:
+    """An entry of today that was sent and ended without a fill."""
+    day = g.day.isoformat()
+    p = OptionPlan(
+        f"{day}-O-{n}",
+        day,
+        root,
+        f"{root}{LATER:%y%m%d}C00100000",
+        "call",
+        "retest",
+        "PDH",
+        99.5,
+        95.0,
+        None,
+        2.0,
+        2.0,
+        1.0,
+        "10:02",
+        state=state,
+        seq=seq,
+    )
+    g.r.plans.append(p)
+    return p
