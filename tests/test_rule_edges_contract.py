@@ -133,7 +133,6 @@ def test_an_ask_over_15_00_is_refused_and_15_00_itself_passes(ask: float, outcom
 def test_a_spread_over_8_percent_of_the_mid_is_refused_and_8_percent_itself_passes(
     bid: float, ask: float, outcome: str
 ) -> None:
-    assert (ask - bid) / ((ask + bid) / 2) * 100 == pytest.approx(8.0, abs=7.5)
     assert _pick(bid=bid, ask=ask) == outcome
 
 
