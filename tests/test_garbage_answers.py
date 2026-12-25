@@ -205,3 +205,60 @@ def test_guard_what_the_gateway_sends_is_read_as_before() -> None:
     assert (s.state, s.filled_qty, s.gateway_close) == ("filled", 1, (1, 1.5))
     assert _reconcile({"clean": False, "codes": ["A"]}) == it.Reconcile(False, ("A",))
     assert _reconcile({"clean": True}) == it.Reconcile(True, ())
+
+
+# ---- 5: the answer to an intent that was sent ---------------------------------------------------------------------------------
+NOT_CODES: dict[str, Any] = {"null": None, "text": "x", "number": 1, "a-number-in-it": ["A", 1]}
+ENDS = {200: "duplicate", 202: "accepted", 422: "refused HTTP_422", 401: "unknown", 503: "unknown"}
+
+
+def _submitted(http: int, content: bytes) -> str:
+    try:
+        a = gw(lambda r: httpx.Response(http, content=content)).submit(entry())
+    except it.GatewayUnknown:
+        return "unknown"
+    return f"{a.status} {a.code}".strip() + (f" {a.codes}" if a.codes else "")
+
+
+@pytest.mark.parametrize("http", list(ENDS))
+@pytest.mark.parametrize("bad", list(NOT_CODES))
+def test_an_answer_whose_codes_are_no_list_of_text_ends_by_its_http_code(bad: str, http: int) -> None:
+    """As an answer that is no JSON at all does."""
+    body = json.dumps({"codes": NOT_CODES[bad]}).encode()
+    assert _submitted(http, body) == _submitted(http, b"<html>") == ENDS[http]
+
+
+@pytest.mark.parametrize("http", list(ENDS))
+def test_no_answer_to_a_sent_intent_raises_anything_but_an_unknown_outcome(http: int) -> None:
+    bodies = [
+        json.dumps({"status": "accepted", "codes": [], k: v}) for k in ("status", "flat") for v in GARBAGE.values()
+    ]
+    bodies += ['{"status": ' + "[" * n + "]" * n + "}" for n in range(500, 12_000, 500)]
+    for body in bodies:
+        assert _submitted(http, body.encode()).split()[0] in ("unknown", "refused") or http in (200, 202)
+
+
+@pytest.mark.parametrize("http", list(ENDS))
+def test_a_flatten_whose_answer_has_no_codes_goes_out_once_and_the_poll_goes_on(tmp_path: Path, http: int) -> None:
+    """Polls on after the flatten: every post of it is the same intent, as after an answer that is no JSON."""
+
+    def posted(name: str, content: bytes) -> list[str]:
+        g, p = _healthy(tmp_path / name)
+        g.clock.t = sc.at("15:10")
+        ids: list[str] = []
+
+        def answer(r: httpx.Request) -> httpx.Response:
+            doc = json.loads(r.content)
+            assert doc["kind"] == "flatten"
+            ids.append(doc["intent_id"])
+            return httpx.Response(http, content=content)
+
+        g.gw.submit = gw(answer).submit  # type: ignore[method-assign]
+        for _ in range(3):
+            g.quote(HEALTHY)
+            _poll(g, 5)
+        assert p.state == "exiting" and p.exit_ids == ids[:1]
+        return ids
+
+    ids = posted("codes", b'{"status": "accepted", "codes": null}')
+    assert len(set(ids)) == 1 and len(ids) == len(posted("html", b"<html>"))
