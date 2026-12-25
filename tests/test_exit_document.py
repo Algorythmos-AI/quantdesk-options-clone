@@ -97,3 +97,23 @@ def test_guard_an_id_the_order_service_knows_is_never_made_again(tmp_path: Path,
     setattr(g.gw, "status", status)
     _go(g, 12)
     assert g.gw.sent == [] and len(p.exit_ids) == 1
+
+
+def test_guard_an_exit_that_could_not_be_saved_goes_out_all_the_same(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On purpose, and the one exception to "saved before it is sent". The poll whose save of the exit failed sends nothing. A later
+    one reads the exit by its id, is told that it is not known, and posts it, though the disk still takes no write. (With no quote:
+    with one, the poll ends at its own save of the bid.)"""
+    g, p = _healthy(tmp_path)
+    g.r.store.save(p)
+
+    def no_space(_self: PlanStore, _p: OptionPlan) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(PlanStore, "save", no_space)
+    for _ in range(12):
+        with contextlib.suppress(OSError):
+            _go(g, 1, None)
+    assert g.gw.sent and {d["intent_id"] for d in g.gw.sent} == set(p.exit_ids) and len(p.exit_ids) == 1
+    assert _file(g, p)["exit_ids"] == []

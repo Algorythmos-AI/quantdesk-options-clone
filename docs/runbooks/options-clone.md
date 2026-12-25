@@ -4,6 +4,11 @@
   `entries_off` in the state folder turns entries off by hand (touch it); remove it to allow them again.
 - **Not flat / FLATTEN REQUIRED**: the account holds something at 15:20 or 15:25. Close it by hand in the Alpaca app; the
   gateway's flatten (kill 3) is the owner's. The engine never opens anything after that time.
+- **Disk full** (page `trade-error-<trade>`, and `manage_error` lines with an `OSError`): free space at once. The engine saves
+  the plan before it sends, so an exit whose save failed is not sent in that poll; a later poll posts it though it could not
+  be saved, on purpose, always under one id, and the order service works one sell of a trade at a time. That happens only in
+  a poll that has no bid for the contract: with one, the poll's work on the trade ends when it cannot save the bid, and no
+  exit goes out until the disk takes writes again. Until then the stop at the broker is the protection.
 - **Chain broken**: the journal or the gateway's ledger fails verification. Entries stay off for the day; the owner looks
   at the break before the next arming.
 - **Latch**: `reset-latch day|week|drawdown "<reason>"` after the close, owner only; refused while a session runs.
