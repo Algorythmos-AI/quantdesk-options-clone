@@ -129,6 +129,12 @@ def test_limit_for_an_hour_nothing_goes_out_but_the_entry_and_each_page_once(
     _to(g, "12:20", 60)
     said += g.pages.keys() if again else []
     assert set(_kinds(g)) == {"entry"} and len({d["intent_id"] for d in g.gw.sent}) == 1
+    # only one that is not found is posted again, under its one id, for as long as `_may_repost` allows
+    assert len(g.gw.sent) == 1 or how == "404"
+    n = len(g.gw.sent)
+    for _ in range(3):
+        _poll(g, 60)
+    assert len(g.gw.sent) == n
     assert len([k for k in said if "entry-unknown" in k]) == 1
     (p,) = g.r.plans
     assert p.state == "entering" and g.r.context().unknown_outstanding  # which holds every new entry back
