@@ -59,6 +59,7 @@ ARM_RETRY_STOP_BEFORE: Final = dt.timedelta(minutes=2)
 # The flat check: how old the gateway's broker positions read may be when it answers. It polls the broker every 2 s
 # (execution's `POLL_STREAM_UP_S` and `POLL_STREAM_DOWN_S`) and calls its own view stale after 10 s (`STALE_VIEW_S`).
 POSITIONS_READ_MAX_S: Final = 10.0
+FLAT_WAIT: Final = dt.timedelta(seconds=60)  # how long the flat check asks again while an old read is all that is wrong
 EXIT_STUCK_S: Final = 300.0  # an exit that has not filled after this long is paged, never replaced while it works
 SKEW_EVERY: Final = dt.timedelta(seconds=30)
 EXIT_REASONS_DEFERRED_BY_HALT: Final = frozenset(
@@ -141,6 +142,7 @@ class Runner:
     last_ref: dict[str, float] = field(default_factory=dict)
     paged_exit: set[str] = field(default_factory=set)
     verified: bool = False
+    flat_wait_from: dt.datetime | None = None  # when the flat check first met an old read and began to ask again
     flat: bool | None = None  # what the flat check read; None until one has completed
     sending: str = ""
     paged_critical: bool = False
@@ -894,7 +896,7 @@ class Runner:
                 4,
             )
         if now >= self.ck.verify_flat and not self.verified:
-            self.verify(now)
+            self.verify(now, may_wait=True)
         if now >= self.ck.critical:
             held = [p for p in self.plans if p.state in ("open", "exiting")]
             if held:
@@ -1253,6 +1255,11 @@ class Runner:
                 minutes=float(self.cfg["day"]["name_cooldown_after_loss_min"])
             )
 
+    def positions_dated(self) -> bool:
+        """Whether the state just read gives a time for its positions read, no later than its own answer."""
+        at = self.acct.positions_read_at if self.acct is not None else None
+        return self.acct is not None and at is not None and at <= self.acct.as_of
+
     def positions_proven(self, asked: dt.datetime) -> bool:
         """Whether the state just read (asked for at `asked`) rests on a broker positions read that can prove the account
         flat: its time is known, it is at most POSITIONS_READ_MAX_S older than the answer, and it is not from before the
@@ -1268,14 +1275,28 @@ class Runner:
             sent.append(self.book.exit_sent_at)
         return all(asked - age >= t for t in sent)
 
-    def verify(self, now: dt.datetime, ended: bool = False) -> None:
+    def flat_wait_left(self, now: dt.datetime) -> dt.timedelta:
+        """How much longer the flat check may ask again. The wait begins once a session: its first moment is journaled,
+        so a restart goes on with the same one."""
+        if self.flat_wait_from is None:
+            self.flat_wait_from = self.journal.first_at("verify_flat_wait", self.day, NEW_YORK)
+        if self.flat_wait_from is None:
+            self.flat_wait_from = now
+            self.write("verify_flat_wait")
+        return self.flat_wait_from + FLAT_WAIT - now
+
+    def verify(self, now: dt.datetime, ended: bool = False, may_wait: bool = False) -> None:
         """The flat check (#717): the account's own word, from the gateway's reconcile answer, never the plans alone. A
         plan that could not be loaded, or a fill no plan saw, must never read as flat; an account that cannot be read is
         not flat, and neither is one whose broker positions read is old, undated or from before the last exit
         (`positions_proven`). On an expiry day anything still held is sent as a do-not-exercise flatten (H8).
 
         `ended`: the session job's check after its loop, for a session that ended before a poll ran this one. It only
-        reads, writes its line and pages: no intent goes out once the loop that would follow it is over."""
+        reads, writes its line and pages: no intent goes out once the loop that would follow it is over.
+
+        `may_wait`: when the age of the positions read (or a read from before the last exit) is the only thing between the
+        account and flat, decide nothing yet, for at most FLAT_WAIT: `flat` stays None and the caller asks again. One slow
+        broker read is then no page. Everything else decides at once."""
         self.verified = True
         own = {p.symbol for p in self.plans if p.state in ("open", "exiting", "entering")}
         held = own & self.account_holds
@@ -1291,7 +1312,17 @@ class Runner:
         except GatewayError:
             account = None  # unread is unknown, never "flat"
         unplanned = sorted(account - own) if account is not None else []
-        flat = not own and account is not None and not unplanned and clean is True and proven
+        looks_flat = not own and account is not None and not unplanned and clean is True
+        if (
+            may_wait
+            and looks_flat
+            and not proven
+            and self.positions_dated()
+            and self.flat_wait_left(now) > dt.timedelta(0)
+        ):
+            self.verified = False
+            return
+        flat = looks_flat and proven
         self.flat = flat
         self.write(
             "verify_flat",

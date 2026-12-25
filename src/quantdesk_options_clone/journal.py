@@ -51,6 +51,10 @@ class Journal:
 
     def has_event(self, event: str, day: dt.date, tz: dt.tzinfo) -> bool:
         """True when a record of `event` was written on `day` (the record's time read in `tz`)."""
+        return self.first_at(event, day, tz) is not None
+
+    def first_at(self, event: str, day: dt.date, tz: dt.tzinfo) -> dt.datetime | None:
+        """When the first record of `event` on `day` was written (its time read in `tz`), or None."""
         try:
             with self.path.open() as fh:
                 for line in fh:
@@ -65,10 +69,10 @@ class Journal:
                     except ValueError:
                         continue
                     if at.tzinfo is not None and at.astimezone(tz).date() == day:
-                        return True
+                        return at.astimezone(tz)
         except FileNotFoundError:
             pass
-        return False
+        return None
 
     def page_keys(self) -> set[str] | None:
         """The keys of every `page` record: the pages this engine raised. None when the journal cannot be read, so a

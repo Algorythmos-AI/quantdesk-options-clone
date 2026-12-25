@@ -282,7 +282,11 @@ def run(
             time.sleep(max(0.5, poll - (time.monotonic() - started)))
         if r.flat is None:  # no poll completed the flat check: with no active plan the loop ends at the verify time
             try:
-                r.verify(r.now(), ended=True)
+                while r.flat is None:
+                    r.verify(r.now(), ended=True, may_wait=True)
+                    if r.flat is None:  # only an old broker read is in the way: ask again, for 60 s at most
+                        beat.touch()
+                        time.sleep(max(0.5, min(poll, r.flat_wait_left(r.now()).total_seconds())))
             except Exception as e:  # the session still ends, and says that the account was not checked
                 journal.write("verify_flat_error", error=f"{e.__class__.__name__}: {str(e)[:160]}")
                 r.page(
