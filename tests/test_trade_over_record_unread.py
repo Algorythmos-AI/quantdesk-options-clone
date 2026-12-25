@@ -12,7 +12,6 @@ import pytest
 from quantdesk_core import ledger, sanitise
 
 from quantdesk_options_clone import intents as it
-from quantdesk_options_clone import runner
 from quantdesk_options_clone.plan import OptionPlan, PlanStore
 from tests import scenario as sc
 from tests.rig import Rig
@@ -198,7 +197,7 @@ def test_unread_to_the_end_it_stays_open_and_is_named_at_1520_and_at_the_end(
     check, end = one_check(job.run())
     assert check["flat"] is False and check["own_open"] == [p.symbol]
     assert end["open"] == [p.trade_id] and end["day"] <= -0.25 * 150  # at its stop, 25% under the fill: never "no loss"
-    name = runner.trade_key(p.trade_id)
+    name = f"trade 1 of {p.date}"
     said = {k: m for k, _, m, _ in job.pages.texts}
     (first,) = [k for k in said if "not-flat" in k]
     (last,) = [k for k in said if "not-booked" in k]

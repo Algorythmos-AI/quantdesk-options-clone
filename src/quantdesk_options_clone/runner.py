@@ -82,6 +82,12 @@ def trade_key(trade_id: str) -> str:
     return f"{day}-trade-{n}" if sep else trade_id
 
 
+def trade_number(p: OptionPlan) -> int | None:
+    """The `n` of `<date>-O-<n>`, for a page that names the trade in its text."""
+    n = p.trade_id.rpartition("-O-")[2]
+    return int(n) if n.isdecimal() else None
+
+
 LATE: Final = " Sent late, after a restart."  # a caught-up page says so: its time is the event's, not the page's
 
 
@@ -1433,7 +1439,11 @@ class Runner:
         if own:
             then = "the session has ended, see the options clone runbook" if ended else "retrying"
             gone = self.not_booked()
-            named = f" The account holds none of {gone}, and an order record of it cannot be read." if gone else ""
+            named = (
+                f" The account no longer holds {pg.count(len(gone))} of them, with an order record that cannot be read; the first is trade {pg.count(trade_number(gone[0]))} of {pg.day(gone[0].date)}."
+                if gone
+                else ""
+            )
             self.page(
                 "not-flat", "Options clone: not flat", f"{pg.count(own)} open at {pg.hhmm(now)}; {then}.{named}", 5
             )
@@ -1445,18 +1455,18 @@ class Runner:
                 5,
             )
 
-    def not_booked(self) -> str:
-        """The trades that wait for a record (`waits`), as a page names them; "" for none."""
-        return ", ".join(f"trade {trade_key(p.trade_id)}" for p in self.plans if self.waits(p))
+    def not_booked(self) -> list[OptionPlan]:
+        """The trades that wait for a record (`waits`)."""
+        return [p for p in self.plans if self.waits(p)]
 
     def not_booked_page(self) -> None:
         """At the session's end: a trade that is over and could not be booked is never silently no loss."""
-        gone = self.not_booked()
-        if gone:
-            self.page(
+        for p in self.not_booked():
+            self.trade_page(
                 "not-booked",
+                p,
                 "Options clone: a trade has ended and is not booked",
-                f"The account holds none of {gone}, and an order record of it cannot be read. It stays open in the books, and no entry is made, until it can. Its result is not known; the day's figure counts its stop. See the options clone runbook.",
+                f"The account no longer holds trade {pg.count(trade_number(p))} of {pg.day(p.date)}, and an order record of it cannot be read. It stays open in the books, and no entry is made, until it can. Its result is not known; the day's figure counts its stop. See the options clone runbook.",
                 5,
             )
 
