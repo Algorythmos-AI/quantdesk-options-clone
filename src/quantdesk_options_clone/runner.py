@@ -301,10 +301,8 @@ class Runner:
                 if p.fill is not None and today:
                     self.entry_page(p, late=True)
                 if p.state in ("closed", "unresolved"):
-                    booked = p.trade_id in self.journaled
                     if not p.recorded and book(p, self.journaled, self.write, self.fee):  # as `finish`: record first
-                        if not booked:
-                            rows.add(p.trade_id)  # its row is of now
+                        rows.add(p.trade_id)  # written now: one with a row already was marked recorded at the arm
                         p.recorded = True
                         self.store.save(p)
                     if p.recorded and (today or p.trade_id in rows):

@@ -129,3 +129,14 @@ def test_guard_a_row_of_the_day_before_without_its_page_is_not_paged(tmp_path: P
     g = _engine(tmp_path, "09:20")
     g.r.arm()
     assert len(_rows(g)) == 1 and _exits(g) == []
+
+
+def test_guard_a_close_whose_row_is_of_the_day_before_gets_no_second_row_and_no_page(tmp_path: Path) -> None:
+    """The row was written and the plan's own save was lost: the arm finds it open, and closes it again."""
+    before = Rig(tmp_path, "15:59")
+    p = before.open_plan()
+    before.r.store.save(p)
+    before.r.write("trade_closed", trade_id=p.trade_id)
+    g = _engine(tmp_path, "09:20")
+    g.r.arm()
+    assert g.r.plans[0].state == "closed" and len(_rows(g)) == 1 and _exits(g) == []

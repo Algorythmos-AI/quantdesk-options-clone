@@ -369,7 +369,7 @@ class IntentBook:
             p.unprotected_since = ""  # a stop rests again: the timer clears here, before any early return below
             self.store.save(p)
         if p.protect_id:  # a protect intent was sent: it is the stop now, and its own status is the one to read
-            lost = held_qty == 0 and p.trade_id not in self.in_part and self._stop_never_acknowledged(p)
+            lost = held_qty == 0 and self._stop_never_acknowledged(p)
             ps = self._read_part(
                 p, p.protect_id, it.IntentStatus(p.protect_id, "working"), no_record, None if lost else held_qty
             )

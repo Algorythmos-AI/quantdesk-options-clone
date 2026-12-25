@@ -193,4 +193,4 @@ def test_guard_a_flat_check_that_lists_the_lot_starts_the_count_again(tmp_path: 
         g, p, lambda n: n in (2, 4)
     )  # the polls of 15:20:00 and 15:20:10; the check's own read is between them
     _go(g, 3, 1.6)
-    assert reads[0] == 4 and g.r.verified and p.active and _by_hand(g) == []
+    assert reads[0] == 4 and g.r.verified and p.active and _by_hand(g) == [] and not g.r.short_twice(p)
