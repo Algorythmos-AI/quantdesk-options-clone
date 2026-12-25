@@ -1293,15 +1293,14 @@ class Runner:
     def read_proves(self, read_at: dt.datetime | None, answered: dt.datetime, now: dt.datetime) -> bool | None:
         """Whether a broker read of `read_at` can prove the account flat in an answer of `answered` (both on the gateway's
         clock; `now` is the same moment on this one). True: at most POSITIONS_READ_MAX_S old and not from before the
-        engine's last exit was sent. False: older than either, so a later answer may do. None: no time is given, or one
+        engine's last exit was sent, or sent again. False: older than either, so a later answer may do. None: no time is given, or one
         later than the answer. Only the age crosses to this clock, so a difference between the two never makes a read
         look later than the exit."""
         if read_at is None or read_at > answered:
             return None
         age = answered - read_at
-        sent = [dt.datetime.fromisoformat(p.exit_sent_at) for p in self.plans if p.exit_sent_at]  # also after a restart
-        if self.book.exit_sent_at is not None:
-            sent.append(self.book.exit_sent_at)
+        # the plans hold both times, so also after a restart
+        sent = [dt.datetime.fromisoformat(t) for p in self.plans for t in (p.exit_sent_at, p.exit_posted_at) if t]
         return age <= dt.timedelta(seconds=POSITIONS_READ_MAX_S) and all(now - age >= t for t in sent)
 
     def flat_wait_left(self, now: dt.datetime) -> dt.timedelta:

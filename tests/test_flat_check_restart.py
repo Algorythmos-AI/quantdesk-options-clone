@@ -19,14 +19,14 @@ CHECK = sc.at("15:20")
 
 
 def _sent_again(tmp: Path, lost: bool = False, took_s: float = 0.0) -> tuple[Rig, dt.datetime]:
-    """A flatten of 15:17 whose outcome stayed unknown, sent again at 15:19:52, and the engine restarted at 15:20 with the
+    """A flatten of 15:17 whose outcome stayed unknown, sent again at 15:19:55, and the engine restarted at 15:20 with the
     plan on the disk. Returns the new process and when the second send began."""
     old = Rig(tmp / "old", "15:17")
     p, submit = old.open_plan(), old.gw.submit
     old.gw.lose_sends = True
     old.r.exit(p, "operational", old.clock.t, 1.5)
     first = p.exit_sent_at
-    old.clock.t = again = CHECK - _s(8)
+    old.clock.t = again = CHECK - _s(5)
     old.gw.lose_sends = lost
 
     def slow(intent: object) -> it.Ack:
@@ -74,7 +74,7 @@ def test_an_engine_killed_while_it_sends_again_knows_that_it_did(tmp_path: Path)
         g.r.exit(p, "operational", g.clock.t, 1.5)
     (q,) = PlanStore(tmp_path / "state" / "plans").load_all()
     assert dt.datetime.fromisoformat(q.exit_posted_at) == CHECK - _s(5)
-    assert dt.datetime.fromisoformat(q.exit_sent_at) == sc.at("15:17")  # what the resend and stuck timers count from
+    assert dt.datetime.fromisoformat(q.exit_sent_at) == sc.at("15:17", 2)  # what the resend and stuck timers count from
 
 
 def test_a_disk_that_takes_no_write_holds_back_no_exit_that_is_sent_again(

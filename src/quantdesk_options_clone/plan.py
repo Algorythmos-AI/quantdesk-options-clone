@@ -55,7 +55,8 @@ class OptionPlan:
         default_factory=list
     )  # codes of re-posts refused before the gateway recorded them
     exit_ids: list[str] = field(default_factory=list)
-    exit_sent_at: str = ""
+    exit_sent_at: str = ""  # when the last new exit was made: what its resend and its stuck page count from
+    exit_posted_at: str = ""  # when the last post of an exit began, then ended: a re-post counts, answered or lost
     exit_fill: float | None = None
     exit_at: str = ""
     exit_reason: str = ""

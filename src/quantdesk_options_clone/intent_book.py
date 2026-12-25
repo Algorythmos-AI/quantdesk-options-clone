@@ -13,6 +13,7 @@ Rules this module keeps, whatever the runner asks:
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 from collections.abc import Callable, Mapping
 from typing import Any, Final
@@ -57,9 +58,6 @@ class IntentBook:
         self.ex = cfg["exits"]
         self.sent = 0
         self.refused: dict[str, Any] | None = None  # why the last entry was refused before it left (the decision log)
-        self.exit_sent_at: dt.datetime | None = (
-            None  # when the last send of an exit or a flatten ended, answered or lost
-        )
         self.unreadable: set[str] = set()  # trades with an intent record that came and could not be read: paged
         self.unknown: set[str] = set()  # intents whose send outcome is unknown: resolved by id before anything else
 
@@ -93,9 +91,19 @@ class IntentBook:
         doc = p.sent_docs.get(intent_id)
         return self._post(p, dict(doc), save=False) if doc else None
 
+    def _posted(self, p: OptionPlan) -> None:
+        """Keep the time of a post of an exit, for the flat check, also after a restart. A disk that takes no write holds back
+        no exit and hides no answer."""
+        p.exit_posted_at = self.now().isoformat()
+        with contextlib.suppress(OSError):
+            self.store.save(p)
+
     def _post(self, p: OptionPlan, doc: dict[str, Any], save: bool = True) -> it.Ack | None:
         """Post once. None when the outcome is unknown (401, 503, a lost answer): the intent is read by its id, or posted
         again unchanged, and never replaced by a new one."""
+        closes = doc.get("kind") in ("exit", "flatten")
+        if closes:
+            self._posted(p)
         if save:
             p.seq += 1  # every new intent of the trade counts: entry, protects, exits
             p.sent_docs[str(doc["intent_id"])] = dict(doc)
@@ -108,8 +116,8 @@ class IntentBook:
             self.note(p, "submit-unknown", str(doc["intent_id"]), str(e)[:80])
             return None
         finally:
-            if doc.get("kind") in ("exit", "flatten"):
-                self.exit_sent_at = self.now()
+            if closes:
+                self._posted(p)
         self.unknown.discard(str(doc["intent_id"]))
         if save and ack.refused and it.refused_before_send(str(doc.get("kind", "")), ack.codes):
             # nothing left for the broker: the id does not count toward the day's orders. Only the first answer to a
