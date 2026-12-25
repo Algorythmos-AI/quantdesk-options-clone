@@ -55,3 +55,19 @@ def test_an_entry_whose_answer_was_lost_is_not_posted_again_on_a_full_disk(tmp_p
     disk.full = False
     assert _go(g, None) == 0
     assert [d["intent_id"] for d in g.gw.sent] == [entry, entry]
+
+
+def test_nor_by_the_arm_of_a_restart(tmp_path: Path, disk: Disk) -> None:
+    g = Rig(tmp_path, "10:58")
+    g.gw.lose_sends = True
+    entry = entering(g)
+    disk.full, g.gw.lose_sends = True, False
+    g2 = Rig(tmp_path, "10:58")
+    g2.gw = g2.r.gateway = g2.r.book.g = g.gw
+    with pytest.raises(OSError):
+        g2.r.arm()
+    _go(g2, None, 2)
+    assert len(g.gw.sent) == 1 and g2.r.plans[0].state == "entering"
+    disk.full = False
+    _go(g2, None)
+    assert [d["intent_id"] for d in g.gw.sent] == [entry, entry]
