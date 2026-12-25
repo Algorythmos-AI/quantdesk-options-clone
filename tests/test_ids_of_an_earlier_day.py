@@ -124,6 +124,18 @@ def test_nothing_is_sold_when_the_account_holds_none(tmp_path: Path, record: str
     assert _closes(g) == []
 
 
+@pytest.mark.parametrize("record", ["unknown", "working"])
+def test_how_it_ended_is_waited_for_when_the_account_holds_none(tmp_path: Path, record: str) -> None:
+    """The earlier exit may have sold it: its price is in that record, and the loss must not go missing."""
+    g, p, old = _carried(tmp_path, "time", record, held=0)
+    g.clock.t = sc.at("10:00", 2, NEXT)
+    _step(g, polls=5)
+    assert p.state == "exiting" and _closes(g) == []
+    g.gw.statuses[old] = it.IntentStatus(old, "filled", 1, 1.1)
+    _step(g)
+    assert p.state == "closed" and p.exit_fill == 1.1
+
+
 def test_an_earlier_exit_that_sold_a_part_leaves_only_the_rest_to_sell(tmp_path: Path) -> None:
     g, p, _ = _carried(tmp_path, "time", "unknown")
     p.own_qty = 2  # one of them sold under the exit that is not found: the account holds the other
@@ -163,9 +175,7 @@ def test_it_stays_pending_while_anything_says_it_may_have_bought(tmp_path: Path,
     if why == "held":
         g.gw.positions = [it.HeldPosition(p.symbol, 1, "option", None, True, True, p.entry_id)]
     elif why == "resolving":
-        g.gw.statuses[p.entry_id] = it.IntentStatus(
-            p.entry_id, "unknown", codes=("OUTCOME_UNKNOWN",), answer="unknown"
-        )
+        g.gw.statuses[p.entry_id] = it.IntentStatus(p.entry_id, "unknown", codes=("OUTCOME_UNKNOWN",), answer="unknown")
     elif why == "account":
         g.gw.account_down = True
     g.clock.t = sc.at("11:30", 2, NEXT)
@@ -181,9 +191,7 @@ def test_it_stays_pending_while_anything_says_it_may_have_bought(tmp_path: Path,
 
 def test_a_fill_of_an_earlier_day_is_taken_over_and_closed(tmp_path: Path) -> None:
     g, p = _entry_carried(tmp_path)
-    g.gw.statuses[p.entry_id] = it.IntentStatus(
-        p.entry_id, "filled", 1, 1.5, protection=it.ProtectionView("resting")
-    )
+    g.gw.statuses[p.entry_id] = it.IntentStatus(p.entry_id, "filled", 1, 1.5, protection=it.ProtectionView("resting"))
     g.gw.positions = [it.HeldPosition(p.symbol, 1, "option", None, True, True, p.entry_id)]
     g.clock.t = sc.at("15:12", 0, NEXT)
     _step(g, polls=2)
