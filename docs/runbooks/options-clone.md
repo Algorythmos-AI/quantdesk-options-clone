@@ -42,7 +42,7 @@
     closes it like any other.
   - In the morning: `session_end` names the trade under `open` and `result_unknown`, and `day` is empty (`day_known` is what
     is known without it). Look up in the Alpaca app what it came to.
-- **Entry outcome unknown** (`entry-outcome`, does not ring): the same, at 15:20, while a fresh read of the account shows
+- **Entry outcome unknown** (`entry-outcome`, Telegram only, no alarm): the same, at 15:20, while a fresh read of the account shows
   nothing of it. There is nothing to close. The journal's `verify_flat` still says `flat: false`, because the entry has no end.
 - **An entry was not sent** (`entry_not_sent`, code `deadline-passed`, no page): its time was over before it could be posted,
   because a read or the disk was slow. Nothing went out and it does not count as an order.

@@ -1204,7 +1204,7 @@ class Runner:
                             "entry-unknown",
                             p,
                             "Options clone: how an entry ended is not known",
-                            "The order service has no answer about an entry past its time to live. It is not sent again, only read, and no new entry is made until its record shows up. If it filled after all, the trade is taken over and closed like any other. The plan file names it.",
+                            "The order service has no answer about an entry past its time to live. It is not sent again, only read, and no new entry is made until its record shows up. If it filled after all, the trade is taken over and closed like any other once the record can be read; until then its stop at the broker holds it. The plan file names it.",
                             4,
                         )
                 except OSError as e:  # what it found stands, and what follows from it is done once, here
