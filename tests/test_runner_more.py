@@ -204,13 +204,14 @@ def test_a_working_exit_is_never_replaced_and_a_stuck_one_is_paged(tmp_path: Pat
     assert any(k.startswith("options-clone:exit-failed") for k in g.pages.keys())
 
 
-def test_an_exit_accepted_with_flat_false_is_read_not_resent(tmp_path: Path) -> None:
+def test_an_exit_accepted_with_flat_false_is_posted_again_unchanged(tmp_path: Path) -> None:
+    """T1: the gateway never tries it again by itself. The same exit, never a wider one."""
     g, p = _exit_started(tmp_path)
     xid = p.exit_ids[-1]
     g.gw.statuses[xid] = it.IntentStatus(xid, "pending", answer="accepted")  # accepted, nothing sent yet
     _poll(g, 60)
     _poll(g, 60)
-    assert len(g.gw.sent) == 1
+    assert p.exit_ids == [xid] and len(g.gw.sent) == 3 and all(x == g.gw.sent[0] for x in g.gw.sent)
 
 
 def test_an_exit_that_ended_unfilled_is_replaced_one_collar_wider(tmp_path: Path) -> None:

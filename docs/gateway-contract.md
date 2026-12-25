@@ -10,7 +10,7 @@ a later second than the last.
 
 | Answer | Engine |
 |---|---|
-| 202 accepted; 200 `duplicate` | taken. An exit or flatten accepted with `"flat": false` could not go out yet: the engine reads the intent and never sends a wider exit meanwhile. |
+| 202 accepted; 200 `duplicate` | taken. An exit or flatten accepted with `"flat": false` could not go out yet, and the gateway does not try it again by itself: while the intent lists no leg, the engine posts the identical intent again at each poll, never a wider one. A forced close (`flatten`) takes the place of such an exit, once; the gateway then never runs the old one. |
 | 200 `already_protected` (a `protect` at the stop the trade has), or 422 `STOP_NOT_RAISED` | the stop stands: not a failed attempt, not counted toward the re-rest limit. The engine still trusts the account's `protected_at_broker` over that answer: a position it reports unprotected for 60 s is closed (`protect-failed`). |
 | 422 `STOP_MOVE_DEFERRED` | remembered by the gateway; the engine never posts that protect again. |
 | 400, 409, 413, 422 | a refusal: its codes are logged. A re-post gets the same refusal, so the engine does not re-post an entry. |
@@ -104,7 +104,7 @@ Refusal codes the engine may see (logged, none is a disarm): `ENTITLEMENT_LOST`,
 | `entry` | `limit` buy, `tif: day`, `ttl_s` 1 to 600 | `protection.stop_price` 25% under the limit; the gateway rests the stop after the fill. The engine adopts the filled quantity. |
 | `cancel` | none | `target_intent_id`; sent when an entry still works 30 s after its life. `ttl_s` is the backstop. |
 | `protect` | `stop` sell | raise-only at the gateway; sent when the stop is missing (#716), `PROTECT`, `PROTECT_R1`, ... |
-| `exit` | `limit` sell at the bid less the collar | one exit at a time; a replacement only after the earlier one ended unfilled or was refused, one collar wider, and no sooner than `exits.exit_resend_s` after the last one went out. |
+| `exit` | `limit` sell at the bid less the collar | one exit at a time; a replacement only after the earlier one ended unfilled or was refused, one collar wider (an exit that sent nothing and was replaced by a forced close widens nothing), and no sooner than `exits.exit_resend_s` after the last one went out. |
 | `flatten` | the same, forced | replaced at once when it ended; on an option's last trading day `reason_code` is `DNE_EXPIRY` on every attempt (the gateway matches it exactly): the gateway sends do-not-exercise at once. |
 
 Expiry day, measured from the close: no openings at close-90, flat at close-75, do-not-exercise at close-65 (14:30, 14:45,

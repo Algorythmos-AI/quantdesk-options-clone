@@ -503,6 +503,44 @@ class IntentBook:
         return None
 
     # ---- the one way out ---------------------------------------------------------------------
+    def _credit(self, p: OptionPlan, exit_id: str, s: it.IntentStatus) -> bool:
+        """Take what this exit sold, and was not taken before, off the engine's own lots. True once none is left. A
+        save that fails ends this poll only: it is taken in memory, so the next poll goes on from it and never takes it twice."""
+        before = p.exit_credits.get(exit_id, p.exit_credited_qty if p.exit_credited_id == exit_id else 0)
+        if s.filled_qty > before:
+            p.own_qty = max(p.own_qty - (s.filled_qty - before), 0)
+            p.exit_credits[exit_id] = p.exit_credited_qty = s.filled_qty
+            p.exit_credited_id = exit_id
+            if p.own_qty == 0:
+                p.exit_fill = s.avg_fill_price
+                p.exit_at = (_t(s.filled_at) if s.filled_at else self.now()).isoformat()
+                p.state = "closed"
+            self.store.save(p)
+        return p.state == "closed"
+
+    def _credit_earlier(self, p: OptionPlan, last: str, held_qty: int | None) -> bool:
+        """The same for every exit before the last: one that was replaced, or had ended, may have sold after all (a post
+        still on its way, a late fill). Read before new lots are asked for or a lot is called taken by hand.
+
+        None of them can still sell: the order service never runs one again. So a record that cannot be had, or that gives
+        no price for what it sold, holds back no close while the account was read: the trade is marked as read in part, and
+        then only what the account holds is asked for, and nothing is sent or booked when it holds none (`waits`)."""
+        for x in [x for x in p.exit_ids if x != last and x not in p.exit_settled]:
+            try:
+                s = self._read_exit(p, x)
+            except it.GatewayError:
+                if held_qty is None:
+                    raise
+                self.unreadable.add(p.trade_id)
+                continue
+            if s.state == "unknown" and held_qty is not None:  # not found is not had either, as in `_read_part`
+                self.in_part.add(p.trade_id)
+                if held_qty == 0:
+                    self.unreadable.add(p.trade_id)
+            if self._credit(p, x, s):
+                return True
+        return False
+
     def exit_now(
         self,
         p: OptionPlan,
@@ -522,26 +560,24 @@ class IntentBook:
         if p.state == "open":
             p.state, p.exit_reason = "exiting", reason
             self.store.save(p)
+        forced = reason in FORCED_REASONS
         # 1. an earlier exit is read by its OWN id (it lists only the legs it caused) and never replaced while it works
-        if p.exit_ids:
+        never_posted = False
+        replaced = ""  # the held exit that a forced close takes the place of, below
+        while p.exit_ids:
             last = p.exit_ids[-1]
             s = self._read_exit(p, last)
-            credited = p.exit_credited_qty if p.exit_credited_id == last else 0
-            if s.filled_qty > credited:
-                p.own_qty = max(p.own_qty - (s.filled_qty - credited), 0)
-                p.exit_credited_id, p.exit_credited_qty = last, s.filled_qty
-                if p.own_qty == 0:
-                    p.exit_fill = s.avg_fill_price
-                    p.exit_at = (_t(s.filled_at) if s.filled_at else now).isoformat()
-                    p.state = "closed"
-                self.store.save(p)
-                if p.state == "closed":
-                    return True
+            if self._credit(p, last, s):
+                return True
             if s.state == "unknown" and last not in p.sent_docs:
                 # its document is saved with its id, and before it is posted: without one it was never posted. It is made
-                # again below, on the same terms, and is the first exit of its number
+                # again below, on the same terms, and is the first exit of its number. It took the place of none, so the
+                # exit before it is the last one again, and is judged as that
                 p.exit_ids.pop()
-            elif s.state == "unknown":
+                p.exit_unsent = [x for x in p.exit_unsent if x in p.exit_ids[:-1]]
+                never_posted = True
+                continue
+            if s.state == "unknown":
                 ack = self._resend(p, last)  # never "not placed" on a 404 (C1): the same exit, unchanged and re-signed
                 if ack is not None and ack.refused and not ack.passing:
                     # refused before the gateway recorded it (an invalid intent, the engine's key or account_ref, an id
@@ -550,31 +586,45 @@ class IntentBook:
                     self.store.save(p)
                     self.note(p, "exit-refused", ack.code)
                 return False
-            if s.state == "rejected":
-                if any(c in it.PASSING_CODES or c.startswith("LEASE_") for c in s.codes):
-                    self._resend(p, last)  # a passing refusal is run again when the same exit is re-posted
-                    return False
-                if "NO_TRADE" in s.codes and held_qty == 0:
-                    if self.waits(p, held_qty):
-                        return False
-                    p.state = "unresolved"  # the gateway has no trade and the account holds nothing of it
-                    self.note(p, "lot-taken-by-hand", {"account": held_qty, "own": p.own_qty})
-                    return True
-                # refused for good (a guard, the broker, the collar): nothing of it works, so it ended like a cancelled
-                # exit, and what is left goes out again below, one collar wider (paper: the next call sends anew)
-            elif s.state in ("working", "pending", "partially_filled"):
-                return (
-                    False  # live, or accepted with "flat": false (it could not go out yet): read it again, never widen
-                )
-            # done or refused: it ended. Whatever it sold is credited above; what is left is a new exit, one collar
-            # wider: no sooner than `exit_resend_s` after the last one went out, except the first forced one (the
-            # flatten, a failed stop) when the last was not, which goes at once. A flatten refused again and again
-            # is one intent every `exit_resend_s`, never one every poll.
+            if s.state in ("working", "partially_filled"):
+                return False  # live: read it again, never widen
             last_forced = (p.sent_docs.get(last) or {}).get("kind") == "flatten"
-            if last in p.exit_ids and (reason not in FORCED_REASONS or last_forced) and p.exit_sent_at:
+            # held: accepted with nothing sent yet, or refused for a passing reason. The gateway runs it again only when
+            # the same exit is posted again (T1), so the engine does that, unchanged and never wider
+            if s.state == "pending" or (
+                s.state == "rejected" and any(c in it.PASSING_CODES or c.startswith("LEASE_") for c in s.codes)
+            ):
+                # a forced close takes the place of a held exit, once: the gateway can price and send a flatten where an
+                # exit has to wait, and from then on it never runs the old one. Two sells of one trade are never out
+                if forced and not last_forced:
+                    if self._credit_earlier(p, last, held_qty):
+                        return True
+                    if not self._one_short_read(p, held_qty):
+                        replaced = last
+                        break
+                if not self.waits(p, held_qty):  # nothing is sent for a trade that is over
+                    self._resend(p, last)
+                return False
+            if s.state == "rejected" and "NO_TRADE" in s.codes and held_qty == 0:
+                if self._credit_earlier(p, last, held_qty):
+                    return True
+                if self.waits(p, held_qty):
+                    return False
+                p.state = "unresolved"  # the gateway has no trade and the account holds nothing of it
+                self.note(p, "lot-taken-by-hand", {"account": held_qty, "own": p.own_qty})
+                return True
+            # done, or refused for good (a guard, the broker, the collar): it ended and nothing of it works. Whatever it
+            # sold is credited above; what is left is a new exit, one collar wider (paper: the next call sends anew): no
+            # sooner than `exit_resend_s` after the last one went out, except the first forced one (the flatten, a failed
+            # stop) when the last was not, which goes at once. A flatten refused again and again is one intent every
+            # `exit_resend_s`, never one every poll.
+            if not never_posted and (not forced or last_forced) and p.exit_sent_at:
                 since = (now - _t(p.exit_sent_at)).total_seconds()
                 if since < float(self.ex["exit_resend_s"]):
                     return False
+            if self._credit_earlier(p, last, held_qty):
+                return True
+            break
         # 2. the engine's own lots, checked against the account when it could be read
         if p.own_qty <= 0:
             p.state = "closed"
@@ -601,10 +651,11 @@ class IntentBook:
             occ=p.symbol,
             qty=qty,
             reference=ref,
-            collar_pct=self._collar(blind, len(p.exit_ids)),
+            # none for one that sent nothing
+            collar_pct=self._collar(blind, len(p.exit_ids) - len(p.exit_unsent) - bool(replaced)),
             why=reason,
             attempt=len(p.exit_ids),
-            forced=reason in FORCED_REASONS,
+            forced=forced,
             now=now,
             expiry_day=expiry_day,
             decided=_t(p.exit_sent_at) if p.exit_sent_at and not p.exit_ids else None,
@@ -612,6 +663,11 @@ class IntentBook:
         if str(doc["intent_id"]) in p.exit_ids:
             self.note(p, "exit-same-terms", str(doc["intent_id"]))  # the same exit again: it is read, never re-sent
             return False
+        if replaced:
+            # kept in the same write as the exit that takes its place: a save of its own would hold that one back, poll
+            # after poll, on a disk that takes no write
+            p.exit_unsent.append(replaced)
+            p.notes.append([now.isoformat(), "exit-replaced", reason])
         p.exit_ids.append(str(doc["intent_id"]))
         p.exit_sent_at = now.isoformat()
         self._keep(p, doc)

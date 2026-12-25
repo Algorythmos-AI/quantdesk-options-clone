@@ -56,6 +56,10 @@ class OptionPlan:
         default_factory=list
     )  # codes of re-posts refused before the gateway recorded them
     exit_ids: list[str] = field(default_factory=list)
+    exit_unsent: list[str] = field(default_factory=list)  # of those, the held ones a forced close took the place of
+    exit_credits: dict[str, int] = field(default_factory=dict)  # what each exit's fills have taken off own_qty
+    # exits of a plan an earlier version saved, which kept what it had credited for the last one only: never read again
+    exit_settled: list[str] = field(default_factory=list)
     exit_sent_at: str = ""  # when the last new exit was made: what its resend and its stuck page count from
     exit_posted_at: str = ""  # when the last post of an exit began, then ended: a re-post counts, answered or lost
     exit_fill: float | None = None
@@ -110,7 +114,12 @@ class PlanStore:
         out = []
         for f in sorted(self.root.glob("plan_*.json")) if self.root.exists() else []:
             raw: dict[str, Any] = json.loads(f.read_text())
-            out.append(OptionPlan(**{k: v for k, v in raw.items() if k in known}))
+            p = OptionPlan(**{k: v for k, v in raw.items() if k in known})
+            if "exit_credits" not in raw:
+                if p.exit_credited_id:
+                    p.exit_credits = {p.exit_credited_id: p.exit_credited_qty}
+                p.exit_settled = [x for x in p.exit_ids[:-1] if x not in p.exit_credits]
+            out.append(p)
         return out
 
 

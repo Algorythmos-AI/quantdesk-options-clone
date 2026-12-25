@@ -28,7 +28,8 @@ decision field fails a replay whatever it is called (QD-DEC-0001 rule 2): a deci
   operational exit, the day-loss exit) are `flatten` intents.
 - A resend widens the collar (3%, 6%, 9% ... to 50%; 10%, 20% ... for a blind exit), so an exit priced on a stale reference still
   becomes marketable; the gateway may also reprice a `flatten` against the NBBO within that collar.
-- An exit is read by its own id and never replaced while it works or while the gateway is carrying it (`flat: false`); one
+- An exit is read by its own id and never replaced while it works. One the gateway could not send yet (`flat: false`, or a
+  passing refusal) is posted again unchanged at every poll; only a forced close takes its place, once and no wider. One
   that ended unfilled is replaced for what is left, one collar wider; a stuck one is paged after 5 minutes.
 - (superseded) An exit that has not filled after 30 s was sent again at the current bid (a new intent id), instead of cancel-and-confirm
   by the engine: the gateway cancels the resting stop and any earlier exit.
