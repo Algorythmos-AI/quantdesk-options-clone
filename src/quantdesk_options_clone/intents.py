@@ -613,6 +613,9 @@ def _status(intent_id: str, body: Mapping[str, Any], protected: bool | None) -> 
 class Reconcile:
     clean: bool
     codes: tuple[str, ...]
+    as_of: dt.datetime | None = (
+        None  # the broker view the verdict was made on, never the answer's time; None: not known
+    )
 
 
 MAX_PRICE: Final = 1_000_000.0  # the highest price an order may carry (core's intent contract, `price`)
@@ -634,8 +637,9 @@ def _mark(p: Mapping[str, Any]) -> tuple[float | None, dt.datetime | None]:
 
 
 def _read_at(v: Any) -> dt.datetime | None:
-    """When the gateway last really read the broker's positions, or None: absent, null (its process has read none), or not
-    a time with its offset. Never raises: only the flat check needs it, and the exits need the state it came with."""
+    """When the gateway last really read the broker (`positions_read_at`, a reconcile object's `as_of`), or None: absent,
+    null (its process has read nothing), or not a time with its offset. Never raises: only the flat check needs it, and
+    the exits need the state it came with."""
     try:
         at = dt.datetime.fromisoformat(v) if isinstance(v, str) else None
         return at.astimezone(ET) if at is not None and at.tzinfo is not None else None
@@ -830,7 +834,7 @@ class HttpGateway:
         if not isinstance(body.get("clean"), bool):
             raise GatewayError("reconcile answer unreadable")
         try:
-            return Reconcile(body["clean"], tuple(str(c) for c in _list(body, "codes")))
+            return Reconcile(body["clean"], tuple(str(c) for c in _list(body, "codes")), _read_at(body.get("as_of")))
         except (ValueError, RecursionError) as e:
             raise GatewayError("reconcile answer unreadable") from e
 

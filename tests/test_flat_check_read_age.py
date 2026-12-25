@@ -31,7 +31,10 @@ def _answers(g: Rig, ahead_s: float = 0.0, **over: Any) -> None:
         body = {"as_of": (g.clock.t + _s(ahead_s)).astimezone(dt.UTC).isoformat(), "armed": True, "ledger_ok": True}
         return it.parse_state({**body, "positions": [], "reconcile": {"clean": True, "codes": []}, **over})
 
-    g.gw.account = account  # type: ignore[method-assign]
+    def reconcile() -> it.Reconcile:  # the same gateway: the same clock
+        return it.Reconcile(g.gw.ok, (), g.clock.t + _s(ahead_s))
+
+    g.gw.account, g.gw.reconcile = account, reconcile  # type: ignore[method-assign]
 
 
 def _utc(t: dt.datetime) -> str:

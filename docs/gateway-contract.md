@@ -55,8 +55,10 @@ Refusal codes the engine may see (logged, none is a disarm): `ENTITLEMENT_LOST`,
   a list, a quantity that is not a number) is a failed read of it.
 - `GET /v1/reconcile/options_clone`: the reconcile object; the 15:20 flat check needs `clean: true` and no position (#717),
   and in the state answer a `positions_read_at` (when the gateway last really read the broker's positions) at most 10 s before
-  `as_of` and not from before the engine's last exit was sent. Absent (an older release), null or unreadable: not proven flat,
-  with the page the check has for an account that is not flat. When only the age of that read (or a read from before the last
+  `as_of` and not from before the engine's last exit was sent. The reconcile object's own `as_of` (the broker view the verdict was
+  made on; the route does not say when it answered) is held to the same: its age is taken against the state's `as_of`, plus the
+  time that passed between the two reads. Absent (an older release), null or unreadable: not proven flat,
+  with the page the check has for an account that is not flat. When only the age of either (or one from before the last
   exit) is in the way, the engine asks again at each poll for at most 60 s before it pages; a restart does not begin the 60 s
   again. The release that sends it goes out before this engine.
 - `POST /v1/heartbeat`: `{}` every 5 s from its own thread.

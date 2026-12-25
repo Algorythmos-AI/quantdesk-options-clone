@@ -77,7 +77,7 @@ class FakeGateway:
     def reconcile(self) -> it.Reconcile:
         if self.account_down:
             raise it.GatewayError("down")
-        return it.Reconcile(self.ok, () if self.ok else ("RECONCILE_MISMATCH",))
+        return it.Reconcile(self.ok, () if self.ok else ("RECONCILE_MISMATCH",), self.now)
 
     def heartbeat(self) -> bool:
         return True

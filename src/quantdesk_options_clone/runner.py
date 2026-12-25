@@ -1255,25 +1255,19 @@ class Runner:
                 minutes=float(self.cfg["day"]["name_cooldown_after_loss_min"])
             )
 
-    def positions_dated(self) -> bool:
-        """Whether the state just read gives a time for its positions read, no later than its own answer."""
-        at = self.acct.positions_read_at if self.acct is not None else None
-        return self.acct is not None and at is not None and at <= self.acct.as_of
-
-    def positions_proven(self, asked: dt.datetime) -> bool:
-        """Whether the state just read (asked for at `asked`) rests on a broker positions read that can prove the account
-        flat: its time is known, it is at most POSITIONS_READ_MAX_S older than the answer, and it is not from before the
-        engine's last exit was sent. The read's age is taken on the gateway's clock alone and counted back from
-        `asked` on this one, so a difference between the two clocks never makes a read look later than the exit."""
-        if self.acct is None or self.acct.positions_read_at is None:
-            return False
-        age = self.acct.as_of - self.acct.positions_read_at
-        if not dt.timedelta(0) <= age <= dt.timedelta(seconds=POSITIONS_READ_MAX_S):
-            return False
+    def read_proves(self, read_at: dt.datetime | None, answered: dt.datetime, now: dt.datetime) -> bool | None:
+        """Whether a broker read of `read_at` can prove the account flat in an answer of `answered` (both on the gateway's
+        clock; `now` is the same moment on this one). True: at most POSITIONS_READ_MAX_S old and not from before the
+        engine's last exit was sent. False: older than either, so a later answer may do. None: no time is given, or one
+        later than the answer. Only the age crosses to this clock, so a difference between the two never makes a read
+        look later than the exit."""
+        if read_at is None or read_at > answered:
+            return None
+        age = answered - read_at
         sent = [dt.datetime.fromisoformat(p.exit_sent_at) for p in self.plans if p.exit_sent_at]  # also after a restart
         if self.book.exit_sent_at is not None:
             sent.append(self.book.exit_sent_at)
-        return all(asked - age >= t for t in sent)
+        return age <= dt.timedelta(seconds=POSITIONS_READ_MAX_S) and all(now - age >= t for t in sent)
 
     def flat_wait_left(self, now: dt.datetime) -> dt.timedelta:
         """How much longer the flat check may ask again. The wait begins once a session: its first moment is journaled,
@@ -1288,13 +1282,13 @@ class Runner:
     def verify(self, now: dt.datetime, ended: bool = False, may_wait: bool = False) -> None:
         """The flat check (#717): the account's own word, from the gateway's reconcile answer, never the plans alone. A
         plan that could not be loaded, or a fill no plan saw, must never read as flat; an account that cannot be read is
-        not flat, and neither is one whose broker positions read is old, undated or from before the last exit
-        (`positions_proven`). On an expiry day anything still held is sent as a do-not-exercise flatten (H8).
+        not flat, and neither is one whose broker positions read or reconcile verdict is old, undated or from before the
+        last exit (`read_proves`). On an expiry day anything still held is sent as a do-not-exercise flatten (H8).
 
         `ended`: the session job's check after its loop, for a session that ended before a poll ran this one. It only
         reads, writes its line and pages: no intent goes out once the loop that would follow it is over.
 
-        `may_wait`: when the age of the positions read (or a read from before the last exit) is the only thing between the
+        `may_wait`: when the age of the positions read or of the verdict (or one from before the last exit) is all between the
         account and flat, decide nothing yet, for at most FLAT_WAIT: `flat` stays None and the caller asks again. One slow
         broker read is then no page. Everything else decides at once."""
         self.verified = True
@@ -1302,24 +1296,24 @@ class Runner:
         held = own & self.account_holds
         account: set[str] | None
         clean: bool | None = None
-        proven = False
+        proofs: list[bool | None] = [None, None]  # of the positions read and of the reconcile verdict
         try:
             asked = self.now()
             self.acct = self.gateway.account()
-            proven = self.positions_proven(asked)
+            proofs[0] = self.read_proves(self.acct.positions_read_at, self.acct.as_of, asked)
             account = self.acct.held() | set(self.acct.unknown_positions)
-            clean = self.gateway.reconcile().clean  # the gateway's own reconcile verdict against the broker (#717)
+            verdict = self.gateway.reconcile()  # the gateway's own reconcile verdict against the broker (#717)
+            clean = verdict.clean
+            # That answer does not say when it was given: it was the state's own time plus, at most, what passed here since.
+            since = max(self.now() - asked, dt.timedelta(0))
+            proofs[1] = self.read_proves(verdict.as_of, self.acct.as_of + since, asked + since)
         except GatewayError:
             account = None  # unread is unknown, never "flat"
         unplanned = sorted(account - own) if account is not None else []
         looks_flat = not own and account is not None and not unplanned and clean is True
-        if (
-            may_wait
-            and looks_flat
-            and not proven
-            and self.positions_dated()
-            and self.flat_wait_left(now) > dt.timedelta(0)
-        ):
+        proven = all(proofs)
+        only_old = looks_flat and not proven and None not in proofs
+        if may_wait and only_old and self.flat_wait_left(now) > dt.timedelta(0):
             self.verified = False
             return
         flat = looks_flat and proven
@@ -1332,7 +1326,8 @@ class Runner:
             unplanned=len(unplanned),
             account_read=account is not None,
             reconcile_clean=clean,
-            positions_read_proven=proven,
+            positions_read_proven=proofs[0] is True,
+            reconcile_read_proven=proofs[1] is True,
         )
         for p in self.plans:
             if not ended and p.state in ("open", "exiting") and self.expiry_day(p.symbol):

@@ -416,7 +416,7 @@ class PaperGateway:
         if self.account_fn is not None:
             self.account_fn()
         b = self.reconcile_body()
-        return it.Reconcile(b["clean"], tuple(b["codes"]))
+        return it.Reconcile(b["clean"], tuple(b["codes"]), dt.datetime.fromisoformat(b["as_of"]))
 
     def heartbeat(self):
         return True
