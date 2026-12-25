@@ -59,7 +59,8 @@ Refusal codes the engine may see (logged, none is a disarm): `ENTITLEMENT_LOST`,
   it sold, and the engine goes on from them. While the account, read in the same poll, holds none of the contract,
   nothing is sent and nothing is booked for such a trade: it is over, and how it ended is in the record. The first record that
   can be read books it. Until then it stays open in the books (no new entry), is named in the page of the flat check at 15:20
-  and in `not-booked-<trade>` at the session's end, and counts at its stop in the `day` of `session_end`. No
+  and in `not-booked-<trade>` at the session's end, and counts at its stop in the `day` of `session_end`. The page to close by hand at 15:25 leaves it out only while the
+  reconcile is clean. No
   answer at all (a failed request, an error status, an answer that is no record) for an entry or a protect is the same thing, except at
   the arm, which is tried again; for an exit that went out it waits for the next poll, without that page.
 - An error that no one expected, at one trade, is journaled (`manage_error`) and paged once a trade (`trade-error-<trade>`): the next

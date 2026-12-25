@@ -940,9 +940,8 @@ class Runner:
         if now >= self.ck.verify_flat and not self.verified:
             self.verify(now, may_wait=True)
         if now >= self.ck.critical:
-            # not one the account no longer holds: there is nothing to close by hand (`not_flat_page` names it). An account
-            # that the order service is not sure of may have lost the row, and then there may be
-            sure = self.clean is True and self.acct is not None and self.acct.ok
+            # not one the account no longer holds: there is nothing to close by hand (`not_flat_page` names it)
+            sure = self.account_sure()
             held = [p for p in self.plans if p.state in ("open", "exiting") and not (sure and self.waits(p))]
             if held:
                 self.critical(f"{pg.count(len(held))} position still open at {pg.hhmm(self.ck.critical)}")
@@ -1203,6 +1202,11 @@ class Runner:
         """An open trade that is over by the account's word, and whose record cannot be read whole (`IntentBook.waits`)."""
         return p.state in ("open", "exiting") and self.book.waits(p, self.held_qty(p))
 
+    def account_sure(self) -> bool:
+        """Whether the reconcile was clean at the flat check and is so in the account read last: an order service that is not
+        sure of its account may have lost a row of it, and a trade that seems over may still be held."""
+        return self.clean is True and self.acct is not None and self.acct.ok
+
     def position_protected(self, p: OptionPlan) -> bool | None:
         """`protected_at_broker` of the engine's own position in the contract; None when the account was not read or
         holds none of it."""
@@ -1454,7 +1458,7 @@ class Runner:
             gone = self.not_booked()
             what = (
                 "The account no longer holds"
-                if self.clean
+                if self.account_sure()
                 else "The account is not shown to be right and does not list"
             )
             named = (
@@ -1479,7 +1483,11 @@ class Runner:
 
     def not_booked_page(self) -> None:
         """At the session's end: a trade that is over and could not be booked is never silently no loss."""
-        what = "The account no longer holds" if self.clean else "The account is not shown to be right and does not list"
+        what = (
+            "The account no longer holds"
+            if self.account_sure()
+            else "The account is not shown to be right and does not list"
+        )
         for p in self.not_booked():
             self.trade_page(
                 "not-booked",
