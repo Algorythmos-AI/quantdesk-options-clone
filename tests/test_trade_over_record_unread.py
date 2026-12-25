@@ -237,8 +237,9 @@ def test_guard_a_lot_taken_by_hand_after_the_record_was_good_again_is_booked_as_
     _go(g, 1, 1.6)
     assert len(_pages(g)) == 1 and p.state == "open"
     record.mended()
+    g.gw.statuses[p.protect_id] = it.IntentStatus(p.protect_id, "working")  # the stop sent for the lot is on record too
     g.gw.positions = []
-    _go(g, 1)
+    _go(g, 2)  # one short list alone is no proof
     assert p.state == "unresolved"
 
 

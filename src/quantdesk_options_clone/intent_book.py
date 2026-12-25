@@ -113,13 +113,26 @@ class IntentBook:
         return held_qty == 0 and p.trade_id in self.in_part
 
     def _read_part(
-        self, p: OptionPlan, intent_id: str, instead: it.IntentStatus | None, no_record: bool = False
+        self,
+        p: OptionPlan,
+        intent_id: str,
+        instead: it.IntentStatus | None,
+        no_record: bool = False,
+        held_qty: int | None = None,
     ) -> it.IntentStatus:
         """`_read` of an entry or a protect intent: what a record that cannot be read still says, or `instead` when it says
         nothing (None: raise). It holds no exit back: the order service itself never sells more than it holds. `no_record`:
-        the account was read, so `instead` also stands for a record that could not be had at all, which is paged too."""
+        the account was read, so `instead` also stands for a record that could not be had at all, which is paged too. A
+        record that the order service does not find was not had either (`held_qty` read): with none of the contract held,
+        `instead` stands for it, and no stop is sent for a trade that is over."""
         try:
-            return self._read(p, intent_id)
+            got = self._read(p, intent_id)
+            if got.state == "unknown" and held_qty is not None:
+                self.in_part.add(p.trade_id)
+                if held_qty == 0 and instead is not None:
+                    self.unreadable.add(p.trade_id)
+                    return instead
+            return got
         except it.RecordUnreadable as e:
             s = e.known or instead
             if s is None:
@@ -309,7 +322,7 @@ class IntentBook:
         # with nothing to be read in the record, the account's own word on the stop (`protected`, below) stands alone
         nothing = it.IntentStatus(p.entry_id, "filled", protection=it.ProtectionView("resting"))
         no_record = held_qty is not None and not at_arm
-        s = self._read_part(p, p.entry_id, nothing, no_record)
+        s = self._read_part(p, p.entry_id, nothing, no_record, held_qty)
         pr = s.protection
         if pr.state == "filled" and pr.filled_qty > 0:
             p.own_qty = max(p.own_qty - pr.filled_qty, 0)
@@ -344,7 +357,7 @@ class IntentBook:
             p.unprotected_since = ""  # a stop rests again: the timer clears here, before any early return below
             self.store.save(p)
         if p.protect_id:  # a protect intent was sent: it is the stop now, and its own status is the one to read
-            ps = self._read_part(p, p.protect_id, it.IntentStatus(p.protect_id, "working"), no_record)
+            ps = self._read_part(p, p.protect_id, it.IntentStatus(p.protect_id, "working"), no_record, held_qty)
             if ps.filled_qty > 0 and (ps.state == "filled" or ps.terminal):
                 p.own_qty = max(p.own_qty - ps.filled_qty, 0)
                 if p.own_qty == 0:
@@ -369,7 +382,7 @@ class IntentBook:
         )
         if not missing and p.protect_id:
             missing = self._read_part(
-                p, p.protect_id, it.IntentStatus(p.protect_id, "working"), no_record
+                p, p.protect_id, it.IntentStatus(p.protect_id, "working"), no_record, held_qty
             ).terminal  # the re-sent stop itself ended unfilled
         if not missing:
             if p.unprotected_since:
