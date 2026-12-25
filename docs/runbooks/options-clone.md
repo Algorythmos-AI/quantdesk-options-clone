@@ -23,10 +23,12 @@
   the trade goes on from its last saved plan: a breakeven mark that could not be saved is gone, so its stop level is the
   first one again (`premium_stop_pct` under the fill) until a bid reaches `breakeven_after_pct` once more. The stop at the
   broker and every other exit are as before. The engine does not know of an exit it could not save: if that one sold, the
-  lot is booked as taken by hand; if it did not, the engine sends an exit of its own under a new id, and the order
+  lot is booked as unresolved (note `lot-taken-by-hand`, page "a sale by an exit this engine has no record of") and entries
+  stay off for the rest of that day; if it did not, the engine sends an exit of its own under a new id, and the order
   service, which works one sell of a trade at a time, is what keeps the two from selling twice. A loss latch that is not
-  on disk yet can be lost although the loss is real: a lot booked as taken by hand has no price and counts as 0, so after
-  the restart the limit no longer looks reached and entries are on. The order service has loss latches of its own.
+  on disk yet can be lost although the loss is real: such a lot has no price and counts as 0 in the day, the week and the
+  drawdown. From the next day on entries are on again, so set the entries-off file until the owner has looked at what the
+  order service's record says it sold for. The order service has loss latches of its own.
 - **Chain broken**: the journal or the gateway's ledger fails verification. Entries stay off for the day; the owner looks
   at the break before the next arming.
 - **Latch**: `reset-latch day|week|drawdown "<reason>"` after the close, owner only; refused while a session runs.

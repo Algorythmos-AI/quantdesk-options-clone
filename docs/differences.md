@@ -131,7 +131,8 @@ Not decision fields. Where QD-DEC-0001 registers the behaviour as a decision cha
    page when unresolved and no name cooldown from `finish`. A prior day's plan the reconcile closes is booked and paged at
    that arm, once: an exit page is owed for each `trade_closed` row of today that has no exit page row.
 5c. **A lot taken by hand** is booked as that only on two short lists of positions in a row, each a new read of the
-   broker; the paper desk does it on one (`docs/gateway-contract.md`).
+   broker; the paper desk does it on one (`docs/gateway-contract.md`). The order service lists its own booked fills, so it
+   was a sale of ours that this engine has no record of: its price is not known, and entries are off for that day.
 5a. **Clock skew**: `feeds.max_skew_s` (2) was configured and never read. Local clock against the broker's (market-data
    `/calendar`); over it, or unreadable, entries are off until it is back inside (checked every 30 s, never a latch).
 5b. **A restart neither tops up nor brings a name back**: a restart (this session's `names` record is already in the

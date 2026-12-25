@@ -58,7 +58,7 @@ Refusal codes the engine may see (logged, none is a disarm): `ENTITLEMENT_LOST`,
   the entry or of a stop that is not found (404) counts as one that cannot be had when the account holds none of the
   contract: the trade waits, and no stop is sent. A stop whose post was never acknowledged (no answer, or a refusal) holds it
   only on its own day: from the next session's arm on, with the entry's record good, two short lists in a row decide. A lot
-  is booked as taken by hand only when two answers of the state in a row, each with a later `positions_read_at` than the one
+  is booked as sold without a record (`lot-taken-by-hand`, and no new entry that day) only when two answers of the state in a row, each with a later `positions_read_at` than the one
   before, list fewer contracts than the engine's; on one such list nothing is sent and nothing is booked, and an answer
   without that time counts for none (named limit: an older release never gives it, so there such a trade stays open and is
   paged at 15:20; the order service that gives it is released before this engine). The arm's read counts as one of the two;

@@ -455,6 +455,7 @@ class Runner:
         with contextlib.suppress(Exception):  # `settle` raises none of them again, however the arm goes
             self.raised |= self.journal.page_keys() or set()
         for p in self.plans:
+            self.note_result_unknown(p)
             if not p.recorded:
                 self.record(p)
         if self.exits_only:
@@ -1472,15 +1473,25 @@ class Runner:
     def finish(self, p: OptionPlan) -> None:
         """The record of a trade that is over and its pages, each once: `settle` comes back until the record is saved."""
         self.record(p)  # first: the pages below point at it
+        self.note_result_unknown(p)
         if p.state == "unresolved" and p.trade_id not in self.paged_by_hand:
             self.paged_by_hand.add(p.trade_id)
             self.page(
                 "lot-taken-by-hand",
-                "Options clone: a lot was sold by hand",
-                "The account holds less of one name than the engine bought. Booked as unresolved; the journal's trade_closed record and its plan file name it.",
-                4,
+                "Options clone: a sale by an exit this engine has no record of",
+                "The order service holds less of one name than the engine bought, and no order the engine knows of sold it. Booked as unresolved, without a price: the day's result is not known, so entries are off for the rest of the day. The journal's trade_closed record and its plan file name it.",
+                5,
             )
         self.exit_page(p)
+
+    def note_result_unknown(self, p: OptionPlan) -> None:
+        """No new entry on the day a lot was found sold by an exit that no record of the engine's knows: a loss in it would be
+        missing from every limit. Read from the plan, so a restart on that day says the same."""
+        if p.state == "unresolved" and any(
+            n[1] == "lot-taken-by-hand" and dt.datetime.fromisoformat(n[0]).astimezone(NEW_YORK).date() == self.day
+            for n in p.notes
+        ):
+            self.off["result-unknown"] = "a trade's result is not known"
 
     def read_proves(self, read_at: dt.datetime | None, answered: dt.datetime, now: dt.datetime) -> bool | None:
         """Whether a broker read of `read_at` can prove the account flat in an answer of `answered` (both on the gateway's
