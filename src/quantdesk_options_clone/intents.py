@@ -30,6 +30,8 @@ from quantdesk_core import contracts, ids
 from quantdesk_core.clock import ET
 from quantdesk_core.publish import KEY_HEADER, SIG_HEADER, TS_HEADER, sign
 
+from quantdesk_options_clone import chain
+
 ENGINE: Final = "options_clone"
 STOCK_ROOT_RE: Final = re.compile(r"[A-Z][A-Z0-9.]{0,9}")
 REASON_RE: Final = re.compile(r"[A-Z0-9_]{2,32}")
@@ -636,11 +638,13 @@ def _qty(v: Any) -> int:
 
 def _name(p: Mapping[str, Any]) -> str:
     """What a position row holds: an option's `occ`, or the `symbol` of a stock row, whose `occ` is null. ValueError when
-    that is not a name: an option row's `symbol` is its underlying, and read as the contract it hides the one held."""
+    that is not a name, or not a contract's (`chain.parse_occ`) on a row that is not a stock's: an option row's `symbol`
+    is its underlying, and that, or a name with a space on it, read as the contract hides the one held."""
     name = p.get("occ")
-    if name is None and p.get("asset_class") == "stock":
+    stock = p.get("asset_class") == "stock"
+    if name is None and stock:
         name = p.get("symbol")
-    if not isinstance(name, str) or not name.strip():
+    if not isinstance(name, str) or not name.strip() or not (stock or chain.parse_occ(name)):
         raise ValueError("a position row names no contract")
     return name
 
