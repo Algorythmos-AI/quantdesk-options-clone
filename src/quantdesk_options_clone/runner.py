@@ -304,7 +304,7 @@ class Runner:
                 if p.fill is not None and today:
                     self.entry_page(p, late=True)
                 if p.state in ("closed", "unresolved"):
-                    booked = p.recorded
+                    booked = p.recorded or p.trade_id in self.unsaved  # the arm saw its row and could not save that
                     if not booked and self.record(p):  # as `finish`: record first
                         rows.add(p.trade_id)  # written now: one with a row already was marked recorded at the arm
                         booked = True
@@ -1138,7 +1138,6 @@ class Runner:
                             )
                 except OSError as e:  # what it found stands, and what follows from it is done once, here
                     lost = e
-                    self.unsaved.add(p.trade_id)
                 if p.state == "open":
                     self.on_fill(p)
                 elif p.state in ("cancelled", "rejected"):
@@ -1150,7 +1149,6 @@ class Runner:
                 failed = self.book.sync_open(p, self.position_protected(p), self.held_qty(p))
             except OSError as e:  # a save about the stop or a close it found: the exit rules come first
                 failed, lost = None, e
-                self.unsaved.add(p.trade_id)
             if p.state == "closed":
                 self.finish(p)
                 return

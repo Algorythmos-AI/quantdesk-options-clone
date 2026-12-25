@@ -75,3 +75,28 @@ def test_an_exit_that_was_posted_unsaved_is_on_the_disk_once_it_is_back(tmp_path
     _go(g, None)
     (kept,) = g.r.store.load_all()
     assert kept.exit_ids == p.exit_ids and kept.state == "exiting" and kept.exit_posted_at == p.exit_posted_at
+
+
+def test_the_time_of_a_post_is_saved_once_the_disk_is_back(tmp_path: Path, disk: Disk) -> None:
+    """The disk fills after the exit itself was saved: only the time of its post is missing, and the poll says so."""
+    g, p = _healthy(tmp_path)
+    disk.full, disk.room = True, 2
+    assert _go(g, None) == 1
+    assert g.gw.kinds() == ["exit"] and p.exit_posted_at and not g.r.store.load_all()[0].exit_posted_at
+    g.gw.statuses[p.exit_ids[-1]] = it.IntentStatus(p.exit_ids[-1], "working")
+    disk.full = False
+    assert _go(g, None) == 0
+    assert g.r.store.load_all()[0].exit_posted_at == p.exit_posted_at
+
+
+def test_a_part_that_was_sold_is_on_the_disk_once_it_is_back(tmp_path: Path, disk: Disk) -> None:
+    g, p = _healthy(tmp_path)
+    p.own_qty = 2
+    g.gw.positions = [it.HeldPosition(p.symbol, 2, "option", None, True, True, p.entry_id)]
+    _go(g, None)
+    g.gw.statuses[p.exit_ids[-1]] = it.IntentStatus(p.exit_ids[-1], "partially_filled", 1, 1.0)
+    g.gw.positions = [it.HeldPosition(p.symbol, 1, "option", None, True, True, p.entry_id)]
+    disk.once = 1
+    assert _go(g, None) == 1
+    assert _go(g, None) == 0
+    assert p.own_qty == 1 and g.r.store.load_all()[0].own_qty == 1

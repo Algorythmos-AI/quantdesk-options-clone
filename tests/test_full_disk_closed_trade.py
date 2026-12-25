@@ -88,15 +88,32 @@ def test_a_restart_in_between_adds_no_row_and_no_page(
     assert g2.r.plans[0].recorded and g2.r.store.load_all()[0].recorded
 
 
-def test_a_trade_of_an_earlier_day_too(tmp_path: Path, disk: Disk) -> None:
+@pytest.mark.parametrize("how", HOW)
+def test_a_trade_of_an_earlier_day_too(tmp_path: Path, disk: Disk, how: str) -> None:
     g, p = _healthy(tmp_path)
     p.date = "2026-12-01"
-    _closes(g, p, "stop")
+    _closes(g, p, how)
     disk.full = True
     _go(g, 1.0, 3)
+    assert _rows(g) == 1 and _exits(g) == 1
     disk.full = False
     _go(g, 1.0, 3)
-    assert _rows(g) == 1 and _exits(g) == 1
+    assert _rows(g) == 1 and _exits(g) == 1 and g.r.store.load_all()[0].state == p.state
+
+
+def test_guard_a_trade_booked_on_an_earlier_day_is_not_paged_from_a_full_disk(tmp_path: Path, disk: Disk) -> None:
+    """Its row is of the day before: the arm sends no page for it, and neither do the polls that try to mark it recorded."""
+    old, p = _healthy(tmp_path)
+    p.state, p.own_qty, p.exit_fill, p.exit_at = "closed", 0, 1.05, old.clock.t.isoformat()
+    old.r.store.save(p)
+    old.journal.write("trade_closed", trade_id=p.trade_id)
+    disk.full = True
+    g = Rig(tmp_path, "09:40", dt.date(2026, 12, 3))
+    g.r.arm()
+    assert _go(g, None, 2) == 2 and _exits(g) == 0 and _rows(g) == 1
+    disk.full = False
+    _go(g, None, 2)
+    assert _exits(g) == 0 and _rows(g) == 1
 
 
 def test_guard_a_journal_that_is_back_gets_the_row_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

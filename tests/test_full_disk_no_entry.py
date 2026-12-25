@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from quantdesk_options_clone import intents as it
 from tests.rig import Rig
 from tests.test_full_disk_with_a_bid import Disk, _go, _pages, disk
 from tests.test_runner_more import entering
@@ -151,3 +152,25 @@ def test_guard_after_a_restart_one_with_its_document_goes_by_the_contract(tmp_pa
     entry = entering(g)
     g2 = _next(tmp_path, 2, "11:30")
     assert [d["intent_id"] for d in g2.gw.sent] == [entry]
+
+
+def test_guard_one_without_its_document_that_the_order_service_knows_is_its_own_record(tmp_path: Path) -> None:
+    g = Rig(tmp_path, "10:58")
+    entry = entering(g)
+    p = g.r.plans[0]
+    p.sent_docs = {}
+    g.gw.statuses[entry] = it.IntentStatus(entry, "filled", 1, 1.5, protection=it.ProtectionView("resting"))
+    g.gw.positions = [it.HeldPosition(p.symbol, 1, "option", None, True, True, entry)]
+    _go(g, 1.5)
+    assert p.state == "open"
+
+
+def test_no_plan_on_disk_holds_the_document_of_an_entry_that_was_not_posted(tmp_path: Path, disk: Disk) -> None:
+    """An engine that starts from it could not tell it from one whose answer was lost."""
+    g = Rig(tmp_path, "10:58")
+    disk.full, disk.room = True, 1
+    with pytest.raises(OSError):
+        entering(g)
+    disk.full, disk.once = False, 1
+    assert _go(g, None) == 1
+    assert g.gw.sent == [] and g.r.store.load_all()[0].sent_docs == {}

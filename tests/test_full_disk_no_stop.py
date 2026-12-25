@@ -92,3 +92,31 @@ def test_a_trade_with_no_stop_is_closed_after_a_minute_as_on_a_good_disk(tmp_pat
     while p.state == "open":
         _go(g, 1.6)
     assert p.exit_reason == "protect-failed" and g.clock.t - start <= dt.timedelta(seconds=80)
+
+
+def test_a_stop_given_up_closes_the_trade_in_the_same_poll(tmp_path: Path, disk: Disk) -> None:
+    g, p = _healthy(tmp_path)
+    _stop(g, p, "given_up", False)
+    disk.full = True
+    assert _go(g, 1.6) == 1
+    assert (p.state, p.exit_reason) == ("exiting", "protect-failed")
+
+
+@pytest.mark.parametrize("state", ["resting", "none"])
+def test_a_stop_that_rests_again_is_no_error_to_the_book(tmp_path: Path, disk: Disk, state: str) -> None:
+    g, p = _healthy(tmp_path)
+    p.unprotected_since = g.clock.t.isoformat()
+    _stop(g, p, state, True)
+    p.filled_at = g.clock.t.isoformat()
+    disk.full = True
+    assert g.r.book.sync_open(p, True if state == "resting" else None, 1) is None
+    assert p.unprotected_since == "" and g.r.unsaved == {p.trade_id}
+
+
+def test_a_stop_that_could_not_be_saved_is_reported_though_the_next_save_works(tmp_path: Path, disk: Disk) -> None:
+    g, p = _healthy(tmp_path)
+    p.unprotected_since = g.clock.t.isoformat()
+    _stop(g, p, "missing", False)
+    disk.once = 1
+    assert _go(g, 1.6) == 1
+    assert g.gw.sent == [] and p.protect_sent == 0

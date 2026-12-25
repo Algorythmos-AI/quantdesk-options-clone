@@ -23,14 +23,16 @@ from tests.test_t3_m3_blind_exit import _healthy, _poll
 
 
 class Disk:
-    """The plan files' disk: full from the save after the next `room` ones, until `full` is False again."""
+    """The plan files' disk: full from the save after the next `room` ones, until `full` is False again. `once`: how many of
+    the next saves fail on a disk that is not full."""
 
     def __init__(self, mp: pytest.MonkeyPatch) -> None:
-        self.full, self.room, self.failed = False, 0, 0
+        self.full, self.room, self.failed, self.once = False, 0, 0, 0
         real = PlanStore.save
 
         def save(store: PlanStore, p: OptionPlan) -> None:
-            if self.full and self.room <= 0:
+            if (self.full and self.room <= 0) or self.once > 0:
+                self.once -= 1
                 self.failed += 1
                 raise OSError(28, "No space left on device")
             self.room -= 1
