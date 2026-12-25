@@ -13,7 +13,7 @@ from quantdesk_options_clone import intents as it
 from quantdesk_options_clone.runner import POSITIONS_READ_MAX_S
 from tests import scenario as sc
 from tests.test_entry_record_never_read import BAD, _rig
-from tests.test_session_end_flat import HELD, Job, not_flat_pages, one_check
+from tests.test_session_end_flat import HELD, Job, not_flat_pages, one_check, with_open_plan
 
 
 def _job(tmp: Path, mp: pytest.MonkeyPatch, how: str, held: bool) -> tuple[Job, str]:
@@ -81,3 +81,30 @@ def test_guard_another_position_still_rings(tmp_path: Path, monkeypatch: pytest.
     job.gw.positions = [HELD]
     one_check(job.run())
     assert not_flat_pages(job) == ["options-clone:not-flat-unplanned"]
+
+
+# ---- the day's last line never gives an unknown result as no loss
+
+
+@pytest.mark.parametrize("held", [False, True])
+@pytest.mark.parametrize("how", BAD)
+def test_the_session_end_names_the_entry_and_gives_no_result(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str, held: bool
+) -> None:
+    job, tid = _job(tmp_path, monkeypatch, how, held)
+    _, end = one_check(job.run())
+    assert end["flat_at_check"] is False and end["open"] == [tid]
+    assert end["result_unknown"] == [tid] and end["day"] is None and end["day_known"] == 0
+
+
+def test_a_trade_that_ended_without_a_price_gives_no_result(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    job = Job(tmp_path, monkeypatch)
+    tid = with_open_plan(job, tmp_path)
+    job.gw.positions = []  # sold, by an exit that no record of the engine's knows
+    _, end = one_check(job.run())
+    assert end["open"] == [] and end["result_unknown"] == [tid] and end["day"] is None
+
+
+def test_guard_a_day_without_a_trade_gives_its_result(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _, end = one_check(Job(tmp_path, monkeypatch).run())
+    assert end["day"] == 0 and end["day_known"] == 0 and end["result_unknown"] == []
