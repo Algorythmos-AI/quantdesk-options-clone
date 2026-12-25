@@ -538,6 +538,27 @@ def test_m3_after_a_slow_chain_read_the_greeks_are_modelled_on_the_polls_clock(
     assert clocks == [start] and g.clock.t == start + dt.timedelta(seconds=5)
 
 
+def test_m3_after_a_slow_state_read_the_greeks_are_modelled_on_the_polls_clock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As above with the slow read before the chain's own: not the clock at which the chain was asked either."""
+    start = sc.at("10:30", 2)
+    clocks: list[dt.datetime] = []
+    real = chain.with_model
+
+    def with_model(quotes: Sequence[chain.Quote], spot: float, now: dt.datetime) -> list[chain.Quote]:
+        clocks.append(now)
+        return real(quotes, spot, now)
+
+    def setup(g: Rig, begun: dt.datetime) -> None:
+        _slow_account(g, 30.0)
+        monkeypatch.setattr(chain, "with_model", with_model)
+
+    g, decided = _entry_poll(tmp_path, monkeypatch, start, 0.0, setup)
+    assert g.gw.kinds() == ["entry"], decided
+    assert clocks == [start] and g.clock.t == start + dt.timedelta(seconds=30)
+
+
 def test_t3_a_closed_trade_in_the_same_contract_does_not_keep_the_mark_new(tmp_path: Path) -> None:
     """Holds the mark being dropped for a new ACTIVE trade only, not for every plan of the day. A first trade has
     closed and a second is open in the same contract. Its mark stands still (the gateway reads it anew every poll) and

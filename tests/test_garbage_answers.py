@@ -44,6 +44,36 @@ def test_an_option_row_whose_name_is_no_contract_makes_the_state_unreadable(tmp_
     assert g.gw.kinds() == ["exit"] and p.exit_reason == "premium"
 
 
+def _held(**row: Any) -> it.HeldPosition:
+    (p,) = it.parse_state(_as_sent(_state_body(positions=[{**ROW, "symbol": "SPY", **row}]))).positions
+    return p
+
+
+@pytest.mark.parametrize("occ", ["", " ", 0, False, [], {}])
+def test_guard_only_a_null_occ_lets_a_stock_row_go_by_its_symbol(occ: Any) -> None:
+    assert _held(asset_class="stock", occ=None).symbol == "SPY"
+    with pytest.raises(it.GatewayError):
+        _held(asset_class="stock", occ=occ)
+
+
+def test_guard_a_stock_row_that_has_an_occ_goes_by_it() -> None:
+    assert _held(asset_class="stock", occ=sc.OCC).symbol == sc.OCC
+
+
+@pytest.mark.parametrize("asset_class", [None, "", "equity", "STOCK", 1])
+def test_guard_only_a_stock_row_goes_by_its_symbol(asset_class: Any) -> None:
+    for symbol in ("SPY", sc.OCC):  # not even by one that reads as a contract
+        with pytest.raises(it.GatewayError):
+            _held(asset_class=asset_class, symbol=symbol, occ=None)
+
+
+def test_guard_a_row_that_does_not_say_it_is_protected_is_not() -> None:
+    """Taken as protected, a missing stop would never be sent again."""
+    row = {k: v for k, v in ROW.items() if k != "protected_at_broker"}
+    (p,) = it.parse_state(_as_sent(_state_body(positions=[row]))).positions
+    assert p.protected is False and _held().protected is True
+
+
 # ---- 2 and 3: a number no float holds, an answer nested too deeply: the flatten goes out ------------------------------------
 def _served(content: bytes) -> md.HttpMarketData:
     feed = {md.FEED_HEADER: sorted(md.ALLOWED_FEEDS)[0]}
