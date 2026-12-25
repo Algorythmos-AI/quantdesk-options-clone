@@ -16,6 +16,7 @@ order path. Execution's published API (quantdesk-execution docs/engine-api.md) i
 from __future__ import annotations
 
 import datetime as dt
+import math
 import re
 import threading
 import time
@@ -612,26 +613,43 @@ def _mark(p: Mapping[str, Any]) -> tuple[float | None, dt.datetime | None]:
         return None, None
 
 
+def _qty(v: Any) -> int:
+    """A position's quantity: a finite whole number, or ValueError. `int()` alone reads text, a fraction and `true` as
+    a count, and raises OverflowError on an infinite one."""
+    if isinstance(v, int) and not isinstance(v, bool):
+        return v
+    if isinstance(v, float) and math.isfinite(v) and v == int(v):
+        return int(v)
+    raise ValueError("qty is not a finite whole number")
+
+
+def _position(p: Any) -> HeldPosition:
+    """One row of the state's positions, or ValueError when the row is not an object."""
+    if not isinstance(p, Mapping):
+        raise ValueError("a position row is not an object")
+    mark, mark_at = _mark(p)
+    return HeldPosition(
+        symbol=str(p.get("occ") or p["symbol"]),
+        qty=_qty(p["qty"]),
+        asset_class=str(p.get("asset_class", "option")),
+        mark=mark,
+        ours=True,
+        protected=bool(p.get("protected_at_broker", False)),
+        intent_id=str(p.get("intent_id", "")),
+        mark_at=mark_at,
+    )
+
+
 def parse_state(body: Mapping[str, Any]) -> AccountView:
-    """GET /v1/state/{engine}: the engine's own view, with its reconcile verdict and ledger check."""
+    """GET /v1/state/{engine}: the engine's own view, with its reconcile verdict and ledger check. A state that cannot
+    be read is a GatewayError and nothing else, whatever it holds: a position row that is not an object, a quantity
+    that is not a finite whole number, a number or a time too large to read."""
     try:
         as_of = dt.datetime.fromisoformat(str(body["as_of"]))
         if as_of.tzinfo is None:
             raise ValueError("naive as_of")
         rec = body["reconcile"]
-        positions = tuple(
-            HeldPosition(
-                symbol=str(p.get("occ") or p["symbol"]),
-                qty=int(p["qty"]),
-                asset_class=str(p.get("asset_class", "option")),
-                mark=_mark(p)[0],
-                ours=True,
-                protected=bool(p.get("protected_at_broker", False)),
-                intent_id=str(p.get("intent_id", "")),
-                mark_at=_mark(p)[1],
-            )
-            for p in body["positions"]
-        )
+        positions = tuple(_position(p) for p in body["positions"])
         return AccountView(
             as_of=as_of.astimezone(ET),
             armed=bool(body["armed"]),
@@ -643,7 +661,7 @@ def parse_state(body: Mapping[str, Any]) -> AccountView:
             entries_off_codes=tuple(str(c) for c in body.get("entries_off_codes", [])),
             kill_unreadable=bool(body.get("kill_unreadable", False)),
         )
-    except (KeyError, TypeError, ValueError) as e:
+    except (KeyError, TypeError, ValueError, OverflowError) as e:
         raise GatewayError("engine state unreadable") from e
 
 
