@@ -318,6 +318,18 @@ class Runner:
     def flatten_for(self, p: OptionPlan) -> dt.datetime:
         return decide.flatten_at(self.ck, self.expiry_day(p.symbol))
 
+    def day_at_end(self) -> float:
+        """Today's dollars for the session's last line: `pnl_view`'s, but a trade that could not be booked (`waits`) counts at
+        its stop, or at its last bid when that was lower."""
+        day = self.pnl_view()[0]
+        for p in self.plans:
+            if self.waits(p) and p.fill is not None:
+                bid = self.last_bid.get(p.trade_id)
+                stop = p.fill * (1 - float(self.cfg["exits"]["premium_stop_pct"]) / 100)
+                day += ((stop if bid is None else min(bid, stop)) - p.fill) * 100 - self.fee
+                day -= 0.0 if bid is None else (bid - p.fill) * 100 - self.fee  # what `pnl_view` counted it at
+        return day
+
     def pnl_view(self) -> tuple[float, float, float]:
         """(today's dollars incl. the open trade's mark, this week's, the distance from the high-water mark)."""
         closed = sorted(
@@ -438,7 +450,7 @@ class Runner:
         `off["gateway"]` set and the failure kept for `retry_arm`, when the gateway cannot be reached."""
         try:
             self.acct = self.gateway.account()
-            self.book.reconcile_plans(self.plans)
+            self.book.reconcile_plans(self.plans, self.held_qty)
             self.observe_skew(force=True)
         except (GatewayError, DataError) as e:
             self.off["gateway"] = "gateway unreachable at arm"
@@ -907,7 +919,8 @@ class Runner:
         if now >= self.ck.verify_flat and not self.verified:
             self.verify(now, may_wait=True)
         if now >= self.ck.critical:
-            held = [p for p in self.plans if p.state in ("open", "exiting")]
+            # not one the account no longer holds: there is nothing to close by hand (`not_flat_page` names it)
+            held = [p for p in self.plans if p.state in ("open", "exiting") and not self.waits(p)]
             if held:
                 self.critical(f"{pg.count(len(held))} position still open at {pg.hhmm(self.ck.critical)}")
         if faults:
@@ -1091,11 +1104,15 @@ class Runner:
                 elif p.state in ("cancelled", "rejected"):
                     self.write("entry_unfilled", trade_id=p.trade_id, state=p.state)
                 return
-            failed = self.book.sync_open(p, self.position_protected(p))
+            failed = self.book.sync_open(p, self.position_protected(p), self.held_qty(p))
             if p.state == "closed":
                 self.finish(p)
                 return
             if p.fill is None:
+                return
+            if self.waits(p):
+                if p.exit_ids:  # its own exit may have sold it: that record says so
+                    self.exit(p, p.exit_reason or "retry", now, None)
                 return
             bid, age = self.bid(p, now)
             if bid is not None:
@@ -1137,9 +1154,17 @@ class Runner:
                     "record-unreadable",
                     p,
                     "Options clone: an order record cannot be read",
-                    "The order service's record of an order of one trade cannot be read. The trade's exits still go out, unless it is the record of an exit already sent. The plan file names the trade.",
+                    "The order service's record of an order of one trade cannot be read. The trade's exits still go out, unless it is the record of an exit already sent, or the account holds none of the contract. The plan file names the trade.",
                     4,
                 )
+
+    def held_qty(self, p: OptionPlan) -> int | None:
+        """What the account holds of the plan's contract; None when it was not read."""
+        return None if self.acct is None else sum(x.qty for x in self.acct.positions if x.symbol == p.symbol)
+
+    def waits(self, p: OptionPlan) -> bool:
+        """An open trade that is over by the account's word, and whose record cannot be read whole (`IntentBook.waits`)."""
+        return p.state in ("open", "exiting") and self.book.waits(p, self.held_qty(p))
 
     def position_protected(self, p: OptionPlan) -> bool | None:
         """`protected_at_broker` of the engine's own position in the contract; None when the account was not read or
@@ -1252,11 +1277,8 @@ class Runner:
             return
         self.exit_held.discard(p.trade_id)
         ref = bid if bid is not None else self.last_ref.get(p.trade_id) or (self.mark_seen.get(p.symbol) or (None,))[0]
-        held = None
-        if self.acct is not None:
-            held = sum(x.qty for x in self.acct.positions if x.symbol == p.symbol)
         blind = bid is None or reason == "blind"  # no bid, or one older than `feeds.blind_exit_s`: the wider collar
-        done = self.book.exit_now(p, reason, ref, held, self.expiry_day(p.symbol), blind=blind)
+        done = self.book.exit_now(p, reason, ref, self.held_qty(p), self.expiry_day(p.symbol), blind=blind)
         tries = len(p.exit_ids)
         if done:
             self.finish(p)
@@ -1386,12 +1408,31 @@ class Runner:
         """The flat check's page: `own` trades of the engine still open, or an account not shown to be flat."""
         if own:
             then = "the session has ended, see the options clone runbook" if ended else "retrying"
-            self.page("not-flat", "Options clone: not flat", f"{pg.count(own)} open at {pg.hhmm(now)}; {then}.", 5)
+            gone = self.not_booked()
+            named = f" The account holds none of {gone}, and an order record of it cannot be read." if gone else ""
+            self.page(
+                "not-flat", "Options clone: not flat", f"{pg.count(own)} open at {pg.hhmm(now)}; {then}.{named}", 5
+            )
         elif not flat:
             self.page(
                 "not-flat-unplanned",
                 "Options clone: not flat, positions no plan holds",
                 f"Positions in the account at {pg.hhmm(now)} that no loaded plan holds: {pg.count(unplanned)}, or the account could not be read, or was last read from the broker too long ago. See the options clone runbook.",
+                5,
+            )
+
+    def not_booked(self) -> str:
+        """The trades that wait for a record (`waits`), as a page names them; "" for none."""
+        return ", ".join(f"trade {trade_key(p.trade_id)}" for p in self.plans if self.waits(p))
+
+    def not_booked_page(self) -> None:
+        """At the session's end: a trade that is over and could not be booked is never silently no loss."""
+        gone = self.not_booked()
+        if gone:
+            self.page(
+                "not-booked",
+                "Options clone: a trade has ended and is not booked",
+                f"The account holds none of {gone}, and an order record of it cannot be read. It stays open in the books, and no entry is made, until it can. Its result is not known; the day's figure counts its stop. See the options clone runbook.",
                 5,
             )
 

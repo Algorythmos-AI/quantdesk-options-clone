@@ -133,11 +133,12 @@ def test_an_exit_refused_because_the_trade_is_gone_waits_too(tmp_path: Path) -> 
     g, p = _healthy(tmp_path)
     record = Record(g.gw, p.entry_id, OVER, legs=None)
     _go(g, 1)
-    assert g.gw.kinds() == ["exit"]
+    before = g.gw.kinds()
+    assert before[-1] == "exit"  # the account shows the lot: the exit goes, as ever
     Record(g.gw, p.exit_ids[0], {**OVER, "kind": "exit", "status": "refused", "codes": ["NO_TRADE"], "legs": []})
     g.gw.positions = []
     _go(g, 12)
-    _waits(g, p, ["exit"])
+    _waits(g, p, before)
     record.mended()
     _go(g, 1)
     _booked(g, p)
@@ -196,12 +197,14 @@ def test_unread_to_the_end_it_stays_open_and_is_named_at_1520_and_at_the_end(
     monkeypatch.setattr(job, "tick", tick)
     check, end = one_check(job.run())
     assert check["flat"] is False and check["own_open"] == [p.symbol]
-    assert end["open"] == [p.trade_id] and end["day"] <= LOST + 5  # its stop is 25% under the fill: never "no loss"
+    assert end["open"] == [p.trade_id] and end["day"] <= -0.25 * 150  # at its stop, 25% under the fill: never "no loss"
     name = runner.trade_key(p.trade_id)
     said = {k: m for k, _, m, _ in job.pages.texts}
     (first,) = [k for k in said if "not-flat" in k]
     (last,) = [k for k in said if "not-booked" in k]
-    assert at[first] == "15:20" and last not in at  # raised after the last poll
+    seen = {k.replace(":", "-"): t for k, t in at.items()}
+    assert [t for k, t in seen.items() if k.startswith("options-clone-not-flat")] == ["15:20"]
+    assert not [k for k in seen if "not-booked" in k]  # raised after the last poll
     for k in (first, last):
         assert name in said[k] and sanitise.scrub(said[k]) == said[k]
     assert not [k for k in said if "flatten-required" in k]  # nothing is there to be sold by hand

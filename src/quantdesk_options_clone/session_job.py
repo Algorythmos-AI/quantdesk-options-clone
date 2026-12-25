@@ -300,11 +300,14 @@ def run(
                     journal.write(
                         "page_error", key="verify-flat-error", error=f"{lost.__class__.__name__}: {str(lost)[:160]}"
                     )
-        day_pnl, _, _ = r.pnl_view()
+        try:
+            r.not_booked_page()
+        except Exception as lost:
+            journal.write("page_error", key="not-booked", error=f"{lost.__class__.__name__}: {str(lost)[:160]}")
         journal.write(
             "session_end",
             trades=sum(p.fill is not None for p in r.today()),
-            day=round(day_pnl, 2),
+            day=round(r.day_at_end(), 2),
             open=[p.trade_id for p in r.plans if p.active],
             flat_at_check=r.flat,  # the account's word at the flat check, not now; None: no check completed
         )

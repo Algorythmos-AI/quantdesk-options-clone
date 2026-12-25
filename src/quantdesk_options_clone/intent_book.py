@@ -59,6 +59,7 @@ class IntentBook:
         self.sent = 0
         self.refused: dict[str, Any] | None = None  # why the last entry was refused before it left (the decision log)
         self.unreadable: set[str] = set()  # trades with an intent record that came and could not be read: paged
+        self.in_part: set[str] = set()  # those of which a record could not be read whole when it was last asked for
         self.unknown: set[str] = set()  # intents whose send outcome is unknown: resolved by id before anything else
 
     # ---- plumbing ----------------------------------------------------------------------------
@@ -72,7 +73,14 @@ class IntentBook:
             return self.g.status(intent_id)
         except it.RecordUnreadable:
             self.unreadable.add(p.trade_id)
+            self.in_part.add(p.trade_id)
             raise
+
+    def waits(self, p: OptionPlan, held_qty: int | None) -> bool:
+        """Whether the trade is over by the account's word (read, and none of the contract in it) while a record of it could not
+        be read whole. How it ended is in that record: until one can be read nothing is sent and nothing is booked, for the
+        lot was not taken by hand, and its loss must not go missing."""
+        return held_qty == 0 and p.trade_id in self.in_part
 
     def _read_part(self, p: OptionPlan, intent_id: str, instead: it.IntentStatus | None) -> it.IntentStatus:
         """`_read` of an entry or a protect intent: what a record that cannot be read still says, or `instead` when it says
@@ -238,11 +246,13 @@ class IntentBook:
         return True
 
     # ---- protection --------------------------------------------------------------------------
-    def sync_open(self, p: OptionPlan, protected: bool | None = None) -> str | None:
+    def sync_open(self, p: OptionPlan, protected: bool | None = None, held_qty: int | None = None) -> str | None:
         """Read the trade's stop. A stop that filled closes the trade. A stop that is missing is sent again as a
         protect intent (#716). Returns 'protect-failed' when it cannot be rested any more, or when the account has
         reported the position unprotected for `PROTECT_UNPROTECTED_MAX_S` whatever the protect answers said, so the
-        runner closes the position; None otherwise. `protected`: the account's `protected_at_broker` for the position."""
+        runner closes the position; None otherwise. `protected`: the account's `protected_at_broker` for the position;
+        `held_qty`: what it holds of the contract, None when it was not read (`waits`)."""
+        self.in_part.discard(p.trade_id)
         if p.state not in ("open", "exiting") or not p.entry_id or p.fill is None:
             return None
         # with nothing to be read in the record, the account's own word on the stop (`protected`, below) stands alone
@@ -297,7 +307,7 @@ class IntentBook:
                 or (ps.state == "rejected" and any(c in it.STOP_ALREADY_THERE for c in ps.codes))
             ):
                 return None  # the re-sent stop is resting (or on its way, or already stands): not missing
-        if p.state != "open":
+        if p.state != "open" or self.waits(p, held_qty):
             return None
         since_protect = (now - _t(p.protect_sent_at)).total_seconds() if p.protect_sent_at else None
         if since_protect is not None and since_protect <= PROTECT_GRACE_S:
@@ -372,6 +382,8 @@ class IntentBook:
         again next poll. `reference`: the bid the limit is priced on, or the last known price when there is none (then `blind` widens the collar)."""
         if p.state not in ("open", "exiting"):
             return p.state in DONE
+        if self.waits(p, held_qty) and not p.exit_ids:
+            return False
         now = self.now()
         if p.state == "open":
             p.state, p.exit_reason = "exiting", reason
@@ -405,6 +417,8 @@ class IntentBook:
                     self._resend(p, last)  # a passing refusal is run again when the same exit is re-posted
                     return False
                 if "NO_TRADE" in s.codes and held_qty == 0:
+                    if self.waits(p, held_qty):
+                        return False
                     p.state = "unresolved"  # the gateway has no trade and the account holds nothing of it
                     self.note(p, "lot-taken-by-hand", {"account": held_qty, "own": p.own_qty})
                     return True
@@ -428,6 +442,8 @@ class IntentBook:
             p.state = "closed"
             self.store.save(p)
             return True
+        if self.waits(p, held_qty):
+            return False
         if held_qty is not None and held_qty < p.own_qty:
             p.state = "unresolved"
             self.note(p, "lot-taken-by-hand", {"account": held_qty, "own": p.own_qty})
@@ -468,14 +484,15 @@ class IntentBook:
         base = float(self.ex["blind_collar_pct" if blind else "collar_pct"])
         return min(base * (1 + attempt), 50.0)
 
-    def reconcile_plans(self, plans: list[OptionPlan]) -> list[str]:
-        """After a restart: resolve every active plan's intents by id (read-only). Returns the trade ids still pending."""
+    def reconcile_plans(self, plans: list[OptionPlan], held: Callable[[OptionPlan], int | None]) -> list[str]:
+        """After a restart: resolve every active plan's intents by id (read-only). Returns the trade ids still pending. `held`:
+        what the account holds of a plan's contract."""
         pending: list[str] = []
         for p in plans:
             if p.state == "entering":
                 self.sync_entry(p)
             if p.state in ("open", "exiting"):
-                self.sync_open(p)
+                self.sync_open(p, held_qty=held(p))
             if p.active:
                 pending.append(p.trade_id)
         return pending
