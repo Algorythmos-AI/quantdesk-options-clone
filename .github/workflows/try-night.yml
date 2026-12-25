@@ -80,7 +80,7 @@ jobs:
         env:
           FILE: ${{ matrix.file }}
           SELECT: ${{ matrix.select }}
-        run: ../.venv/bin/python -m pytest -rA --durations=0 --junitxml=../night.xml "$FILE" -k "$SELECT"
+        run: ../.venv/bin/python -m pytest -rA --durations=0 -o junit_family=xunit1 --junitxml=../night.xml "$FILE" -k "$SELECT"
       - name: No test skipped, and the expected number ran
         if: always()
         env:
