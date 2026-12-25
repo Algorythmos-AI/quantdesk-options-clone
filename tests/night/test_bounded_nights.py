@@ -284,6 +284,7 @@ BUSY: dict[str, tuple[list[tuple[str, float, float]], float | None, str]] = {
     "gone 300 s, exits": ([("gone", 10, 300)], 20.0, "11:00"),
     "slow 1.5 s, exits": ([("slow", 0, 1.5)], 20.0, "11:00"),
     "one poll back, exits": ([("gone", 10, 50), ("gone", 63, 300)], 20.0, "11:00"),
+    "no outage over 14:45": ([], None, "14:43"),
     "frozen 90 s over 14:45": ([("frozen", 30, 90)], None, "14:43"),
     "gone 300 s over 14:45": ([("gone", 30, 300)], None, "14:43"),
 }
@@ -315,6 +316,7 @@ def test_several_trades_through_a_lost_database(
     seen = {
         "night": f"{name}, {trades} trades, " + ("sells fill" if fills else "sells do not fill"),
         "orders": {k: kinds.count(k) for k in sorted(set(kinds))},
+        "sells_by_trade": {s: sum(w == "sell limit" and x == s for _, w, x in n.orders) for s in n.occ},
         "first_orders": n.orders[:24],
         "first_sell_s": next((a for a, w, _ in n.orders if w == "sell limit"), None),
         "neither_stop_nor_sell_s": n.worst,
