@@ -148,7 +148,6 @@ class Runner:
     last_bid: dict[str, float] = field(default_factory=dict)
     last_ref: dict[str, float] = field(default_factory=dict)
     paged_exit: set[str] = field(default_factory=set)
-    closed_at_arm: set[str] = field(default_factory=set)  # the trades that the reconcile of this arm found closed
     cooled: set[str] = field(default_factory=set)  # closed trades whose loss was looked at for the name's cooldown
     verified: bool = False
     steady: Callable[[], float] = time.monotonic  # seconds that passed: no setting of the wall clock moves it
@@ -283,11 +282,12 @@ class Runner:
         """After arm, and again once a gateway that was down at arm is back: today's entry and exit pages that were never
         raised (the engine stopped between a fill or a close and its page, or the fill or close was found by the restart's
         reconcile, which never pages), each once. A page whose journal row exists is never raised again, so a second
-        restart sends nothing. A trade of an earlier day that closed today (this reconcile found it) gets its journal row and its
-        exit page the same way. A journal that cannot be read sends nothing. Never raises; a fault in one plan is logged
-        under its trade id and the next plan is still caught up."""
+        restart sends nothing. For a trade of an earlier day the journal decides: one whose `trade_closed` row was written
+        today and that has no exit page row gets that page. A journal that cannot be read sends nothing. Never raises; a
+        fault in one plan is logged under its trade id and the next plan is still caught up."""
         try:
             keys = self.journal.page_keys()
+            rows = self.journal.booked_trades(self.day, NEW_YORK)
         except Exception as e:  # a catch-up must never cost the session its arm or a poll
             self.write("page_catch_up_fault", error=e.__class__.__name__)
             return
@@ -296,25 +296,21 @@ class Runner:
             return
         self.raised |= keys
         for p in self.plans:
-            if p.date != self.session and p.trade_id not in self.closed_at_arm and not self.closed_today(p):
-                continue
+            today = p.date == self.session
             try:
-                if p.fill is not None and p.date == self.session:
+                if p.fill is not None and today:
                     self.entry_page(p, late=True)
                 if p.state in ("closed", "unresolved"):
+                    booked = p.trade_id in self.journaled
                     if not p.recorded and book(p, self.journaled, self.write, self.fee):  # as `finish`: record first
+                        if not booked:
+                            rows.add(p.trade_id)  # its row is of now
                         p.recorded = True
                         self.store.save(p)
-                    if p.recorded:
+                    if p.recorded and (today or p.trade_id in rows):
                         self.exit_page(p, late=True)
             except Exception as e:
                 self.write("page_catch_up_fault", trade_id=p.trade_id, error=e.__class__.__name__)
-
-    def closed_today(self, p: OptionPlan) -> bool:
-        try:
-            return p.state == "closed" and dt.datetime.fromisoformat(p.exit_at).astimezone(NEW_YORK).date() == self.day
-        except ValueError:  # no time of its close that can be read
-            return False
 
     def decision(self, rec: dict[str, Any]) -> None:
         p = self.state / "decisions" / f"{self.session}.jsonl"
@@ -471,13 +467,9 @@ class Runner:
     def connect_at_arm(self) -> bool:
         """Read the account from the gateway, resolve the loaded plans by id, and check the clock. False, with
         `off["gateway"]` set and the failure kept for `retry_arm`, when the gateway cannot be reached."""
-        active = [p for p in self.plans if p.active]
         try:
             self.acct = self.ask_account()
-            try:
-                self.book.reconcile_plans(self.plans)
-            finally:  # also those it closed before one it could not read
-                self.closed_at_arm |= {p.trade_id for p in active if p.state == "closed"}
+            self.book.reconcile_plans(self.plans)
             self.observe_skew(force=True)
         except (GatewayError, DataError) as e:
             self.off["gateway"] = "gateway unreachable at arm"

@@ -118,7 +118,7 @@ Not decision fields. Where QD-DEC-0001 registers the behaviour as a decision cha
    time of the fill or close (HH:MM ET), and goes under the original's key, so the api's once-per-day rule suppresses it
    if the original did go out. Older than this change: a close the reconcile at arm finds gets no `lot-taken-by-hand`
    page when unresolved and no name cooldown from `finish`. A prior day's plan the reconcile closes is booked and paged at
-   that arm, once.
+   that arm, once: an exit page is owed for each `trade_closed` row of today that has no exit page row.
 5c. **A lot taken by hand** is booked as that only on two short lists of positions in a row, each a new read of the
    broker; the paper desk does it on one (`docs/gateway-contract.md`).
 5a. **Clock skew**: `feeds.max_skew_s` (2) was configured and never read. Local clock against the broker's (market-data
