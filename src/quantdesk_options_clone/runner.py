@@ -1184,7 +1184,9 @@ class Runner:
                     4,
                 )
 
-        if lost is not None:  # the exit rules have had their turn; the poll still counts as failed, so it makes no entry
+        if (
+            lost is not None
+        ):  # the exit rules have had their turn; the poll still counts as failed, so it makes no entry
             raise lost
 
     def save_marks(self, p: OptionPlan) -> OSError | None:

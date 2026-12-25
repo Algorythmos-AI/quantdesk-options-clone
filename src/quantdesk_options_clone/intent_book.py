@@ -410,10 +410,12 @@ class IntentBook:
             p.unprotected_since = now.isoformat()
             self.store.save(p)
         elif (now - _t(p.unprotected_since)).total_seconds() >= PROTECT_UNPROTECTED_MAX_S:
-            self.note(p, "protect-unprotected", int((now - _t(p.unprotected_since)).total_seconds()))
+            with contextlib.suppress(OSError):  # no stop rests: a disk that takes no write must not hold back the exit
+                self.note(p, "protect-unprotected", int((now - _t(p.unprotected_since)).total_seconds()))
             return "protect-failed"
         if pr.state == "given_up" or p.protect_sent >= int(self.ex["protect_max_rerest"]):
-            self.note(p, "protect-given-up", p.protect_sent)
+            with contextlib.suppress(OSError):
+                self.note(p, "protect-given-up", p.protect_sent)
             return "protect-failed"
         return self._protect(p)
 
