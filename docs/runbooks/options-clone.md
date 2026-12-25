@@ -7,8 +7,8 @@
 - **Disk full** (page `trade-error-<trade>`, and `manage_error` lines with an `OSError`): free space at once. Exits
   go on, with a bid for the contract or without one, by the same rules. The best and the worst bid and the breakeven mark are
   kept in memory and saved at the next poll that can. The engine saves an exit before it sends it, so one whose save failed
-  is not sent in that poll; a later poll posts it though it could not be saved, on purpose (as a rule the third poll from the
-  one that decided it), always under one id, and the order service works one sell of a trade at a time. Until then the stop at
+  is not sent in that poll; a later poll posts it though it could not be saved, on purpose (as a rule the second poll after
+  the one that decided it), always under one id, and the order service works one sell of a trade at a time. Until then the stop at
   the broker is the protection. A stop that is missing there is not sent again while the disk is full: the trade is closed
   instead, once its tries are used up. No entry goes out while a save fails, nor is one whose outcome is unknown posted again;
   three failed polls in a row keep entries off for the rest of the session (page `loop-error`).
@@ -16,7 +16,9 @@
 - **Restart while the disk is full**: free space first. What was only in memory is lost, and the trade goes on from its last
   saved plan: a breakeven mark that could not be saved is gone, so its stop level is the first one again (`premium_stop_pct`
   under the fill) until a bid reaches `breakeven_after_pct` once more. The stop at the broker and every other exit are as
-  before. The engine does not know of an exit it could not save: if that one sold, the lot is booked as taken by hand.
+  before. The engine does not know of an exit it could not save: if that one sold, the lot is booked as taken by hand; if
+  it did not, the engine sends an exit of its own under a new id, and the order service, which works one sell of a trade at a
+  time, is what keeps the two from selling twice.
 - **Chain broken**: the journal or the gateway's ledger fails verification. Entries stay off for the day; the owner looks
   at the break before the next arming.
 - **Latch**: `reset-latch day|week|drawdown "<reason>"` after the close, owner only; refused while a session runs.
