@@ -1126,19 +1126,25 @@ class Runner:
         lost: OSError | None = None
         try:
             if p.state == "entering":
-                self.book.sync_entry(p)
-                if p.state == "entering" and now >= self.entry_deadline(p) + dt.timedelta(seconds=30):
-                    if self.book.entry_overrun(p):
-                        self.page(
-                            "entry-overrun",
-                            "Options clone: an entry is still working",
-                            "Past its time to live; entries stay off until it ends.",
-                            4,
-                        )
+                try:
+                    self.book.sync_entry(p)
+                    if p.state == "entering" and now >= self.entry_deadline(p) + dt.timedelta(seconds=30):
+                        if self.book.entry_overrun(p):
+                            self.page(
+                                "entry-overrun",
+                                "Options clone: an entry is still working",
+                                "Past its time to live; entries stay off until it ends.",
+                                4,
+                            )
+                except OSError as e:  # what it found stands, and what follows from it is done once, here
+                    lost = e
+                    self.unsaved.add(p.trade_id)
                 if p.state == "open":
                     self.on_fill(p)
                 elif p.state in ("cancelled", "rejected"):
                     self.write("entry_unfilled", trade_id=p.trade_id, state=p.state)
+                if lost is not None:
+                    raise lost
                 return
             try:
                 failed = self.book.sync_open(p, self.position_protected(p), self.held_qty(p))
@@ -1393,7 +1399,7 @@ class Runner:
         unrecorded = len(p.exit_pending_codes)  # re-posts the gateway refused without a record: a configuration fault
         if p.trade_id not in self.paged_exit and (tries >= 3 or waited >= EXIT_STUCK_S or unrecorded >= 3):
             self.paged_exit.add(p.trade_id)
-            self.book.note(p, "exit-failed-paged")
+            self.book.tell(p, "exit-failed-paged")
             title = "Options clone: an exit has not filled"
             self.raw_fire(  # per trade (its id, never the contract): two stuck exits page twice
                 f"{KEY_PREFIX}exit-failed-{trade_key(p.trade_id)}",

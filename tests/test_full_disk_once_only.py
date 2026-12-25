@@ -35,7 +35,9 @@ def test_a_fill_found_on_a_full_disk(tmp_path: Path, disk: Disk, over: bool) -> 
     assert _rows(g, "filled") == 1 and len([k for k in g.pages.keys() if ":entry-2026" in k]) == 1
     assert p.exit_reason == ("operational" if over else "") and ("fill-over-cap" in g.r.off) is over
     _go(g, price, 3)
-    assert g.gw.kinds()[1:] == (["flatten"] if over else [])
+    exits = g.gw.sent[1:]
+    assert {d["kind"] for d in exits} == ({"flatten"} if over else set())
+    assert {d["intent_id"] for d in exits} == set(p.exit_ids) and len(p.exit_ids) == over
     disk.full = False
     _go(g, price, 2)
     assert _rows(g, "filled") == 1 and len([k for k in g.pages.keys() if ":entry-2026" in k]) == 1
