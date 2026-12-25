@@ -32,7 +32,7 @@ from quantdesk_options_clone import chain, clone_names, decide, regime, session,
 from quantdesk_options_clone import levels as lv
 from quantdesk_options_clone.apiclient import Api
 from quantdesk_options_clone.halt import HaltState
-from quantdesk_options_clone.intent_book import IntentBook
+from quantdesk_options_clone.intent_book import DEADLINE_PASSED, IntentBook
 from quantdesk_options_clone.intents import AccountView, Gateway, GatewayError
 from quantdesk_options_clone.intraday import daily_raw
 from quantdesk_options_clone.journal import Journal
@@ -1871,6 +1871,20 @@ class Runner:
             self.book.enter(p, self.entry_deadline(p), now)
         finally:
             self.sending = ""
+        late = self.book.refused is not None and self.book.refused["code"] == DEADLINE_PASSED
+        if late:
+            self.write("entry_not_sent", trade_id=p.trade_id, code=DEADLINE_PASSED)
+        else:
+            self.write_entry_sent(p, q.bid, age)
+        if p.state == "rejected" and self.book.refused is not None:  # the guard or the gateway said no
+            why = dict(self.book.refused)
+            by, code = why.pop("by"), why.pop("code")
+            out.one.update({"reason": code if by == "gateway" else f"guard-{code}", "failed": [by], "why": why})
+            rec["action"] = "entry-refused"
+        if p.state == "open":
+            self.on_fill(p)
+
+    def write_entry_sent(self, p: OptionPlan, bid: float | None, age: float | None) -> None:
         self.write(
             "entry_sent",
             trade_id=p.trade_id,
@@ -1881,18 +1895,11 @@ class Runner:
             limit=p.limit,
             stop=p.stop_price,
             quoted_ask=p.quoted_ask,
-            quoted_bid=q.bid,
+            quoted_bid=bid,
             quote_age_s=age,
             state=p.state,
             intent=p.entry_id,
         )
-        if p.state == "rejected" and self.book.refused is not None:  # the guard or the gateway said no
-            why = dict(self.book.refused)
-            by, code = why.pop("by"), why.pop("code")
-            out.one.update({"reason": code if by == "gateway" else f"guard-{code}", "failed": [by], "why": why})
-            rec["action"] = "entry-refused"
-        if p.state == "open":
-            self.on_fill(p)
 
     # ---- the session -------------------------------------------------------------------------
     def done(self) -> bool:

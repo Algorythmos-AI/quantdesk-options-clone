@@ -35,6 +35,7 @@ PROTECT_GRACE_S: Final = 15.0  # after a fill the gateway needs this long to res
 # A position the account reports unprotected for this long, while every protect intent is answered "the stop stands"
 # (`already_protected`, STOP_NOT_RAISED), is closed: the gateway's word and the broker's disagree, and the trade has no stop.
 PROTECT_UNPROTECTED_MAX_S: Final = 60.0
+DEADLINE_PASSED: Final = "deadline-passed"  # an entry whose deadline came before it could be posted
 FORCED_REASONS: Final = ("flatten", "protect-failed", "operational", "day-loss")
 
 
@@ -263,30 +264,57 @@ class IntentBook:
             self.refused = {"by": "guard", "code": code, "limit": p.limit, "stop": p.stop_price}
             self.note(p, "entry-refused", code)
             return
-        doc = it.entry_intent(
-            account_ref=self.account_ref,
-            session=self.session,
-            root=p.root,
-            occ=p.symbol,
-            setup=p.setup,
-            qty=qty,
-            limit=p.limit,
-            stop=p.stop_price,
-            ask=p.quoted_ask or p.limit,
-            ttl_s=max(1, int((deadline - now).total_seconds())),
-            decided=decided,
-            now=now,
-        )
-        p.entry_id = str(doc["intent_id"])
-        p.entry_sent_at = now.isoformat()
-        p.state = "entering"
-        self.unposted.add(p.entry_id)
-        self.store.save(p)
-        ack = self._post(p, doc)
+        while True:  # until the document on the disk gives no more time than is left: its save may have been slow
+            now = self.now()
+            left = (deadline - now).total_seconds()
+            if left < 1:
+                self._past_deadline(p)
+                return
+            if p.entry_id and int(p.sent_docs[p.entry_id]["order"]["ttl_s"]) <= left:
+                break
+            self._unmake_entry(p)
+            doc = it.entry_intent(
+                account_ref=self.account_ref,
+                session=self.session,
+                root=p.root,
+                occ=p.symbol,
+                setup=p.setup,
+                qty=qty,
+                limit=p.limit,
+                stop=p.stop_price,
+                ask=p.quoted_ask or p.limit,
+                ttl_s=int(left),
+                decided=decided,
+                now=now,
+            )
+            p.entry_id = str(doc["intent_id"])
+            p.entry_sent_at = now.isoformat()
+            p.state = "entering"
+            self.unposted.add(p.entry_id)
+            self.store.save(p)
+            self._keep(p, doc)
+            self.store.save(p)
+        ack = self._post(p, p.sent_docs[p.entry_id], kept=True)
         if ack is not None and ack.refused:
             p.state = "rejected"
             self.refused = {"by": "gateway", "code": ack.code or "refused"}
             self.note(p, "entry-refused", ack.code)
+
+    def _unmake_entry(self, p: OptionPlan) -> None:
+        """Take back an entry intent that was made and never posted: nothing of it counts."""
+        if p.entry_id:
+            p.sent_docs.pop(p.entry_id)
+            self.unposted.discard(p.entry_id)
+            p.entry_id = p.entry_sent_at = ""
+            p.seq -= 1
+
+    def _past_deadline(self, p: OptionPlan) -> None:
+        """The entry's deadline came before it could be posted: the order service counts the time to live from its own
+        receipt, so a buy sent now would work past it. Nothing is sent."""
+        self._unmake_entry(p)
+        p.state = "rejected"
+        self.refused = {"by": "guard", "code": DEADLINE_PASSED}
+        self.note(p, "entry-refused", DEADLINE_PASSED)
 
     def _filled(self, p: OptionPlan, s: it.IntentStatus) -> None:
         if p.fill is None and s.filled_qty > 0 and s.avg_fill_price is not None:
