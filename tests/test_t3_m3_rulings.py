@@ -5,6 +5,7 @@ broker's mark, aged by the newer; the trade is sold blind once that age passes `
 here. What these tests hold:
 
 1. A quote stamped ahead of the poll's clock is as old as it was when its own read was asked, never newer.
+2. A mark timed ahead of the moment its state read was answered is no mark.
 
 The tests named `guard_` pass without the change they stand beside; those named `pin_` hold a limit left as it is.
 """
@@ -18,12 +19,21 @@ from typing import Any
 
 import pytest
 
+from quantdesk_options_clone import intents as it
 from quantdesk_options_clone.halt import HaltState
 from quantdesk_options_clone.runner import Name
 from tests import doubles as d
 from tests import scenario as sc
 from tests.rig import Rig
-from tests.test_t3_m3_blind_exit import HEALTHY, _entry_poll, _healthy, _poll, _slow_account
+from tests.test_t3_m3_blind_exit import (
+    HEALTHY,
+    _entry_poll,
+    _healthy,
+    _poll,
+    _raises,
+    _slow_account,
+    _sold_blind_at_once,
+)
 
 US = dt.timedelta(microseconds=1)
 Stamp = Callable[[dt.datetime, dt.datetime, dt.datetime], dt.datetime]  # from the poll's start, the ask and the answer
@@ -182,3 +192,113 @@ def test_guard_m3_a_slow_state_read_does_not_bring_the_flatten_forward(tmp_path:
     assert g.gw.sent == [] and p.state == "open"
     _poll(g)
     assert g.gw.kinds() == ["flatten"]
+
+
+# ---- 2: a mark timed ahead of the moment its state read was answered is no mark -----------------------------------------
+MarkTime = Callable[[dt.datetime, dt.datetime], dt.datetime]  # from the moment the state was asked and its answer
+
+
+class State:
+    """The order service's engine state (`engine_state@1`) as its gateway builds it, read through `parse_state`: each
+    position row carries `broker_mark` (a number, or null) and `broker_mark_at` (when the gateway's read of the broker
+    came back, in UTC; null with a null price), and `as_of` is the time of the answer."""
+
+    def __init__(self, g: Rig, mark: float | None = None) -> None:
+        self.mark = mark
+        self.read_s = 0.0  # how long the engine waits for the answer
+        self.mark_at: MarkTime = lambda asked, answered: answered
+        self.rows: Callable[[list[dict[str, Any]]], Any] = lambda rows: rows
+        real = g.gw.account
+
+        def account() -> it.AccountView:
+            asked = g.clock.t
+            g.clock.advance(self.read_s)
+            g.data.broker_time = g.gw.now = g.clock.t
+            v = real()
+            at = self.mark_at(asked, g.clock.t).astimezone(dt.UTC).isoformat()
+            rows: list[dict[str, Any]] = [
+                {
+                    "intent_id": x.intent_id,
+                    "asset_class": x.asset_class,
+                    "symbol": x.symbol,
+                    "occ": x.symbol,
+                    "qty": x.qty,
+                    "avg_price": 1.5,
+                    "stop_price": 1.12,
+                    "protected_at_broker": x.protected,
+                    "stop_order_ids": [],
+                    "broker_mark": self.mark,
+                    "broker_mark_at": None if self.mark is None else at,
+                }
+                for x in v.positions
+            ]
+            return it.parse_state(
+                {
+                    "schema": "quantdesk-execution/engine_state@1",
+                    "as_of": v.as_of.astimezone(dt.UTC).isoformat(),
+                    "armed": v.armed,
+                    "ledger_ok": v.ledger_ok,
+                    "positions": self.rows(rows),
+                    "reconcile": {"clean": v.ok, "codes": [], "as_of": v.as_of.astimezone(dt.UTC).isoformat()},
+                }
+            )
+
+        g.gw.account = account  # type: ignore[method-assign]
+
+
+def _after_answer(seconds: float) -> MarkTime:
+    return lambda asked, answered: answered + dt.timedelta(seconds=seconds)
+
+
+@pytest.mark.parametrize(("ahead_s", "a_mark"), [(2.0, True), (2.000001, False), (600.0, False)])
+def test_t3_a_mark_timed_ahead_of_its_state_answer_is_no_mark(tmp_path: Path, ahead_s: float, a_mark: bool) -> None:
+    """The first poll of a trade, and its quote read fails. The state read took 3 s and the mark's time is `ahead_s`
+    after its answer. With a mark the trade is held; with none it is sold blind at once, as with no mark at all."""
+    g = Rig(tmp_path)
+    p = g.open_plan()
+    state = State(g, HEALTHY)
+    state.read_s, state.mark_at = 3.0, _after_answer(ahead_s)
+    g.minute_rows("11:00")
+    g.data.quotes = _raises  # type: ignore[method-assign]
+    start = g.clock.t
+    g.r.step()
+    if a_mark:
+        assert g.gw.sent == [] and g.r.mark_seen == {sc.OCC: (HEALTHY, start)}
+    else:
+        assert _sold_blind_at_once(g, p) and g.r.mark_seen == {}
+
+
+def test_t3_a_low_mark_timed_ahead_of_its_state_answer_sells_nothing(tmp_path: Path) -> None:
+    """A healthy quote 6 s old, and a mark under the stop whose time is ten minutes after the state's answer."""
+    g, p = _healthy(tmp_path)
+    State(g, 1.0).mark_at = _after_answer(600.0)
+    g.quote(HEALTHY, age_s=-4)
+    _poll(g)
+    assert g.gw.sent == [] and p.state == "open" and g.r.mark_seen == {}
+
+
+def test_t3_a_mark_timed_ahead_of_its_state_answer_leaves_the_last_mark_standing(tmp_path: Path) -> None:
+    """As a mark that goes null: the last good one stands and ages."""
+    g, p = _healthy(tmp_path)
+    state = State(g, HEALTHY)
+    g.quote(HEALTHY, age_s=-9)
+    _poll(g)
+    seen = g.r.mark_seen[sc.OCC]
+    state.mark, state.mark_at = 1.0, _after_answer(600.0)
+    g.data.quotes = _raises  # type: ignore[method-assign]
+    _poll(g)
+    assert g.gw.sent == [] and p.state == "open" and g.r.mark_seen == {sc.OCC: seen}
+
+
+def test_guard_t3_a_mark_read_while_a_slow_state_read_ran_is_a_mark(tmp_path: Path) -> None:
+    """The gateway read the broker 0.1 s before it answered, 4.9 s after the poll began: ahead of the poll's clock,
+    never of the answer. The mark is as old as the poll's start, not newer."""
+    g = Rig(tmp_path)
+    p = g.open_plan()
+    state = State(g, HEALTHY)
+    state.read_s, state.mark_at = 5.0, _after_answer(-0.1)
+    g.minute_rows("11:00")
+    g.data.quotes = _raises  # type: ignore[method-assign]
+    start = g.clock.t
+    g.r.step()
+    assert g.gw.sent == [] and p.state == "open" and g.r.mark_seen == {sc.OCC: (HEALTHY, start)}
