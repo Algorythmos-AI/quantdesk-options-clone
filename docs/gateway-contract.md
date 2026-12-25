@@ -52,7 +52,7 @@ Refusal codes the engine may see (logged, none is a disarm): `ENTITLEMENT_LOST`,
   that the time is not known: the state is read.
 - Any answer of the gateway that is nested too deeply to decode is unreadable, as one that is not JSON; so is one of
   market-data (a failed read there). An intent's record or a reconcile answer of the wrong shape (`codes` or `legs` that is not
-  a list, a quantity that is not a number) is a failed read of it. An entry's or a protect's record like that holds no exit
+  a list, a quantity that is not a number, a lot that was sold without a price above 0) is a failed read of it. An entry's or a protect's record like that holds no exit
   back: what it still says is used, the exit goes out on its own rules (the gateway never sells more than it holds), and
   `record-unreadable` is paged once a trade, in the same poll. The record of an exit that went out is not guessed at: no new
   exit is sent until it can be read, with the same page; but when it has ended and only its `codes` are damaged, its legs say what

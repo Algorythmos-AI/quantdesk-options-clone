@@ -16,6 +16,7 @@ from __future__ import annotations
 import contextlib
 import datetime as dt
 from collections.abc import Callable, Mapping
+from dataclasses import replace
 from typing import Any, Final
 
 from quantdesk_core.clock import ET
@@ -34,6 +35,22 @@ FORCED_REASONS: Final = ("flatten", "protect-failed", "operational", "day-loss")
 
 def _t(s: str) -> dt.datetime:
     return dt.datetime.fromisoformat(s).astimezone(ET)
+
+
+def _priced(s: it.IntentStatus, entry: bool) -> bool:
+    """Whether each lot that the record says was sold has a price above 0. An entry's sold lots are those of its stop and of
+    the gateway's own close; any other intent's are its own."""
+    if entry:
+        sold = [(s.protection.filled_qty, s.protection.avg_fill_price), s.gateway_close or (0, None)]
+    else:
+        sold = [(s.filled_qty, s.avg_fill_price)]
+    return all(qty <= 0 or (px is not None and 0 < px <= it.MAX_PRICE) for qty, px in sold)
+
+
+def _unpriced(s: it.IntentStatus, entry: bool) -> it.IntentStatus | None:
+    """What a record without the price of what was sold still says: an entry's own fill. Of its stop, or of any other
+    intent, nothing."""
+    return replace(s, protection=it.ProtectionView("resting"), gateway_close=None) if entry else None
 
 
 class IntentBook:
@@ -71,9 +88,18 @@ class IntentBook:
         self.store.save(p)
 
     def _read(self, p: OptionPlan, intent_id: str) -> it.IntentStatus:
-        """The intent's own record. One that cannot be read raises, and the trade is noted for its page."""
+        """The intent's own record. One that cannot be read raises, and the trade is noted for its page. So does one that says
+        a lot was sold and gives no price for it: no trade is booked without its price, or at 0."""
         try:
-            return self.g.status(intent_id)
+            try:
+                s = self.g.status(intent_id)
+            except it.RecordUnreadable as e:
+                if e.known is None or _priced(e.known, intent_id == p.entry_id):
+                    raise
+                raise it.RecordUnreadable(_unpriced(e.known, intent_id == p.entry_id)) from e
+            if not _priced(s, intent_id == p.entry_id):
+                raise it.RecordUnreadable(_unpriced(s, intent_id == p.entry_id))
+            return s
         except it.GatewayError as e:
             self.in_part.add(p.trade_id)
             if isinstance(e, it.RecordUnreadable):

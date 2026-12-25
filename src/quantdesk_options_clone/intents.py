@@ -612,7 +612,10 @@ def _status(intent_id: str, body: Mapping[str, Any], protected: bool | None) -> 
             x for x in legs if int(x.get("filled_qty") or 0) > 0
         ]
         qty = sum(int(x.get("filled_qty") or 0) for x in sold)
-        px = sum(float(x.get("avg_price") or 0) * int(x.get("filled_qty") or 0) for x in sold) / qty if qty else None
+        total = sum(float(x.get("avg_price") or 0) * int(x.get("filled_qty") or 0) for x in sold)
+        px = (
+            total / qty if qty and all((_num(x.get("avg_price")) or 0) > 0 for x in sold) else None
+        )  # one without a price: none is told
         if answer == "refused":
             mapped = "rejected"
         elif state == "working":
