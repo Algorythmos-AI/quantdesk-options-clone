@@ -86,6 +86,12 @@ def test_one_that_sold_nothing_is_followed_by_the_next(tmp_path: Path, codes: An
         {"legs": [{**LEG, "filled_qty": None}]},
         {"legs": [{k: v for k, v in LEG.items() if k != "filled_qty"}]},
         {"legs": [{**SOLD, "filled_qty": 0}]},
+        {"legs": [{**SOLD, "avg_price": "x"}]},
+        {"legs": [{**SOLD, "avg_price": "x"}], "codes": []},
+        {"legs": [{**SOLD, "avg_price": None}]},
+        {"legs": [{**SOLD, "avg_price": float("nan")}]},
+        {"legs": [{**SOLD, "avg_price": 0}]},
+        {"legs": [LEG, {**SOLD, "avg_price": "x"}]},
         {"legs": [{**LEG, "state": "new", "broker_status": "new"}]},
         {"legs": [LEG], "state": "working"},
         {"legs": [LEG], "state": "unknown"},
@@ -94,7 +100,7 @@ def test_one_that_sold_nothing_is_followed_by_the_next(tmp_path: Path, codes: An
     ],
     ids=str,
 )
-def test_guard_anything_less_is_waited_for(tmp_path: Path, over: dict[str, Any]) -> None:
+def test_anything_less_is_waited_for(tmp_path: Path, over: dict[str, Any]) -> None:
     g, p = _sent(tmp_path)
     _record(g, p.exit_ids[-1], **{**DONE, "codes": "x", **over})
     _later(g)
