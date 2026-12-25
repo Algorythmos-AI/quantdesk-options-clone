@@ -276,7 +276,9 @@ class IntentBook:
         if s.state == "unknown":
             # Not "never placed" (C1): a 404, or an outcome the gateway is still resolving. The same intent is posted again,
             # re-signed: the gateway answers its outcome and never sends the entry twice. Until it is known the entry stays
-            # pending, which keeps every new entry off (outcome-unknown).
+            # pending, which keeps every new entry off (outcome-unknown). No entry goes out while the plan cannot be saved,
+            # so it is saved once more first, and a failure ends the poll's work on it.
+            self.store.save(p)
             ack = self._resend(p, p.entry_id)
             if ack is not None and ack.refused:
                 p.state = "rejected"
