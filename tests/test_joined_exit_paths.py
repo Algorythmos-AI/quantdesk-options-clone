@@ -309,3 +309,65 @@ def test_after_a_restart_only_the_forced_close_is_posted_again(tmp_path: Path) -
     sent = len(g.gw.sent)
     _asks(g, p, 3)
     assert [d["intent_id"] for d in g.gw.sent[sent:]] == [forced] * 3 and p.exit_ids == [xid, forced]
+
+
+# ---- three rules that no test held before ----------------------------------------------------------------------------------
+def test_an_earlier_exit_that_is_not_found_is_not_had_and_the_trade_waits_for_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two lists show none of the contract: the exit that is not found may be what sold it, so nothing is booked yet."""
+    g, p, xid = _held(tmp_path)
+    monkeypatch.setattr(g.r.book, "short_twice", lambda _p: True)
+    _asks(g, p, 1)
+    del g.gw.statuses[xid]
+    _says(g, p.exit_ids[-1], "cancelled")
+    sent = len(g.gw.sent)
+    _asks(g, p, 6, held=0)
+    assert p.state == "exiting" and len(g.gw.sent) == sent and p.trade_id in g.r.book.unreadable
+    _says(g, xid, "filled", (), 1, 0.88)
+    _asks(g, p, 1, held=0)
+    assert (p.state, p.exit_fill) == ("closed", 0.88)
+
+
+def test_a_held_exit_that_is_the_last_one_again_counts_as_replaced_once(tmp_path: Path) -> None:
+    """Counted twice, the forced close after it would go out under a narrower collar than the exit it replaces."""
+    g, p, xid = _held(tmp_path)
+    _without_a_document(g, p)
+    p.exit_unsent = [xid]
+    _asks(g, p, 1)
+    (forced,) = _flattens(g)
+    assert p.exit_unsent == [xid] and p.exit_ids == [xid, forced["intent_id"]]
+    assert forced["order"]["limit_price"] == g.gw.sent[0]["order"]["limit_price"]
+
+
+def test_an_exit_that_was_never_posted_makes_no_other_wait(tmp_path: Path) -> None:
+    g, p = _exit_started(tmp_path)
+    _says(g, p.exit_ids[-1], "cancelled")
+    _without_a_document(g, p)
+    p.exit_sent_at = g.clock.t.isoformat()  # of the one that was never posted
+    sent = len(g.gw.sent)
+    _ask(g, p, "time", 1)
+    assert len(g.gw.sent) == sent + 1 and len(p.exit_ids) == 2
+
+
+def test_what_a_replaced_exit_sells_after_all_is_booked_once_and_nothing_else_is_sold(tmp_path: Path) -> None:
+    """On one narrow path the order service still runs the old one (held while its database was away, the trade's file not
+    written, then a restart of it): one sell goes out, under the old id, and the new exit then finds no trade."""
+    g, p, xid = _held(tmp_path)
+    _asks(g, p, 1)
+    new = p.exit_ids[-1]
+    _says(g, xid, "filled", (), 1, 0.88)
+    _says(g, new, "rejected", ("NO_TRADE",))
+    sent = len(g.gw.sent)
+    _asks(g, p, 4, held=0)
+    assert (p.state, p.own_qty, p.exit_fill) == ("closed", 0, 0.88) and p.exit_credits == {xid: 1}
+    assert len(g.gw.sent) == sent
+
+
+def test_a_part_that_a_replaced_exit_sells_after_all_leaves_the_rest_to_the_new_one(tmp_path: Path) -> None:
+    g, p, xid = _held(tmp_path, qty=2)
+    _asks(g, p, 1, held=2)
+    _says(g, xid, "cancelled", (), 1, 0.88)
+    _says(g, p.exit_ids[-1], "cancelled")
+    _asks(g, p, 4, held=1)
+    assert p.own_qty == 1 and _flattens(g)[-1]["qty"] == 1 and p.exit_credits == {xid: 1}
