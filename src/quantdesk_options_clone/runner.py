@@ -38,7 +38,7 @@ from quantdesk_options_clone.intraday import daily_raw
 from quantdesk_options_clone.journal import Journal
 from quantdesk_options_clone.limits import KINDS as LATCH_KINDS
 from quantdesk_options_clone.limits import Context, Latches, Limits, week_key
-from quantdesk_options_clone.marketdata import BarsQuality, DataError, MarketData
+from quantdesk_options_clone.marketdata import BarsQuality, DataError, MarketData, look_miss
 from quantdesk_options_clone.plan import OptionPlan, PlanStore, book
 from quantdesk_options_clone.regime import NEW_YORK
 
@@ -1760,11 +1760,12 @@ class Runner:
         q = choice.quote
         assert q is not None and q.ask is not None and tape is not None
         try:  # market-data's `usable` on the contract's own quote is the only "may enter" word (halt state included)
-            usable = self.data.usable(q.contract.symbol)
+            look = self.data.last_look(q.contract.symbol)
         except DataError:
-            usable = False
-        if not usable:
+            look = None
+        if look is None or not look.usable:
             out.one.update({"reason": "quote-not-usable", "failed": ["contract"], "why": {}})
+            out.one["contract_miss"] = look_miss(look, max(now, self.now()))  # logged: its codes, age and halt
             rec["action"] = "entry-refused"
             return
         age = q.age_s(now)

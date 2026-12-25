@@ -8,8 +8,10 @@ fallback, no guess). The shapes of the answers are in docs/market-data-contract.
   GET /bars?symbols=&timeframe=&start=&end=&adjustment=&page_token=   {"bars": {SYM: [{t,o,h,l,c,v,vw?}]},
       "quality": {"ok", "codes", "symbols": {SYM: {"ok", "codes"}}}, "notes": [CODE], "next_page_token"}
   GET /quote/{symbol}                                                  {"symbol", "bp", "ap", "t"}
-  GET /option/quote/{occ}                                              {"snapshots": {OCC: <snapshot>}}
-  GET /option/chain/{root}?expiry=YYYY-MM-DD                           {"snapshots": {OCC: <snapshot>}, "next_page_token"}
+  GET /option/quote/{occ}                                              {"snapshots": {OCC: <snapshot>}, "usable", "t",
+      "quality": {"ok", "codes"}, "halt": {"state", "market_wide": {"halted"}}}
+  GET /option/chain/{root}?expiry=YYYY-MM-DD                           {"snapshots": {OCC: <snapshot>},
+      "quality_failures": {OCC: [CODE]}, "next_page_token"}
   GET /option/contracts/{root}?expiry=&last=                           {"open_interest": {OCC: n}}
   GET /halt/{symbol}                                                   {"symbol", "halted", "halted_at", "resumed_at"}
   GET /calendar                                                        {"as_of", "broker_time", "start", "end", "days": [...]}
@@ -29,6 +31,7 @@ import httpx
 from quantdesk_core.clock import ET, Calendar
 
 from quantdesk_options_clone import netcompat
+from quantdesk_options_clone.chain import quality_codes
 from quantdesk_options_clone.halt import HaltState
 
 ALLOWED_FEEDS: Final = ("sip", "opra")
@@ -99,6 +102,42 @@ def bars_quality(pages: Sequence[Any], symbols: Sequence[str]) -> BarsQuality:
     )
 
 
+@dataclass(frozen=True)
+class LastLook:
+    """market-data's answer on one contract's own quote, read once just before an entry. `usable` is the only word the
+    entry reads. The rest is what the same answer says of that quote, kept for the decision log and never weighed:
+    its quality codes (`chain.quality_codes`), the quote's own time, and whether the name is halted: False only when
+    the answer says it is trading and no market-wide halt is on, True when it says anything else, None when it does
+    not say."""
+
+    usable: bool
+    codes: tuple[str, ...] | None = None
+    quoted_at: dt.datetime | None = None
+    halted: bool | None = None
+
+
+def _halted(halt: Any) -> bool | None:
+    if not isinstance(halt, dict) or not isinstance(halt.get("state"), str):
+        return None
+    wide = halt.get("market_wide")
+    wide_halted = wide.get("halted") if isinstance(wide, dict) else None
+    if halt["state"] != "trading" or wide_halted is True:
+        return True
+    return False if wide_halted is False else None
+
+
+def look_miss(look: LastLook | None, now: dt.datetime) -> dict[str, Any]:
+    """The decision log's `contract_miss` of an entry the last look refused (`look` is None when market-data could not
+    be read): the codes as received, the quote's age at `now` on this clock, the halt as its own field. Logging only."""
+    age = None if look is None or look.quoted_at is None else (now - look.quoted_at).total_seconds()
+    return {
+        "reason": "quote-not-usable",
+        "codes": None if look is None or look.codes is None else list(look.codes),
+        "age_s": age,
+        "halted": None if look is None else look.halted,
+    }
+
+
 class MarketData(Protocol):
     def minutes(
         self, symbols: Sequence[str], start: dt.datetime, end: dt.datetime
@@ -117,6 +156,7 @@ class MarketData(Protocol):
     def contracts(self, root: str, expiry: dt.date, last: dt.date | None = None) -> dict[str, float]: ...
     def halt(self, symbol: str) -> HaltState: ...
     def usable(self, occ: str) -> bool: ...
+    def last_look(self, occ: str) -> LastLook: ...
     def calendar(self) -> tuple[Calendar, dt.datetime]: ...
 
 
@@ -234,9 +274,11 @@ class HttpMarketData:
         return self._bars_checked(symbols, "1Day", start, end, "split")
 
     def chain(self, root: str, expiry: dt.date) -> dict[str, Any]:
-        """The chain's snapshots, each marked `usable` unless market-data's quote checks failed it (`quality_failures`).
+        """The chain's snapshots, each marked `usable` unless market-data's quote checks failed it (`quality_failures`),
+        with the codes it failed it for as received under `quality_codes` (an empty list when it named none for the
+        contract, null when the answer holds no `quality_failures` object; for the decision log only, the flag decides).
         Not the entry flag: the contract's own `/option/quote` says `usable` (halt state included) and is read again just
-        before an entry (`usable`)."""
+        before an entry (`last_look`)."""
         out: dict[str, Any] = {}
         params: dict[str, str] = {"expiry": expiry.isoformat()}
         for _ in range(MAX_PAGES):
@@ -246,6 +288,7 @@ class HttpMarketData:
             for occ, snap in (snaps if isinstance(snaps, dict) else {}).items():
                 if isinstance(snap, dict):
                     out[occ] = {**snap, "usable": not (isinstance(failed, dict) and failed.get(occ))}
+                    out[occ]["quality_codes"] = failed.get(occ, []) if isinstance(failed, dict) else None
             token = got.get("next_page_token") if isinstance(got, dict) else None
             if not token:
                 return out
@@ -254,8 +297,26 @@ class HttpMarketData:
 
     def usable(self, occ: str) -> bool:
         """market-data's `usable` on one option quote: true only for a fit quote on a name that is trading."""
+        return self.last_look(occ).usable
+
+    def last_look(self, occ: str) -> LastLook:
+        """One read of the contract's own quote: `usable` (only the word true counts), and what the same answer says of
+        that quote for the decision log. A field that cannot be read is None, never a guess, and never an error: the
+        word alone decides."""
         got = self._get(f"/option/quote/{occ}")
-        return isinstance(got, dict) and got.get("usable") is True
+        if not isinstance(got, dict):
+            return LastLook(False)
+        quality = got.get("quality")
+        try:
+            quoted_at = _when(got.get("t"))
+        except DataError:
+            quoted_at = None
+        return LastLook(
+            got.get("usable") is True,
+            quality_codes(quality.get("codes") if isinstance(quality, dict) else None),
+            quoted_at,
+            _halted(got.get("halt")),
+        )
 
     def quotes(self, symbols: Sequence[str]) -> dict[str, Any]:
         out: dict[str, Any] = {}

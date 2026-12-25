@@ -13,7 +13,7 @@ from quantdesk_core.clock import ET, Calendar
 
 from quantdesk_options_clone import intents as it
 from quantdesk_options_clone.halt import HaltState
-from quantdesk_options_clone.marketdata import BarsQuality, DataError
+from quantdesk_options_clone.marketdata import BarsQuality, DataError, LastLook
 
 DAY = dt.date(2026, 12, 2)  # a Wednesday, a regular session
 NY = dt.timezone(dt.timedelta(hours=-5))
@@ -149,6 +149,9 @@ class FakeData:
 
     def usable(self, occ: str) -> bool:
         return self.usable_flag
+
+    def last_look(self, occ: str) -> LastLook:
+        return LastLook(self.usable_flag)
 
     def calendar(self) -> tuple[Calendar, dt.datetime]:
         return self.cal, self.broker_time
