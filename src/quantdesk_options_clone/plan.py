@@ -47,6 +47,7 @@ class OptionPlan:
     protect_id: str = ""  # the latest protect intent, "" while the entry's own stop stands
     protect_sent: int = 0  # protect intents sent for a stop that was missing
     protect_sent_at: str = ""
+    protect_acked: bool = False  # the gateway answered that it took the latest protect intent
     protect_deferred: bool = False  # the gateway deferred a stop move: it is remembered there and never re-posted
     unprotected_since: str = ""  # when the stop was first found missing; cleared once one rests again
     exit_credited_id: str = ""  # the exit whose fills have been taken off own_qty, and how much

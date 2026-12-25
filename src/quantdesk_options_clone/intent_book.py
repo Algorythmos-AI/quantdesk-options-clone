@@ -3,7 +3,9 @@
 
 Rules this module keeps, whatever the runner asks:
   * The plan is saved before an intent is sent and after every change, so a restart resumes from what was last true and
-    sends the same intent (same terms, same id) rather than a new one.
+    sends the same intent (same terms, same id) rather than a new one. One exception, on purpose: an exit whose save failed
+    (a full disk) is not sent in that poll, but a later poll posts it, unsaved, always under its one id. Selling is right
+    then, and the order service works one sell of a trade at a time, so a restart that does not know of it sells nothing twice.
   * An intent whose outcome is not known (a timeout, a lost answer, a 404 on its status) stays pending. It is read again
     by its id on the next call and never taken for "not placed" (C1).
   * The entry carries the stop that rests at the broker once it fills. The engine only checks that it is resting and, if
@@ -367,7 +369,12 @@ class IntentBook:
             p.unprotected_since = ""  # a stop rests again: the timer clears here, before any early return below
             self.store.save(p)
         if p.protect_id:  # a protect intent was sent: it is the stop now, and its own status is the one to read
-            ps = self._read_part(p, p.protect_id, it.IntentStatus(p.protect_id, "working"), no_record, held_qty)
+            lost = held_qty == 0 and p.trade_id not in self.in_part and self._stop_never_acknowledged(p)
+            ps = self._read_part(
+                p, p.protect_id, it.IntentStatus(p.protect_id, "working"), no_record, None if lost else held_qty
+            )
+            if lost and ps.state == "unknown":
+                return None  # the trade does not wait for it: two short lists in a row now decide (`exit_now`)
             if ps.filled_qty > 0 and (ps.state == "filled" or ps.terminal):
                 p.own_qty = max(p.own_qty - ps.filled_qty, 0)
                 if p.own_qty == 0:
@@ -410,6 +417,11 @@ class IntentBook:
             return "protect-failed"
         return self._protect(p)
 
+    def _stop_never_acknowledged(self, p: OptionPlan) -> bool:
+        """Whether the last stop sent again is of an earlier session and the order service never said that it took it. One it
+        does not find either was never there: it must not keep a trade that is over open on every later day."""
+        return not p.protect_acked and bool(p.protect_sent_at) and _t(p.protect_sent_at).date() < self.session
+
     def _protect(self, p: OptionPlan) -> str | None:
         assert p.fill is not None
         now = self.now()
@@ -427,8 +439,10 @@ class IntentBook:
         p.protect_id = str(doc["intent_id"])
         p.protect_sent += 1
         p.protect_sent_at = now.isoformat()
+        p.protect_acked = False
         self.store.save(p)
         ack = self._post(p, doc)
+        p.protect_acked = ack is not None and not ack.refused  # saved with the note below
         if ack is not None and (
             ack.status == "already_protected" or any(c in it.STOP_ALREADY_THERE for c in ack.codes)
         ):
