@@ -1140,7 +1140,11 @@ class Runner:
                 elif p.state in ("cancelled", "rejected"):
                     self.write("entry_unfilled", trade_id=p.trade_id, state=p.state)
                 return
-            failed = self.book.sync_open(p, self.position_protected(p), self.held_qty(p))
+            try:
+                failed = self.book.sync_open(p, self.position_protected(p), self.held_qty(p))
+            except OSError as e:  # a save about the stop or a close it found: the exit rules come first
+                failed, lost = None, e
+                self.unsaved.add(p.trade_id)
             if p.state == "closed":
                 self.finish(p)
                 return
@@ -1161,7 +1165,7 @@ class Runner:
                 ):
                     p.breakeven = True
                     self.write("breakeven", trade_id=p.trade_id)
-                lost = self.book.try_save(p)
+                lost = self.book.try_save(p) or lost
             if failed:
                 self.raw_fire(
                     f"{KEY_PREFIX}protect-failed-{trade_key(p.trade_id)}",
@@ -1195,9 +1199,7 @@ class Runner:
                     4,
                 )
 
-        if (
-            lost is not None
-        ):  # the exit rules have had their turn; the poll still counts as failed, so it makes no entry
+        if lost is not None:  # the exit rules have had their turn: the poll counts as failed, and makes no entry
             raise lost
 
     def settle(self, p: OptionPlan) -> None:

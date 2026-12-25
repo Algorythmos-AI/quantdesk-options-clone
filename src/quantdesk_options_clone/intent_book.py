@@ -16,7 +16,6 @@ Rules this module keeps, whatever the runner asks:
 
 from __future__ import annotations
 
-import contextlib
 import datetime as dt
 from collections.abc import Callable, Mapping
 from dataclasses import replace
@@ -93,6 +92,11 @@ class IntentBook:
     def note(self, p: OptionPlan, *what: Any) -> None:
         p.notes.append([self.now().isoformat(), *what])
         self.store.save(p)
+
+    def tell(self, p: OptionPlan, *what: Any) -> None:
+        """A note that holds nothing back when it cannot be saved: an exit or a page comes after it."""
+        p.notes.append([self.now().isoformat(), *what])
+        self.try_save(p)
 
     def try_save(self, p: OptionPlan) -> OSError | None:
         """Save what must hold back nothing that comes after it. A disk that takes no write leaves it in memory: the error is
@@ -399,7 +403,7 @@ class IntentBook:
         broker_unprotected = protected is False and age > PROTECT_GRACE_S
         if protected is True and p.unprotected_since:
             p.unprotected_since = ""  # a stop rests again: the timer clears here, before any early return below
-            self.store.save(p)
+            self.try_save(p)
         if p.protect_id:  # a protect intent was sent: it is the stop now, and its own status is the one to read
             lost = held_qty == 0 and self._stop_never_acknowledged(p)
             ps = self._read_part(
@@ -436,18 +440,16 @@ class IntentBook:
         if not missing:
             if p.unprotected_since:
                 p.unprotected_since = ""
-                self.store.save(p)
+                self.try_save(p)
             return None
         if not p.unprotected_since:
             p.unprotected_since = now.isoformat()
-            self.store.save(p)
+            self.try_save(p)
         elif (now - _t(p.unprotected_since)).total_seconds() >= PROTECT_UNPROTECTED_MAX_S:
-            with contextlib.suppress(OSError):  # no stop rests: a disk that takes no write must not hold back the exit
-                self.note(p, "protect-unprotected", int((now - _t(p.unprotected_since)).total_seconds()))
+            self.tell(p, "protect-unprotected", int((now - _t(p.unprotected_since)).total_seconds()))
             return "protect-failed"
         if pr.state == "given_up" or p.protect_sent >= int(self.ex["protect_max_rerest"]):
-            with contextlib.suppress(OSError):
-                self.note(p, "protect-given-up", p.protect_sent)
+            self.tell(p, "protect-given-up", p.protect_sent)
             return "protect-failed"
         return self._protect(p)
 
@@ -457,6 +459,8 @@ class IntentBook:
         return not p.protect_acked and bool(p.protect_sent_at) and _t(p.protect_sent_at).date() < self.session
 
     def _protect(self, p: OptionPlan) -> str | None:
+        """Send the stop again. Its id and its document are saved first, in one write; when that fails nothing is posted, the
+        plan is as if it had not been tried, and the runner goes on with the exit rules before it reports the error."""
         assert p.fill is not None
         now = self.now()
         doc = it.protect_intent(
@@ -470,12 +474,18 @@ class IntentBook:
             attempt=p.protect_sent,
             now=now,
         )
+        before = (p.protect_id, p.protect_sent, p.protect_sent_at, p.protect_acked, p.seq, dict(p.sent_docs))
         p.protect_id = str(doc["intent_id"])
         p.protect_sent += 1
         p.protect_sent_at = now.isoformat()
         p.protect_acked = False
-        self.store.save(p)
-        ack = self._post(p, doc)
+        self._keep(p, doc)
+        try:
+            self.store.save(p)
+        except OSError:
+            p.protect_id, p.protect_sent, p.protect_sent_at, p.protect_acked, p.seq, p.sent_docs = before
+            raise
+        ack = self._post(p, doc, kept=True)
         p.protect_acked = ack is not None and not ack.refused  # saved with the note below
         if ack is not None and (
             ack.status == "already_protected" or any(c in it.STOP_ALREADY_THERE for c in ack.codes)
