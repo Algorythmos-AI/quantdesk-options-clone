@@ -447,10 +447,18 @@ class Runner:
             )
         try:
             self.plans = self.store.load_all()
-        except (OSError, ValueError, TypeError) as e:
+        except OSError as e:  # the folder itself
             self.off["plans"] = "plans unreadable"
             self.page("plans-unreadable", "Options clone: plan files unreadable", pg.exc_name(e), 5)
             return False
+        if self.store.damaged:  # the trades that can be read go on: each still gets its exits
+            self.off["plans"] = "plans unreadable"
+            self.page(
+                "plans-unreadable",
+                "Options clone: plan files unreadable",
+                f"Plan files that cannot be read: {pg.count(len(self.store.damaged))}. Entries are off. Every other trade is managed and closed as usual, but one in such a file is not: see the options clone runbook.",
+                5,
+            )
         self.journaled = self.journal.booked_trades()
         with contextlib.suppress(Exception):  # `settle` raises none of them again, however the arm goes
             self.raised |= self.journal.page_keys() or set()

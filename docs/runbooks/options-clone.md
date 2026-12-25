@@ -29,6 +29,9 @@
   on disk yet can be lost although the loss is real: such a lot has no price and counts as 0 in the day, the week and the
   drawdown. From the next day on entries are on again, so set the entries-off file until the owner has looked at what the
   order service's record says it sold for. The order service has loss latches of its own.
+- **Plan files unreadable** (`plans-unreadable`): the engine left each damaged `plan_*.json` in `<state>/plans` as it is and
+  makes no entry until it starts with none. Every other trade goes on. A trade in a damaged file has its stop at the broker
+  and the order service's own close at the session's end, but none of the engine's exits: look at the account first.
 - **Chain broken**: the journal or the gateway's ledger fails verification. Entries stay off for the day; the owner looks
   at the break before the next arming.
 - **Latch**: `reset-latch day|week|drawdown "<reason>"` after the close, owner only; refused while a session runs.

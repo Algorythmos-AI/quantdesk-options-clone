@@ -61,7 +61,9 @@ PLAN = json.dumps(
 
 
 @pytest.mark.parametrize("how", DAMAGED)
-@pytest.mark.parametrize("name", ["plan_2026-11-02-O-1.json", "plan_2026-12-02-O-9.json"])  # before and after the good one
+@pytest.mark.parametrize(
+    "name", ["plan_2026-11-02-O-1.json", "plan_2026-12-02-O-9.json"]
+)  # before and after the good one
 def test_the_open_trade_is_loaded_and_closed(tmp_path: Path, how: str, name: str) -> None:
     g, bad = _rig(tmp_path, DAMAGED[how], name)
     assert g.r.arm() is False
@@ -78,7 +80,14 @@ def test_the_open_trade_is_loaded_and_closed(tmp_path: Path, how: str, name: str
 
 @pytest.mark.parametrize(
     "changes",
-    [{"state": "opne"}, {"trade_id": "2026-12-02-O-1"}, {"own_qty": "1"}, {"exit_ids": None}, {"date": "x"}, {"notes": {}}],
+    [
+        {"state": "opne"},
+        {"trade_id": "2026-12-02-O-1"},
+        {"own_qty": "1"},
+        {"exit_ids": None},
+        {"date": "x"},
+        {"notes": {}},
+    ],
 )
 def test_a_file_that_reads_but_is_no_plan_is_damaged_too(tmp_path: Path, changes: dict[str, object]) -> None:
     """Taken as a plan, a wrong state would hide a trade, and a wrong type would stop every poll."""

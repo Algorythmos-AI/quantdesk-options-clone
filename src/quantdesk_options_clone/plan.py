@@ -8,6 +8,7 @@ engine did not open is never managed (unknown positions are the gateway's to ref
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import os
 from collections.abc import Callable
@@ -94,6 +95,7 @@ class PlanStore:
 
     def __init__(self, root: Path) -> None:
         self.root = root
+        self.damaged: list[str] = []  # the files the last `load_all` could not read as a plan
 
     def path(self, trade_id: str) -> Path:
         return self.root / f"plan_{trade_id}.json"
@@ -109,18 +111,40 @@ class PlanStore:
         tmp.replace(dst)
 
     def load_all(self) -> list[OptionPlan]:
-        """Every plan on disk, oldest first. A file that cannot be read raises: the runner must not guess."""
-        known = {f.name for f in fields(OptionPlan)}
+        """Every plan on disk that can be read, oldest first. A file that cannot is named in `damaged` and left as it is: it
+        takes no other plan with it, and the runner, which must not guess what was in it, makes no new entry."""
+        self.damaged = []
         out = []
         for f in sorted(self.root.glob("plan_*.json")) if self.root.exists() else []:
-            raw: dict[str, Any] = json.loads(f.read_text())
-            p = OptionPlan(**{k: v for k, v in raw.items() if k in known})
-            if "exit_credits" not in raw:
-                if p.exit_credited_id:
-                    p.exit_credits = {p.exit_credited_id: p.exit_credited_qty}
-                p.exit_settled = [x for x in p.exit_ids[:-1] if x not in p.exit_credits]
+            try:
+                p = self._load(f)
+            except (OSError, ValueError, TypeError, RecursionError):  # RecursionError: nested too deeply to decode
+                self.damaged.append(f.name)
+                continue
             out.append(p)
         return out
+
+    def _load(self, f: Path) -> OptionPlan:
+        raw = json.loads(f.read_text())
+        if not isinstance(raw, dict):
+            raise ValueError("not a plan")
+        known = {x.name for x in fields(OptionPlan)}
+        p = OptionPlan(**{k: v for k, v in raw.items() if k in known})
+        dt.date.fromisoformat(p.date)
+        lists = (p.exit_pending_codes, p.exit_ids, p.exit_unsent, p.exit_settled, p.notes)
+        if (
+            self.path(p.trade_id).name != f.name  # it would be saved over another trade's file
+            or p.state not in ("new", *ACTIVE, *DONE)
+            or not isinstance(p.own_qty, int)
+            or not all(isinstance(x, list) for x in lists)
+            or not all(isinstance(x, dict) for x in (p.exit_credits, p.sent_docs))
+        ):
+            raise ValueError("not a plan")
+        if "exit_credits" not in raw:
+            if p.exit_credited_id:
+                p.exit_credits = {p.exit_credited_id: p.exit_credited_qty}
+            p.exit_settled = [x for x in p.exit_ids[:-1] if x not in p.exit_credits]
+        return p
 
 
 def trade_row(p: OptionPlan, fee_each_way: float) -> dict[str, Any]:
