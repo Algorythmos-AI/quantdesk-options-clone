@@ -81,3 +81,18 @@ def test_guard_a_trade_that_closed_on_an_earlier_day_is_not_paged(tmp_path: Path
     g.r.store.save(p)
     g.r.arm()
     assert _exits(g) == [] and _rows(g) == []
+
+
+@pytest.mark.parametrize("late", [False, True])
+def test_a_stop_whose_record_says_it_filled_the_day_before_is_booked_and_paged_too(tmp_path: Path, late: bool) -> None:
+    g, p = _next_day(tmp_path)
+    filled = it.ProtectionView("filled", 1, 1.05, "2026-12-02T15:59:30-05:00")
+    g.gw.statuses[p.entry_id] = it.IntentStatus(p.entry_id, "filled", 1, 1.5, protection=filled)
+    g.gw.account_down = late
+    g.r.arm()
+    if late:
+        g.gw.account_down = False
+        g.clock.advance(61)
+        g.sync()
+        g.r.step()
+    assert len(_rows(g)) == 1 and len(_exits(g)) == 1
