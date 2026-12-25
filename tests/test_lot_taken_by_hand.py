@@ -16,11 +16,17 @@ from tests.test_t3_m3_blind_exit import _healthy
 from tests.test_trade_over_record_unread import OVER, Record, _go
 from tests.test_unreadable_record import _pages
 
-OPEN = {**OVER, "state": "open", "legs": []}
+OPEN = {**OVER, "state": "open", "legs": []}  # no stop rests
 
 
 def _held(p: OptionPlan, qty: int = 1) -> list[it.HeldPosition]:
     return [it.HeldPosition(p.symbol, qty, "option", None, True, True, p.entry_id)]
+
+
+def _rests(g: Rig, p: OptionPlan) -> None:
+    """The entry's record is good and says that its stop rests: none is sent again."""
+    rests = it.ProtectionView("resting")
+    g.gw.statuses[p.entry_id] = it.IntentStatus(p.entry_id, "filled", 1, 1.5, protection=rests)
 
 
 def _by_hand(g: Rig) -> list[str]:
@@ -42,7 +48,7 @@ def test_one_empty_list_books_and_sends_nothing_and_the_exit_goes_out_after_it(t
 
 def test_two_in_a_row_are_a_lot_taken_by_hand(tmp_path: Path) -> None:
     g, p = _healthy(tmp_path)
-    Record(g.gw, p.entry_id, OPEN)
+    _rests(g, p)
     g.gw.positions = []
     _go(g, 1)
     assert p.active
@@ -52,7 +58,7 @@ def test_two_in_a_row_are_a_lot_taken_by_hand(tmp_path: Path) -> None:
 
 def test_a_list_between_them_that_shows_the_lot_starts_the_count_again(tmp_path: Path) -> None:
     g, p = _healthy(tmp_path)
-    Record(g.gw, p.entry_id, OPEN)
+    _rests(g, p)
     for _ in range(3):
         g.gw.positions = []
         _go(g, 1, 1.6)
@@ -65,7 +71,7 @@ def test_a_list_between_them_that_shows_the_lot_starts_the_count_again(tmp_path:
 
 def test_so_does_a_read_that_failed(tmp_path: Path) -> None:
     g, p = _healthy(tmp_path)
-    Record(g.gw, p.entry_id, OPEN)
+    _rests(g, p)
     g.gw.positions = []
     _go(g, 1)
     g.gw.account_down = True
@@ -80,7 +86,7 @@ def test_so_does_a_read_that_failed(tmp_path: Path) -> None:
 @pytest.mark.parametrize("kept", ["same-time", "no-time", "older"])
 def test_a_kept_answer_is_not_a_second_one(tmp_path: Path, kept: str) -> None:
     g, p = _healthy(tmp_path)
-    Record(g.gw, p.entry_id, OPEN)
+    _rests(g, p)
     g.gw.positions = []
     real, start = g.gw.account, g.clock.t
     polls = [0]

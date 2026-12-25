@@ -1387,7 +1387,6 @@ class Runner:
             )
 
     def finish(self, p: OptionPlan) -> None:
-        self.cool_down(p)
         if book(p, self.journaled, self.write, self.fee):  # first: the pages below point at this record
             p.recorded = True
             self.store.save(p)

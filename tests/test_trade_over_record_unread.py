@@ -4,6 +4,7 @@ read books the trade with its loss. Until then the trade stays open in the books
 
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
 from pathlib import Path
 from typing import Any
@@ -296,4 +297,16 @@ def test_an_account_that_is_no_longer_clean_after_the_check_lets_that_page_go(tm
     _go(g, 12)
     g.gw.ok = False
     _go(g, 30)
+    assert [k for k in g.pages.keys() if "flatten-required" in k]
+
+
+def test_a_reconcile_that_was_not_clean_at_the_check_lets_it_go_too(tmp_path: Path) -> None:
+    g, p = _healthy(tmp_path)
+    Record(g.gw, p.entry_id, OVER, legs=None)
+    g.gw.positions = []
+    real = g.gw.reconcile
+    setattr(g.gw, "reconcile", lambda: dataclasses.replace(real(), clean=False))
+    g.clock.t = sc.at("15:19")
+    _go(g, 45)
+    assert g.r.acct is not None and g.r.acct.ok
     assert [k for k in g.pages.keys() if "flatten-required" in k]

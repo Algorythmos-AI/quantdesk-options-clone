@@ -141,7 +141,7 @@ def test_guard_a_record_not_found_holds_no_exit_back_while_the_lot_is_held(tmp_p
     _none(g, p.entry_id, httpx.Response(404, json={}))
     g.quote(1.0, age_s=-9)
     _poll(g)
-    assert g.gw.kinds()[-1] == "exit"
+    assert g.gw.kinds() == ["protect", "exit"] and _pages(g) == []
 
 
 def test_guard_an_account_that_was_not_read_stands_in_for_no_record(tmp_path: Path) -> None:
