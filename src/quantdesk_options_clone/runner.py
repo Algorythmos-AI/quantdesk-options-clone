@@ -154,6 +154,7 @@ class Runner:
     flat: bool | None = None  # what the flat check read; None until one has completed
     sending: str = ""
     paged_critical: bool = False
+    clean: bool | None = None  # the reconcile verdict of the last flat check; None: none was read
     names_source: str | None = None
     arm_failed: dict[str, Exception] = field(default_factory=dict)
     arm_tries: int = 0
@@ -930,8 +931,10 @@ class Runner:
         if now >= self.ck.verify_flat and not self.verified:
             self.verify(now, may_wait=True)
         if now >= self.ck.critical:
-            # not one the account no longer holds: there is nothing to close by hand (`not_flat_page` names it)
-            held = [p for p in self.plans if p.state in ("open", "exiting") and not self.waits(p)]
+            # not one the account no longer holds: there is nothing to close by hand (`not_flat_page` names it). An account
+            # that the order service is not sure of may have lost the row, and then there may be
+            sure = self.clean is True and self.acct is not None and self.acct.ok
+            held = [p for p in self.plans if p.state in ("open", "exiting") and not (sure and self.waits(p))]
             if held:
                 self.critical(f"{pg.count(len(held))} position still open at {pg.hhmm(self.ck.critical)}")
         if faults:
@@ -1401,6 +1404,7 @@ class Runner:
                 raise  # the session job pages that the check itself failed
             account = None
             errors.append(e)
+        self.clean = clean if account is not None else None
         unplanned = sorted(account - own) if account is not None else []
         looks_flat = not own and account is not None and not unplanned and clean is True
         proven = all(proofs)
@@ -1439,8 +1443,13 @@ class Runner:
         if own:
             then = "the session has ended, see the options clone runbook" if ended else "retrying"
             gone = self.not_booked()
+            what = (
+                "The account no longer holds"
+                if self.clean
+                else "The account is not shown to be right and does not list"
+            )
             named = (
-                f" The account no longer holds {pg.count(len(gone))} of them, with an order record that cannot be read; the first is trade {pg.count(trade_number(gone[0]))} of {pg.day(gone[0].date)}."
+                f" {what} {pg.count(len(gone))} of them, with an order record that cannot be read; the first is trade {pg.count(trade_number(gone[0]))} of {pg.day(gone[0].date)}."
                 if gone
                 else ""
             )
@@ -1461,12 +1470,13 @@ class Runner:
 
     def not_booked_page(self) -> None:
         """At the session's end: a trade that is over and could not be booked is never silently no loss."""
+        what = "The account no longer holds" if self.clean else "The account is not shown to be right and does not list"
         for p in self.not_booked():
             self.trade_page(
                 "not-booked",
                 p,
                 "Options clone: a trade has ended and is not booked",
-                f"The account no longer holds trade {pg.count(trade_number(p))} of {pg.day(p.date)}, and an order record of it cannot be read. It stays open in the books, and no entry is made, until it can. Its result is not known; the day's figure counts its stop. See the options clone runbook.",
+                f"{what} trade {pg.count(trade_number(p))} of {pg.day(p.date)}, and an order record of it cannot be read. It stays open in the books, and no entry is made, until it can. Its result is not known; the day's figure counts its stop. See the options clone runbook.",
                 5,
             )
 
