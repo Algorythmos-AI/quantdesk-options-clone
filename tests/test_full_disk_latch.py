@@ -87,6 +87,8 @@ def test_a_limit_reached_on_a_full_disk_holds_and_is_written_when_the_disk_is_ba
     assert list(written) == [kind] and dt.datetime.fromisoformat(written[kind]["at"]) == reached
     assert Latches(g.r.latches.root).active(g.day) == kind and "latch" in g.r.off
     assert len(_rows(g)) == 1 and _pages(g) == 1
+    disk.full, disk.plans = True, False
+    assert _go(g, BACK) == 0  # it is written once
 
 
 @pytest.mark.parametrize("full", [1, 2, 3, 5])
@@ -142,3 +144,18 @@ def test_guard_a_latch_file_that_cannot_be_read_counts_as_before(tmp_path: Path,
     (g.r.latches.root / "week").write_text("not json")
     assert _go(g, BACK) == 0
     assert g.r.off["latch"] == "week (unreadable latch file) latch"
+
+
+def test_the_first_time_stands_beside_a_latch_file_that_cannot_be_read(tmp_path: Path, disk: LatchDisk) -> None:
+    g, _ = _healthy(tmp_path)
+    root = g.r.latches.root
+    root.mkdir(parents=True)
+    (root / "drawdown").write_text("not json")
+    _limits(g, week_loss_latch=20.0)
+    disk.full = True
+    _go(g, LOW)
+    reached = g.clock.t
+    _go(g, LOW, 2)
+    disk.full = False
+    _go(g, BACK)
+    assert dt.datetime.fromisoformat(json.loads((root / "week").read_text())["at"]) == reached

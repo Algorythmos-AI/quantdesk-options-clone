@@ -899,6 +899,7 @@ class Runner:
 
     def step(self) -> None:
         now = self.now()
+        self.latches.save()  # one the disk did not take when its limit was reached
         self.check_pages()  # a lost critical page turns entries off before anything else is read
         self.retry_arm(now)  # first: it must run while the gateway is still down
         marks = self.read_account(now)
@@ -950,6 +951,8 @@ class Runner:
                 f"The {pg.word(latched, LATCH_KINDS, 'loss')} loss latch is on; no new entries.",
                 4,
             )
+        if self.latches.unsaved is not None:
+            faults.append(self.latches.unsaved)  # in force all the same, and the poll goes on
         if now >= self.ck.verify_flat and not self.verified:
             self.verify(now, may_wait=True)
         if now >= self.ck.critical:

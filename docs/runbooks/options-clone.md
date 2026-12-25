@@ -15,12 +15,15 @@
   An entry that could not be saved was not sent: it ends as `rejected` at the next poll, or, when only its second save failed,
   goes out if the disk is back within its time to live and ends if not. A trade that closes on a full disk is in the journal
   and paged at once, and its plan file is written when the disk takes it: the engine saves again at every poll.
+  A loss latch reached on a full disk is in force from that poll on, also when the loss has recovered since: `latched` is
+  journaled and paged once, and the latch file is written when the disk takes it, with the time the limit was reached.
 - **Restart while the disk is full**: free space first. What was only in memory is lost, and the trade goes on from its last
   saved plan: a breakeven mark that could not be saved is gone, so its stop level is the first one again (`premium_stop_pct`
   under the fill) until a bid reaches `breakeven_after_pct` once more. The stop at the broker and every other exit are as
   before. The engine does not know of an exit it could not save: if that one sold, the lot is booked as taken by hand; if
   it did not, the engine sends an exit of its own under a new id, and the order service, which works one sell of a trade at a
-  time, is what keeps the two from selling twice.
+  time, is what keeps the two from selling twice. A loss latch that is not on disk yet is forgotten if the loss has
+  recovered by the restart; the order service has loss latches of its own.
 - **Chain broken**: the journal or the gateway's ledger fails verification. Entries stay off for the day; the owner looks
   at the break before the next arming.
 - **Latch**: `reset-latch day|week|drawdown "<reason>"` after the close, owner only; refused while a session runs.
