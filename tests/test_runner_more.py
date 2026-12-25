@@ -264,12 +264,14 @@ def test_a_refused_exit_with_no_trade_and_an_empty_account_is_unresolved_not_res
     assert p.state == "unresolved" and len(g.gw.sent) == 1
 
 
-def test_an_entry_with_an_unknown_outcome_is_reposted_whatever_the_hour_and_never_replaced(tmp_path: Path) -> None:
+def test_an_entry_with_an_unknown_outcome_is_reposted_inside_its_time_to_live_and_never_replaced(
+    tmp_path: Path,
+) -> None:
     g = Rig(tmp_path, "10:58")
     iid = entering(g)
     first = dict(g.gw.sent[0])
     for _ in range(3):  # 401 REPLAYED or 503 OUTCOME_UNKNOWN: the gateway answers the same intent's outcome later
-        g.clock.advance(120)
+        g.clock.advance(30)
         g.sync()
         g.r.book.sync_entry(g.r.plans[0])
     assert [s["intent_id"] for s in g.gw.sent] == [iid] * 4 and g.gw.sent[-1]["order"] == first["order"]
