@@ -381,6 +381,14 @@ def test_a_state_answer_with_a_naive_time_is_refused() -> None:
         gw(lambda r: httpx.Response(200, json=state_body(as_of="2026-12-02T10:30:00"))).account()
 
 
+@pytest.mark.parametrize("read", ["account", "status", "reconcile"])
+def test_an_answer_nested_too_deeply_to_decode_is_a_gateway_error(read: str) -> None:
+    deep = b'{"positions": ' + b"[" * 200_000 + b"]" * 200_000 + b"}"
+    g = gw(lambda r: httpx.Response(200, content=deep))
+    with pytest.raises(it.GatewayError):
+        g.status(entry()["intent_id"]) if read == "status" else getattr(g, read)()
+
+
 def test_a_cancel_intent_names_its_target_and_carries_no_order() -> None:
     e = entry()
     c = it.cancel_intent(
