@@ -287,8 +287,8 @@ def test_guard_t1_no_new_trade_is_opened_while_an_exit_may_still_be_posted_again
     shipped = Limits.from_risk(yaml.safe_load(Path("config/risk.yaml").read_text()))
     assert g.r.context().open_positions == shipped.max_open_positions == 1
     with pytest.raises(EntryRefused) as e:
-        check_entry(1, 1.0, g.r.context(), shipped, sc.OCC, "SPY")
-    assert e.value.code == ("already-held" if held else "open-position")
+        check_entry(1, 1.0, g.r.context(), shipped, "SPY261204P00500000", "SPY")  # any contract, not only this one
+    assert e.value.code == "open-position"
 
 
 @pytest.mark.parametrize("code", ["JOURNAL_FAILURE", "QUOTE_STALE", "DISARMED_OWNER"])
