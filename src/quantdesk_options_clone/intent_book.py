@@ -36,6 +36,7 @@ PROTECT_GRACE_S: Final = 15.0  # after a fill the gateway needs this long to res
 # (`already_protected`, STOP_NOT_RAISED), is closed: the gateway's word and the broker's disagree, and the trade has no stop.
 PROTECT_UNPROTECTED_MAX_S: Final = 60.0
 DEADLINE_PASSED: Final = "deadline-passed"  # an entry whose deadline came before it could be posted
+REPOST_MARGIN: Final = dt.timedelta(seconds=30)  # before an entry's end it is not posted again
 FORCED_REASONS: Final = ("flatten", "protect-failed", "operational", "day-loss")
 
 
@@ -351,6 +352,8 @@ class IntentBook:
             if not self._may_repost(p):
                 return
             self.store.save(p)
+            if not self._may_repost(p):  # the save may have taken long
+                return
             ack = self._resend(p, p.entry_id)
             if ack is not None and ack.refused:
                 p.state = "rejected"
@@ -367,8 +370,10 @@ class IntentBook:
         return _t(p.entry_sent_at) + dt.timedelta(seconds=int(p.sent_docs[p.entry_id]["order"]["ttl_s"]))
 
     def _may_repost(self, p: OptionPlan) -> bool:
-        """Whether posting the entry again could open no trade that a new entry could not open now."""
-        return not self._earlier_day(p.entry_id) and self.now() < self._entry_ends(p) and self.refused_now(p) is None
+        """Whether posting the entry again could open no trade that a new entry could not open now. Not in the last
+        REPOST_MARGIN before its end: the order service counts the time to live from its own receipt."""
+        in_time = self.now() < self._entry_ends(p) - REPOST_MARGIN
+        return in_time and not self._earlier_day(p.entry_id) and self.refused_now(p) is None
 
     def refused_by_check(self, p: OptionPlan) -> str | None:
         """`check_entry` of the plan's own entry, as if it had not been made: neither its open outcome nor its place in the

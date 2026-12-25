@@ -271,7 +271,7 @@ def test_an_entry_with_an_unknown_outcome_is_reposted_inside_its_time_to_live_an
     iid = entering(g)
     first = dict(g.gw.sent[0])
     for _ in range(3):  # 401 REPLAYED or 503 OUTCOME_UNKNOWN: the gateway answers the same intent's outcome later
-        g.clock.advance(30)
+        g.clock.advance(25)  # the third 43 s before its end: none goes out in the last 30 s
         g.sync()
         g.r.book.sync_entry(g.r.plans[0])
     assert [s["intent_id"] for s in g.gw.sent] == [iid] * 4 and g.gw.sent[-1]["order"] == first["order"]
