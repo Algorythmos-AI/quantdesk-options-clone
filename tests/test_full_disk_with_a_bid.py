@@ -150,6 +150,7 @@ def test_the_next_poll_saves_what_was_kept_in_memory(tmp_path: Path, disk: Disk,
     assert _go(g, then) == 0
     kept = _file(g, p)
     assert kept["best_bid"] == 1.9 and kept["breakeven"] is True and kept["state"] == p.state
+    assert g.r.unsaved == set()
 
 
 @pytest.mark.parametrize("full", range(6))
@@ -209,12 +210,12 @@ def test_a_restart_on_a_full_disk_sets_the_breakeven_mark_again_when_the_bid_is_
 def test_a_trade_whose_stop_cannot_be_rested_is_closed_on_a_full_disk(
     tmp_path: Path, disk: Disk, stop: str, at: str
 ) -> None:
-    """It has no stop at the broker: its exit is all it has."""
+    """It has no stop at the broker: its exit is all it has. A stop the order service has given up is not waited for."""
     g, p = _healthy(tmp_path)
     _to(g, at)
     g.gw.statuses[p.entry_id] = it.IntentStatus(p.entry_id, "filled", 1, 1.5, protection=it.ProtectionView(stop))
     g.gw.positions = [it.HeldPosition(p.symbol, 1, "option", None, True, False, p.entry_id)]
     disk.full = True
-    _go(g, 1.6, 12)
+    _go(g, 1.6, 4 if stop == "given_up" else 12)
     assert p.exit_reason == ("flatten" if at == "15:10" and stop == "missing" else "protect-failed")
     assert set(g.gw.kinds()) == {"flatten"} and len({d["intent_id"] for d in g.gw.sent}) == 1 == len(p.exit_ids)
