@@ -1321,7 +1321,8 @@ class Runner:
         """The flat check (#717): the account's own word, from the gateway's reconcile answer, never the plans alone. A
         plan that could not be loaded, or a fill no plan saw, must never read as flat; an account that cannot be read is
         not flat, and neither is one whose broker positions read or reconcile verdict is old, undated or from before the
-        last exit (`read_proves`). On an expiry day anything still held is sent as a do-not-exercise flatten (H8).
+        last exit (`read_proves`). The page goes out first. Then, on an expiry day, each trade still held is sent as a
+        do-not-exercise flatten (H8). The first error of all these is raised at the end.
 
         `ended`: the session job's check after its loop, for a session that ended before a poll ran this one. It only
         reads, writes its line and pages: no intent goes out once the loop that would follow it is over.
@@ -1367,17 +1368,30 @@ class Runner:
             positions_read_proven=proofs[0] is True,
             reconcile_read_proven=proofs[1] is True,
         )
+        errors: list[Exception] = []
+        try:
+            self.not_flat_page(now, len(own), len(unplanned), flat, ended)  # first: no flatten's error may take it away
+        except Exception as e:
+            errors.append(e)
         for p in self.plans:
             if not ended and p.state in ("open", "exiting") and self.expiry_day(p.symbol):
-                self.exit(p, "flatten", now, self.last_bid.get(p.trade_id))  # a do-not-exercise flatten intent (H8)
+                try:
+                    self.exit(p, "flatten", now, self.last_bid.get(p.trade_id))  # a do-not-exercise flatten (H8)
+                except Exception as e:  # the next trade still gets its own
+                    errors.append(e)
+        if errors:
+            raise errors[0]  # the caller journals it, as any error of the poll
+
+    def not_flat_page(self, now: dt.datetime, own: int, unplanned: int, flat: bool, ended: bool) -> None:
+        """The flat check's page: `own` trades of the engine still open, or an account not shown to be flat."""
         if own:
             then = "the session has ended, see the options clone runbook" if ended else "retrying"
-            self.page("not-flat", "Options clone: not flat", f"{pg.count(len(own))} open at {pg.hhmm(now)}; {then}.", 5)
+            self.page("not-flat", "Options clone: not flat", f"{pg.count(own)} open at {pg.hhmm(now)}; {then}.", 5)
         elif not flat:
             self.page(
                 "not-flat-unplanned",
                 "Options clone: not flat, positions no plan holds",
-                f"Positions in the account at {pg.hhmm(now)} that no loaded plan holds: {pg.count(len(unplanned))}, or the account could not be read, or was last read from the broker too long ago. See the options clone runbook.",
+                f"Positions in the account at {pg.hhmm(now)} that no loaded plan holds: {pg.count(unplanned)}, or the account could not be read, or was last read from the broker too long ago. See the options clone runbook.",
                 5,
             )
 
