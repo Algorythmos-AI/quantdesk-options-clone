@@ -1599,14 +1599,19 @@ class Runner:
             errors.append(e)
         self.sure = account is not None and clean is True and all(proofs)
         unplanned = sorted(account - own) if account is not None else []
-        looks_flat = not own and account is not None and not unplanned and clean is True
+        # entries past their time of which this read lists nothing: how they ended is not known, and there is no lot
+        lost = {p.symbol for p in self.plans if p.state == "entering" and now >= self.entry_deadline(p)}
+        lost -= {p.symbol for p in self.plans if p.state in ("open", "exiting")} | (account or set())
+        looks_flat = own <= lost and account is not None and not unplanned and clean is True
         proven = all(proofs)
         only_old = looks_flat and not proven and None not in proofs
         if may_wait and only_old and self.flat_wait_left(now) > dt.timedelta(0):
             self.verified = False
             return
-        flat = looks_flat and proven
+        flat = looks_flat and proven and not own
         self.flat = flat
+        if not self.sure:
+            lost = set()  # nothing shows that there is no lot
         self.write(
             "verify_flat",
             flat=flat,
@@ -1619,7 +1624,10 @@ class Runner:
             reconcile_read_proven=proofs[1] is True,
         )
         try:
-            self.not_flat_page(now, len(own), len(unplanned), flat, ended)  # first: no flatten's error may take it away
+            # first: no flatten's error may take it away
+            self.not_flat_page(now, len(own - lost), len(unplanned), looks_flat and proven, ended)
+            if lost:
+                self.entry_lost_page(len(lost))
         except Exception as e:
             errors.append(e)
         for p in self.plans:
@@ -1630,6 +1638,15 @@ class Runner:
                     errors.append(e)
         if errors:
             raise errors[0]  # the caller journals it, as any error of the poll
+
+    def entry_lost_page(self, n: int) -> None:
+        """In place of the flat check's page, and it does not ring: there is nothing to close."""
+        self.page(
+            "entry-outcome",
+            "Options clone: entry outcome unknown",
+            f"Entries without an answer from the order service: {pg.count(n)}. The account was just read and holds nothing from them. Nothing is to be done now; no new entry is made until the record shows up.",
+            3,
+        )
 
     def not_flat_page(self, now: dt.datetime, own: int, unplanned: int, flat: bool, ended: bool) -> None:
         """The flat check's page: `own` trades of the engine still open, or an account not shown to be flat."""

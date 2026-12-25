@@ -6,7 +6,6 @@ from __future__ import annotations
 import dataclasses
 import datetime as dt
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -38,7 +37,7 @@ def _said(job: Job) -> list[tuple[str, int]]:
 def test_an_entry_with_no_record_and_an_empty_account_does_not_ring(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str
 ) -> None:
-    job, tid = _job(tmp_path, monkeypatch, how, held=False)
+    job, _ = _job(tmp_path, monkeypatch, how, held=False)
     check, _ = one_check(job.run())
     assert not_flat_pages(job) == [] and [prio for _, prio in _said(job)] == [3]
     assert check["flat"] is False and check["own_open"] and check["held"] == []  # its outcome is still not known
