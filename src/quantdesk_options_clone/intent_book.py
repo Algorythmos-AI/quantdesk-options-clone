@@ -86,11 +86,23 @@ class IntentBook:
         # whether two reads of the account in a row, each a new one, list fewer than the engine's: the runner's word too
         self.short_twice: Callable[[OptionPlan], bool] = lambda _p: True
         self.unknown: set[str] = set()  # intents whose send outcome is unknown: resolved by id before anything else
+        self.unsaved: set[str] = set()  # trades of which the last save failed: the runner saves them at every poll
 
     # ---- plumbing ----------------------------------------------------------------------------
     def note(self, p: OptionPlan, *what: Any) -> None:
         p.notes.append([self.now().isoformat(), *what])
         self.store.save(p)
+
+    def try_save(self, p: OptionPlan) -> OSError | None:
+        """Save what must hold back nothing that comes after it. A disk that takes no write leaves it in memory: the error is
+        given back, and the trade is saved again at the end of this poll and of every later one until one takes it."""
+        try:
+            self.store.save(p)
+        except OSError as e:
+            self.unsaved.add(p.trade_id)
+            return e
+        self.unsaved.discard(p.trade_id)
+        return None
 
     def _read(self, p: OptionPlan, intent_id: str) -> it.IntentStatus:
         """The intent's own record. One that cannot be read raises, and the trade is noted for its page. So does one that says
@@ -174,8 +186,7 @@ class IntentBook:
         """Keep the time of a post of an exit, for the flat check, also after a restart. A disk that takes no write holds back
         no exit and hides no answer."""
         p.exit_posted_at = self.now().isoformat()
-        with contextlib.suppress(OSError):
-            self.store.save(p)
+        self.try_save(p)
 
     def _keep(self, p: OptionPlan, doc: dict[str, Any]) -> None:
         p.seq += 1  # every new intent of the trade counts: entry, protects, exits

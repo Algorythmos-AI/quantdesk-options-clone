@@ -148,8 +148,9 @@ class Runner:
     last_bid: dict[str, float] = field(default_factory=dict)
     last_ref: dict[str, float] = field(default_factory=dict)
     paged_exit: set[str] = field(default_factory=set)
+    paged_by_hand: set[str] = field(default_factory=set)
     cooled: set[str] = field(default_factory=set)  # closed trades whose loss was looked at for the name's cooldown
-    unsaved: set[str] = field(default_factory=set)  # trades whose last save of the bid's marks failed (`save_marks`)
+    unsaved: set[str] = field(default_factory=set)  # trades whose last save failed (`IntentBook.try_save`, `settle`)
     verified: bool = False
     steady: Callable[[], float] = time.monotonic  # seconds that passed: no setting of the wall clock moves it
     flat_wait_ends: float | None = None  # on `steady`: until when the flat check asks again when it met an old read
@@ -186,6 +187,7 @@ class Runner:
         self.fee = float(self.cfg["costs"]["fee_per_contract_each_way"])
         self.book = IntentBook(self.gateway, self.store, self.lim, self.context, self.now, self.cfg, self.day)
         self.book.held = self.held_qty
+        self.book.unsaved = self.unsaved
         self.book.short_twice = self.short_twice
         self.policy = str(self.cfg["names"].get("expiry", "same_day"))
         if self.policy not in EXPIRY_POLICIES:
@@ -302,11 +304,11 @@ class Runner:
                 if p.fill is not None and today:
                     self.entry_page(p, late=True)
                 if p.state in ("closed", "unresolved"):
-                    if not p.recorded and book(p, self.journaled, self.write, self.fee):  # as `finish`: record first
+                    booked = p.recorded
+                    if not booked and self.record(p):  # as `finish`: record first
                         rows.add(p.trade_id)  # written now: one with a row already was marked recorded at the arm
-                        p.recorded = True
-                        self.store.save(p)
-                    if p.recorded and (today or p.trade_id in rows):
+                        booked = True
+                    if booked and (today or p.trade_id in rows):
                         self.exit_page(p, late=True)
             except Exception as e:
                 self.write("page_catch_up_fault", trade_id=p.trade_id, error=e.__class__.__name__)
@@ -427,10 +429,11 @@ class Runner:
             self.page("plans-unreadable", "Options clone: plan files unreadable", pg.exc_name(e), 5)
             return False
         self.journaled = self.journal.booked_trades()
+        with contextlib.suppress(Exception):  # `settle` raises none of them again, however the arm goes
+            self.raised |= self.journal.page_keys() or set()
         for p in self.plans:
-            if not p.recorded and book(p, self.journaled, self.write, self.fee):
-                p.recorded = True
-                self.store.save(p)
+            if not p.recorded:
+                self.record(p)
         if self.exits_only:
             self.off["exits-only"] = self.exits_only
         if any(
@@ -919,12 +922,21 @@ class Runner:
         self.market_read(faults, lambda: self.finalise_premarket(now))
         tape = self.market_read(faults, lambda: self.read_tape(now))
         bars, tapes, stalled, bars_ok = tape if tape is not None else self.no_tape()
-        for p in [p for p in self.plans if p.active]:
-            try:
-                self.manage(p, now, bars, tapes, stalled, bars_ok)
-            except Exception as e:  # its own and no other trade's; the poll still counts as failed, below
-                faults.append(e)
-                self.trade_error(p, e)
+        failed: set[str] = set()
+        for work in ([p for p in self.plans if p.active], self.plans):  # all are managed first, then all are settled
+            for p in work:
+                try:
+                    if work is self.plans:
+                        self.settle(p)
+                    else:
+                        self.manage(p, now, bars, tapes, stalled, bars_ok)
+                except Exception as e:  # its own and no other trade's; the poll still counts as failed, below
+                    if isinstance(e, OSError):
+                        self.unsaved.add(p.trade_id)
+                    if p.trade_id not in failed:
+                        failed.add(p.trade_id)
+                        faults.append(e)
+                        self.trade_error(p, e)
         day_pnl, week_pnl, from_peak = self.pnl_view()
         latched = self.latches.check(self.day, now, self.lim, day_pnl, week_pnl, from_peak)
         if latched and "latch" not in self.off:
@@ -1149,8 +1161,7 @@ class Runner:
                 ):
                     p.breakeven = True
                     self.write("breakeven", trade_id=p.trade_id)
-            if bid is not None or p.trade_id in self.unsaved:
-                lost = self.save_marks(p)
+                lost = self.book.try_save(p)
             if failed:
                 self.raw_fire(
                     f"{KEY_PREFIX}protect-failed-{trade_key(p.trade_id)}",
@@ -1189,16 +1200,19 @@ class Runner:
         ):  # the exit rules have had their turn; the poll still counts as failed, so it makes no entry
             raise lost
 
-    def save_marks(self, p: OptionPlan) -> OSError | None:
-        """Save what the bid moved: the best and the worst bid, the breakeven mark. A disk that takes no write holds back no
-        exit: they stay in memory, the error is given back, and the next poll saves them, with a bid or without one."""
-        try:
-            self.store.save(p)
-        except OSError as e:
-            self.unsaved.add(p.trade_id)
-            return e
-        self.unsaved.discard(p.trade_id)
-        return None
+    def settle(self, p: OptionPlan) -> None:
+        """What a poll still owes a trade once every trade has been managed. One that closed while its plan could not be
+        saved, or while the journal took no record, gets its record and its exit page, each once; one of an earlier day
+        that has its record gets no page here (`catch_up_pages` decides that). A plan whose last save failed is saved
+        again, and the poll counts as failed while it cannot be. An entry's is not: `sync_entry` saves it before a post,
+        and a plan on disk with a document that was never posted would read, after a restart, as one that may have been."""
+        over = p.state in ("closed", "unresolved") and not p.recorded
+        if over and (p.date == self.session or p.trade_id not in self.journaled):
+            self.finish(p)
+        if p.trade_id in self.unsaved and p.state != "entering":
+            lost = self.book.try_save(p)
+            if lost is not None:
+                raise lost
 
     def trade_error(self, p: OptionPlan, e: Exception) -> None:
         """An error that no one expected, at one trade: journaled at every poll that has it, paged once a trade."""
@@ -1398,11 +1412,19 @@ class Runner:
                 minutes=float(self.cfg["day"]["name_cooldown_after_loss_min"])
             )
 
+    def record(self, p: OptionPlan) -> bool:
+        """Put a finished trade on the journal, once; True once it is there. Its plan says so only when the disk took it."""
+        if not book(p, self.journaled, self.write, self.fee):
+            return False
+        p.recorded = True
+        p.recorded = self.book.try_save(p) is None
+        return True
+
     def finish(self, p: OptionPlan) -> None:
-        if book(p, self.journaled, self.write, self.fee):  # first: the pages below point at this record
-            p.recorded = True
-            self.store.save(p)
-        if p.state == "unresolved":
+        """The record of a trade that is over and its pages, each once: `settle` comes back until the record is saved."""
+        self.record(p)  # first: the pages below point at it
+        if p.state == "unresolved" and p.trade_id not in self.paged_by_hand:
+            self.paged_by_hand.add(p.trade_id)
             self.page(
                 "lot-taken-by-hand",
                 "Options clone: a lot was sold by hand",
