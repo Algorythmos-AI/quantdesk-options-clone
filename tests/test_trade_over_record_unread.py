@@ -252,3 +252,47 @@ def test_an_exit_that_sold_nothing_and_an_account_without_the_lot_wait_too(tmp_p
     g.gw.positions = []
     _go(g, 12)
     _waits(g, p, ["exit"])
+
+
+@pytest.mark.parametrize(("bid", "at"), [(1.6, 1.0), (1.2, 1.0), (0.9, 0.9)])
+def test_guard_the_days_figure_takes_the_last_bid_out_before_it_puts_the_stop_in(
+    tmp_path: Path, bid: float, at: float
+) -> None:
+    """At its stop (1.0), or at the last bid when that was lower: once, not both."""
+    g, p = _healthy(tmp_path)
+    Record(g.gw, p.entry_id, OVER, legs=None)
+    g.r.last_bid[p.trade_id], p.stop_price = bid, 1.0
+    g.gw.positions = []
+    _go(g, 1, bid)
+    assert g.r.book.waits(p, 0) and g.r.day_at_end() == pytest.approx((at - 1.5) * 100 - g.r.fee)
+
+
+@pytest.mark.parametrize("sure", [True, False])
+def test_the_page_to_close_by_hand_is_held_back_only_by_a_clean_reconcile(tmp_path: Path, sure: bool) -> None:
+    """An order service that is not sure of its account may have lost the row: the trade may still be there."""
+    g, p = _healthy(tmp_path)
+    Record(g.gw, p.entry_id, OVER, legs=None)
+    g.gw.positions = []
+    if not sure:
+        g.gw.ok, g.gw.unknown = False, ["POSITION_UNEXPLAINED"]
+    g.clock.t = sc.at("15:19")
+    _go(g, 45)
+    g.r.not_booked_page()
+    said = {k: m for k, _, m, _ in g.pages.texts}
+    assert bool([k for k in said if "flatten-required" in k]) is not sure
+    (flat,) = [m for k, m in said.items() if "not-flat" in k]
+    (last,) = [m for k, m in said.items() if "not-booked" in k]
+    for m in (flat, last):
+        assert f"trade 1 of {p.date}" in m and ("no longer holds" in m) is sure and sanitise.scrub(m) == m
+    assert g.gw.sent == []
+
+
+def test_an_account_that_is_no_longer_clean_after_the_check_lets_that_page_go(tmp_path: Path) -> None:
+    g, p = _healthy(tmp_path)
+    Record(g.gw, p.entry_id, OVER, legs=None)
+    g.gw.positions = []
+    g.clock.t = sc.at("15:19")
+    _go(g, 12)
+    g.gw.ok = False
+    _go(g, 30)
+    assert [k for k in g.pages.keys() if "flatten-required" in k]
