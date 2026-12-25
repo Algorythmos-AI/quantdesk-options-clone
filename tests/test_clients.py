@@ -498,6 +498,13 @@ def test_market_data_option_quote_halt_and_calendar_shapes() -> None:
     assert cal.session_for(dt.date(2026, 12, 2)) is not None and bt.tzinfo is not None
 
 
+def test_an_api_answer_nested_too_deeply_to_decode_is_no_answer() -> None:
+    deep = b'{"items": ' + b"[" * 200_000 + b"]" * 200_000 + b"}"
+    api = HttpApi("http://api", client=client(lambda r: httpx.Response(200, content=deep)))
+    assert api.focus() == (None, None)
+    assert api.edition(sc.DAY) is None
+
+
 def test_api_reads_focus_and_edition_signs_the_request_line_and_fails_to_none() -> None:
     from pydantic import SecretStr
     from quantdesk_core.publish import sign
