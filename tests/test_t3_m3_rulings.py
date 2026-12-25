@@ -330,6 +330,9 @@ NOT_A_QUANTITY: dict[str, Any] = {
 NOT_A_STATE: dict[str, dict[str, Any]] = {
     "positions-are-text": {"positions": "abc"},
     "positions-are-null": {"positions": None},
+    "positions-are-an-object": {"positions": {}},
+    "positions-are-empty-text": {"positions": ""},
+    "positions-are-a-filled-object": {"positions": {sc.OCC: ROW}},
     "an-infinite-kill-state": {"kill_state": float("inf")},
     "a-time-off-the-calendar": {"as_of": "9999-12-31T23:59:59-23:59"},
 }
@@ -369,11 +372,43 @@ def test_guard_a_whole_quantity_is_read_as_it_is(qty: Any, read: int) -> None:
     assert row.qty == read and type(row.qty) is int
 
 
+NOT_A_NAME: dict[str, Any] = {"null": None, "empty": "", "blank": " ", "number": 1, "true": True, "list": [sc.OCC]}
+
+
+@pytest.mark.parametrize("name", [*NOT_A_NAME, "missing"])
+def test_a_state_with_an_option_row_that_names_no_contract_is_unreadable(name: str) -> None:
+    """The underlying in `symbol` is not the contract's name: read as one, the held contract looks gone."""
+    row = {**ROW, "symbol": "SPY", "occ": NOT_A_NAME.get(name)}
+    if name == "missing":
+        del row["occ"]
+    with pytest.raises(it.GatewayError):
+        it.parse_state(_as_sent(_state_body(positions=[row])))
+
+
+@pytest.mark.parametrize("name", list(NOT_A_NAME))
+def test_a_state_with_a_share_row_that_names_no_symbol_is_unreadable(name: str) -> None:
+    row = {**ROW, "asset_class": "stock", "symbol": NOT_A_NAME[name], "occ": None}
+    with pytest.raises(it.GatewayError):
+        it.parse_state(_as_sent(_state_body(positions=[row])))
+
+
+def test_guard_what_the_gateway_sends_is_read() -> None:
+    """No position is an empty list. A share row has a null `occ` and goes by its `symbol`."""
+    assert it.parse_state(_as_sent(_state_body(positions=[]))).positions == ()
+    share = {**ROW, "asset_class": "stock", "symbol": "SPY", "occ": None}
+    rows = it.parse_state(_as_sent(_state_body(positions=[{**ROW, "symbol": "SPY"}, share]))).positions
+    assert [x.symbol for x in rows] == [sc.OCC, "SPY"]
+
+
 BAD_STATES: dict[str, Callable[[list[dict[str, Any]]], Any]] = {
     "a-null-row": lambda rows: [*rows, None],
     "a-text-row": lambda rows: ["x", *rows],
     "a-list-row": lambda rows: [*rows, []],
     "rows-are-text": lambda rows: "abc",
+    "rows-are-an-object": lambda rows: {},
+    "rows-are-empty-text": lambda rows: "",
+    "a-null-contract-name": lambda rows: [{**rows[0], "occ": None}],
+    "an-empty-contract-name": lambda rows: [{**rows[0], "occ": ""}],
     "an-infinite-quantity": lambda rows: [{**rows[0], "qty": float("inf")}],
     "a-quantity-in-text": lambda rows: [{**rows[0], "qty": "1"}],
     "a-fraction-of-a-contract": lambda rows: [{**rows[0], "qty": 1.5}],
