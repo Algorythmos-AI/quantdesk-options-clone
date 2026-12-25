@@ -107,3 +107,46 @@ def test_guard_an_arm_without_the_record_is_tried_again(tmp_path: Path, answer: 
     p = g.open_plan()
     _none(g, p.entry_id, NO_RECORD[answer])
     assert g.r.connect_at_arm() is False and "gateway" in g.r.off
+
+
+@pytest.mark.parametrize("which", ["entry", "protect"])
+@pytest.mark.parametrize("at", ["11:00", "15:10", "15:20"])
+def test_a_record_not_found_is_not_had_either_and_a_trade_that_is_over_waits(
+    tmp_path: Path, which: str, at: str
+) -> None:
+    g, p = _healthy(tmp_path)
+    if which == "protect":
+        p.protect_id = p.entry_id[:-1] + "f"
+        p.protect_sent, p.protect_sent_at = 1, (g.clock.t - dt.timedelta(minutes=10)).isoformat()
+        g.gw.statuses[p.entry_id] = it.IntentStatus(p.entry_id, "filled", 1, 1.5, protection=it.ProtectionView("none"))
+    real = g.gw.status
+    _none(g, p.protect_id if which == "protect" else p.entry_id, httpx.Response(404, json={"codes": ["UNKNOWN"]}))
+    g.gw.positions = []
+    if at != "11:00":
+        g.clock.t = sc.at(at) - dt.timedelta(seconds=10)
+    for _ in range(12):
+        g.quote(1.0, age_s=-9)
+        _poll(g)
+    assert g.gw.sent == [] and p.active and len(_pages(g)) == 1
+    assert not [k for k in g.pages.keys() if "by-hand" in k or "protect-failed" in k]
+    setattr(g.gw, "status", real)
+    done = it.ProtectionView("filled", 1, 1.05, None)
+    g.gw.statuses[p.entry_id] = it.IntentStatus(p.entry_id, "filled", 1, 1.5, protection=done)
+    _poll(g)
+    assert dataclasses.asdict(p)["state"] == "closed" and p.exit_fill == 1.05
+
+
+def test_guard_a_record_not_found_holds_no_exit_back_while_the_lot_is_held(tmp_path: Path) -> None:
+    g, p = _healthy(tmp_path)
+    _none(g, p.entry_id, httpx.Response(404, json={}))
+    g.quote(1.0, age_s=-9)
+    _poll(g)
+    assert g.gw.kinds()[-1] == "exit"
+
+
+def test_guard_an_account_that_was_not_read_stands_in_for_no_record(tmp_path: Path) -> None:
+    g, p = _healthy(tmp_path)
+    _none(g, p.entry_id, NO_RECORD["500"])
+    with pytest.raises(it.GatewayError):
+        g.r.book.sync_open(p)
+    assert _pages(g) == [] and p.trade_id not in g.r.book.unreadable
