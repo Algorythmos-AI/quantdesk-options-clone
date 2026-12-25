@@ -5,12 +5,14 @@ from __future__ import annotations
 
 import dataclasses
 import datetime as dt
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
 from quantdesk_options_clone import intents as it
 from quantdesk_options_clone.plan import OptionPlan
+from tests import scenario as sc
 from tests.rig import Rig
 from tests.test_t3_m3_blind_exit import _healthy
 from tests.test_trade_over_record_unread import OVER, Record, _go
@@ -153,3 +155,42 @@ def test_an_arm_that_reads_an_empty_list_sends_no_stop(tmp_path: Path) -> None:
     Record(g.gw, p.entry_id, OPEN)
     g.gw.positions = []
     assert g.r.connect_at_arm() is True and g.gw.sent == [] and p.state == "open"
+
+
+def _lists(g: Rig, p: OptionPlan, empty: Callable[[int], bool]) -> list[int]:
+    """The account's list by the number of its read, each read a second later than the one before; every exit ends unfilled."""
+    real, status, reads = g.gw.account, g.gw.status, [0]
+
+    def account() -> it.AccountView:
+        reads[0] += 1
+        rows = () if empty(reads[0]) else tuple(_held(p))
+        return dataclasses.replace(real(), positions=rows, positions_read_at=g.gw.now + dt.timedelta(seconds=reads[0]))
+
+    setattr(g.gw, "account", account)
+    setattr(g.gw, "status", lambda i: status(i) if i == p.entry_id else it.IntentStatus(i, "cancelled"))
+    return reads
+
+
+def test_the_two_reads_of_the_poll_at_1520_are_not_two_in_a_row(tmp_path: Path) -> None:
+    """The list is empty during that one poll only, and the lot is still held: it goes on being sold."""
+    g, p = _healthy(tmp_path)
+    _rests(g, p)
+    g.clock.t = sc.at("15:09") - dt.timedelta(seconds=10)
+    _lists(g, p, lambda _n: sc.at("15:20") <= g.clock.t < sc.at("15:20") + dt.timedelta(seconds=10))
+    while g.clock.t < sc.at("15:20"):
+        _go(g, 1, 1.6)
+    assert g.r.verified and p.active and _by_hand(g) == []
+    sent = len(p.exit_ids)
+    _go(g, 12, 1.6)
+    assert p.active and len(p.exit_ids) > sent
+
+
+def test_guard_a_flat_check_that_lists_the_lot_starts_the_count_again(tmp_path: Path) -> None:
+    g, p = _healthy(tmp_path)
+    _rests(g, p)
+    g.clock.t = sc.at("15:19") + dt.timedelta(seconds=50) - dt.timedelta(seconds=10)
+    reads = _lists(
+        g, p, lambda n: n in (2, 4)
+    )  # the polls of 15:20:00 and 15:20:10; the check's own read is between them
+    _go(g, 3, 1.6)
+    assert reads[0] == 4 and g.r.verified and p.active and _by_hand(g) == []
