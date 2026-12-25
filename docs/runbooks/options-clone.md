@@ -17,13 +17,16 @@
   and paged at once, and its plan file is written when the disk takes it: the engine saves again at every poll.
   A loss latch reached on a full disk is in force from that poll on, also when the loss has recovered since: `latched` is
   journaled and paged once, and the latch file is written when the disk takes it, with the time the limit was reached.
-- **Restart while the disk is full**: free space first. What was only in memory is lost, and the trade goes on from its last
-  saved plan: a breakeven mark that could not be saved is gone, so its stop level is the first one again (`premium_stop_pct`
-  under the fill) until a bid reaches `breakeven_after_pct` once more. The stop at the broker and every other exit are as
-  before. The engine does not know of an exit it could not save: if that one sold, the lot is booked as taken by hand; if
-  it did not, the engine sends an exit of its own under a new id, and the order service, which works one sell of a trade at a
-  time, is what keeps the two from selling twice. A loss latch that is not on disk yet is forgotten if the loss has
-  recovered by the restart; the order service has loss latches of its own.
+- **Restart while the disk is full**: free space, and let the running engine finish one good poll before you stop it. If
+  it has stopped already and the journal has a `latched` row or a `latched` page went out, keep entries off by hand (the
+  entries-off file, `entries_off` in the state folder) until the owner has looked. What was only in memory is lost, and
+  the trade goes on from its last saved plan: a breakeven mark that could not be saved is gone, so its stop level is the
+  first one again (`premium_stop_pct` under the fill) until a bid reaches `breakeven_after_pct` once more. The stop at the
+  broker and every other exit are as before. The engine does not know of an exit it could not save: if that one sold, the
+  lot is booked as taken by hand; if it did not, the engine sends an exit of its own under a new id, and the order
+  service, which works one sell of a trade at a time, is what keeps the two from selling twice. A loss latch that is not
+  on disk yet can be lost although the loss is real: a lot booked as taken by hand has no price and counts as 0, so after
+  the restart the limit no longer looks reached and entries are on. The order service has loss latches of its own.
 - **Chain broken**: the journal or the gateway's ledger fails verification. Entries stay off for the day; the owner looks
   at the break before the next arming.
 - **Latch**: `reset-latch day|week|drawdown "<reason>"` after the close, owner only; refused while a session runs.
