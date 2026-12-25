@@ -167,15 +167,18 @@ class IntentBook:
         with contextlib.suppress(OSError):
             self.store.save(p)
 
-    def _post(self, p: OptionPlan, doc: dict[str, Any], save: bool = True) -> it.Ack | None:
-        """Post once. None when the outcome is unknown (401, 503, a lost answer): the intent is read by its id, or posted
+    def _keep(self, p: OptionPlan, doc: dict[str, Any]) -> None:
+        p.seq += 1  # every new intent of the trade counts: entry, protects, exits
+        p.sent_docs[str(doc["intent_id"])] = dict(doc)
+
+    def _post(self, p: OptionPlan, doc: dict[str, Any], save: bool = True, kept: bool = False) -> it.Ack | None:
+        """Post once. `kept`: the caller has saved the document already, with the id. None when the outcome is unknown (401, 503, a lost answer): the intent is read by its id, or posted
         again unchanged, and never replaced by a new one."""
         closes = doc.get("kind") in ("exit", "flatten")
         if closes:
             self._posted(p)
-        if save:
-            p.seq += 1  # every new intent of the trade counts: entry, protects, exits
-            p.sent_docs[str(doc["intent_id"])] = dict(doc)
+        if save and not kept:
+            self._keep(p, doc)
             self.store.save(p)
         self.sent += 1
         try:
@@ -468,7 +471,11 @@ class IntentBook:
                 self.store.save(p)
                 if p.state == "closed":
                     return True
-            if s.state == "unknown":
+            if s.state == "unknown" and last not in p.sent_docs:
+                # its document is saved with its id, and before it is posted: without one it was never posted. It is made
+                # again below, on the same terms, and is the first exit of its number
+                p.exit_ids.pop()
+            elif s.state == "unknown":
                 ack = self._resend(p, last)  # never "not placed" on a 404 (C1): the same exit, unchanged and re-signed
                 if ack is not None and ack.refused and not ack.passing:
                     # refused before the gateway recorded it (an invalid intent, the engine's key or account_ref, an id
@@ -498,7 +505,7 @@ class IntentBook:
             # flatten, a failed stop) when the last was not, which goes at once. A flatten refused again and again
             # is one intent every `exit_resend_s`, never one every poll.
             last_forced = (p.sent_docs.get(last) or {}).get("kind") == "flatten"
-            if (reason not in FORCED_REASONS or last_forced) and p.exit_sent_at:
+            if last in p.exit_ids and (reason not in FORCED_REASONS or last_forced) and p.exit_sent_at:
                 since = (now - _t(p.exit_sent_at)).total_seconds()
                 if since < float(self.ex["exit_resend_s"]):
                     return False
@@ -513,7 +520,7 @@ class IntentBook:
             p.state = "unresolved"
             self.note(p, "lot-taken-by-hand", {"account": held_qty, "own": p.own_qty})
             return True
-        # 3. one collared limit sell, its id saved first
+        # 3. one collared limit sell, its id and its document saved first, in one write
         base = p.fill or 0.0
         ref = reference if reference is not None and reference > 0 else base
         doc = it.exit_intent(
@@ -536,8 +543,9 @@ class IntentBook:
             return False
         p.exit_ids.append(str(doc["intent_id"]))
         p.exit_sent_at = now.isoformat()
+        self._keep(p, doc)
         self.store.save(p)
-        ack = self._post(p, doc)
+        ack = self._post(p, doc, kept=True)
         if ack is not None and ack.refused:
             self.note(p, "exit-refused", ack.code)
         elif ack is not None and ack.flat is False:
