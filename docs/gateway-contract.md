@@ -55,7 +55,8 @@ Refusal codes the engine may see (logged, none is a disarm): `ENTITLEMENT_LOST`,
   a list, a quantity that is not a number) is a failed read of it. An entry's or a protect's record like that holds no exit
   back: what it still says is used, the exit goes out on its own rules (the gateway never sells more than it holds), and
   `record-unreadable` is paged once a trade, in the same poll. The record of an exit that went out is not guessed at: no new
-  exit is sent until it can be read, with the same page. While the account, read in the same poll, holds none of the contract,
+  exit is sent until it can be read, with the same page; but when it has ended and only its `codes` are damaged, its legs say what
+  it sold, and the engine goes on from them. While the account, read in the same poll, holds none of the contract,
   nothing is sent and nothing is booked for such a trade: it is over, and how it ended is in the record. The first record that
   can be read books it. Until then it stays open in the books (no new entry), is named in the page of the flat check at 15:20
   and in `not-booked` at the session's end, and counts at its stop in the `day` of `session_end`. No

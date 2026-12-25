@@ -105,6 +105,16 @@ class IntentBook:
             self.unreadable.add(p.trade_id)
             return instead
 
+    def _read_exit(self, p: OptionPlan, intent_id: str) -> it.IntentStatus:
+        """`_read` of an exit. One that cannot be read raises: it went out, and is not replaced on a guess. When it has ended and
+        only its codes are missing, its legs say what it sold, and that is gone by."""
+        try:
+            return self._read(p, intent_id)
+        except it.RecordUnreadable as e:
+            if e.known is None or not e.ended:
+                raise
+            return e.known
+
     def _resend(self, p: OptionPlan, intent_id: str) -> it.Ack | None:
         """Post the intent the plan sent under `intent_id`, unchanged and signed anew. Same terms, same id: the gateway answers
         a re-post from its record (a duplicate, the same refusal, or the outcome now) and never sends anything twice."""
@@ -407,7 +417,7 @@ class IntentBook:
         # 1. an earlier exit is read by its OWN id (it lists only the legs it caused) and never replaced while it works
         if p.exit_ids:
             last = p.exit_ids[-1]
-            s = self._read(p, last)  # one that cannot be read raises: it went out, and is not replaced on a guess
+            s = self._read_exit(p, last)
             credited = p.exit_credited_qty if p.exit_credited_id == last else 0
             if s.filled_qty > credited:
                 p.own_qty = max(p.own_qty - (s.filled_qty - credited), 0)

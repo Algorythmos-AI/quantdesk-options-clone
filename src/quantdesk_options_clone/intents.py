@@ -166,11 +166,13 @@ class GatewayUnknown(GatewayError):
 
 class RecordUnreadable(GatewayError):
     """An intent's own record came and cannot be read as it is. `known` is what it still says without the lists that cannot be
-    read; None when that cannot be told either."""
+    read; None when that cannot be told either. `ended`: the intent has ended, and its legs, read whole, say how: only its
+    codes are missing."""
 
-    def __init__(self, known: IntentStatus | None = None) -> None:
+    def __init__(self, known: IntentStatus | None = None, ended: bool = False) -> None:
         super().__init__("intent record unreadable")
         self.known = known
+        self.ended = ended
 
 
 @dataclass(frozen=True)
@@ -539,7 +541,8 @@ def parse_status(intent_id: str, body: Mapping[str, Any], protected: bool | None
     try:
         return _status(intent_id, body, protected)
     except _UNREADABLE as e:
-        raise RecordUnreadable(_known(intent_id, body, protected)) from e
+        known = _known(intent_id, body, protected)
+        raise RecordUnreadable(known, known is not None and _ended(known, body)) from e
 
 
 def _known(intent_id: str, body: Mapping[str, Any], protected: bool | None) -> IntentStatus | None:
@@ -552,6 +555,21 @@ def _known(intent_id: str, body: Mapping[str, Any], protected: bool | None) -> I
         except _UNREADABLE:
             continue
     return None
+
+
+def _ended(known: IntentStatus, body: Mapping[str, Any]) -> bool:
+    """Whether the legs of a record whose codes cannot be read tell how its intent ended: there are some, each is read, has
+    ended and has its count, and one that filled has more than none."""
+    legs = body.get("legs")
+    if known.state not in ("filled", "cancelled") or not isinstance(legs, list) or not legs:
+        return False
+    return all(
+        isinstance(x, Mapping)
+        and type(n := x.get("filled_qty")) is int
+        and ((end := _leg_state(x)) != "working" or x.get("state") == "refused")  # refused: it never went to work
+        and (n > 0 or end != "filled")
+        for x in legs
+    )
 
 
 def _status(intent_id: str, body: Mapping[str, Any], protected: bool | None) -> IntentStatus:

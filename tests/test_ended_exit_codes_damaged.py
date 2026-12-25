@@ -5,13 +5,16 @@ without the change."""
 from __future__ import annotations
 
 import datetime as dt
+import json
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from quantdesk_options_clone import intents as it
 from quantdesk_options_clone.plan import OptionPlan
 from tests.rig import Rig
+from tests.scenario import ROOT
 from tests.test_t3_m3_blind_exit import _healthy, _poll
 from tests.test_unreadable_record import _pages, _record
 
@@ -33,6 +36,18 @@ def _later(g: Rig, polls: int = 12) -> None:
     for _ in range(polls):
         g.quote(1.0, age_s=-9)
         _poll(g)
+
+
+@pytest.mark.parametrize(
+    ("name", "state", "sold"),
+    [("filled", "filled", 1), ("sell_refused_by_broker", "cancelled", 0), ("timed_out_reprotected", "cancelled", 0)],
+)
+def test_the_answers_recorded_of_the_order_service_say_how_it_ended(name: str, state: str, sold: int) -> None:
+    body = json.loads((ROOT / "tests" / "fixtures" / "execution" / f"intent_exit_{name}.json").read_text())
+    with pytest.raises(it.RecordUnreadable) as e:
+        it.parse_status("x", {**body.get("body", body), "codes": "x"})
+    assert e.value.ended and e.value.known is not None
+    assert (e.value.known.state, e.value.known.filled_qty) == (state, sold)
 
 
 @pytest.mark.parametrize("codes", CODES, ids=str)
