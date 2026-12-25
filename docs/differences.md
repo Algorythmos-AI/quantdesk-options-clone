@@ -37,6 +37,16 @@ decision field fails a replay whatever it is called (QD-DEC-0001 rule 2): a deci
 ### `blocking_quote_check`
 - An entry needs market-data's `usable: true` on the option quote; absent or false refuses it (`quote-not-usable`). It is the
   only "may enter" word the engine reads.
+- A `quote-not-usable` refusal says why in the signal's `contract_miss`, for the reader of the decision log only (nothing
+  here is weighed, and the reason stays the one word): `codes`, market-data's quality codes for that quote as received
+  (every one, in its order; null when none could be read), and `age_s`, the quote's age in seconds on the engine's clock
+  when it decided (not rounded; null with no readable time). The codes are written there only, never in `why`, whose
+  `codes` are the `off` gate's. Two places write it. At the chain it is the contract nearest the stock, with the chain's
+  `quality_failures` codes; a halt is then its own gate (`halt` in `failed`). At the last look before an entry it is the
+  chosen contract, with the codes of its own `/option/quote` answer, its age at the clock read after that answer, and
+  `halted`, because that answer's `usable` covers the halt state too: `false` only when market-data says the name is
+  trading and no market-wide halt is on, `true` when it says anything else, null when it does not say or could not be
+  read. A stale code beside a `halted` that is not `false` is not a refusal for the quote's age alone.
 - `feeds.quote_stale_flat_s: 60` is replaced by the blocking `feeds.quote_max_age_s: 5` (the config refuses more than 5):
   an option quote older than 5 s is not an entry candidate (`stale-quote`) and not a bid for an exit.
 - A quote stamped ahead of the clock by more than 2 s is never fresh (#725; decision change `future_dated_quote`); the paper desk's bid read counted its negative

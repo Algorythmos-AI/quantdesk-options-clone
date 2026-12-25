@@ -7,8 +7,8 @@ needs and are not in market-data's listed API yet.
 | Route | Use |
 |---|---|
 | `GET /bars?symbols=&timeframe=&start=&end=&adjustment=raw\|split` | minute and daily bars; `{"bars": {SYM: [...]}, "quality": {"ok", "codes", "symbols": {SYM: {"ok", "codes"}}}, "notes": [CODE], "next_page_token": null}`; stamped `x-qd-feed: sip`. The engine reads `quality.symbols` only: a symbol not named with `ok: true` and no code is "bars not ok" and is treated as a stalled stock feed for that root (no entry; an open position exits `stock-feed-stalled`). `notes` are journaled as codes only |
-| `GET /option/quote/{occ}` | the contract's latest quote, stamped `opra`, with the top-level `usable` flag; read once more just before an entry |
-| `GET /option/chain/{root}?expiry=&page_token=` | Alpaca's snapshots plus `quality_failures: {OCC: [codes]}`; the engine marks a quote it failed `usable: false` |
+| `GET /option/quote/{occ}` | the contract's latest quote, stamped `opra`, with the top-level `usable` flag; read once more just before an entry. When that read refuses the entry, the decision log keeps from the same answer `quality.codes` as received, the quote's time `t` (as its age) and `halt.state` with `halt.market_wide.halted` (as `halted`); only `usable` decides |
+| `GET /option/chain/{root}?expiry=&page_token=` | Alpaca's snapshots plus `quality_failures: {OCC: [codes]}`; the engine marks a quote it failed `usable: false` and keeps its codes as received for the decision log |
 | `GET /option/contracts/{root}?expiry=` or `?expiry_gte=&expiry_lte=` | `{contracts, open_interest, next_page_token}` (an execution relay) |
 | `GET /halt/{symbol}` | `halted` is true for halted and unknown, with `halted_at` and `resumed_at` |
 | `GET /calendar?start=&end=` | `days`, `start`, `end`, `broker_time` (null refuses the skew check); the engine asks for 7 days back and 21 ahead of today (market-data holds only 10 back and refuses a range before that) |

@@ -1,4 +1,4 @@
-# Ported from trading-lab-research@96b66c09 src/wt/options/chain.py; changes: package renamed, record ids removed; quote_stale_flat_s (60) replaced by the blocking quote_max_age_s (5), a future-dated quote is refused before the age check and `Quote.fresh` added (#725); the entry limit goes out on the gateway's option grid, rounded up (finding 23)
+# Ported from trading-lab-research@96b66c09 src/wt/options/chain.py; changes: package renamed, record ids removed; quote_stale_flat_s (60) replaced by the blocking quote_max_age_s (5), a future-dated quote is refused before the age check and `Quote.fresh` added (#725); the entry limit goes out on the gateway's option grid, rounded up (finding 23); a quote keeps market-data's quality codes for the decision log
 """The options clone's contract choice. Pure: no network, no clock (callers pass the time).
 
 It reads the broker's option snapshots as they come (`latestQuote` with a timestamp, `greeks`, `impliedVolatility`,
@@ -58,6 +58,7 @@ class Quote:
     volume: float
     modelled: bool = False  # delta and iv worked out here from the quote's mid (the feed sent none)
     usable: bool | None = None  # market-data's `usable` flag: the only word that an entry may use this quote
+    codes: tuple[str, ...] | None = None  # market-data's quality codes for it (`quality_codes`): logged, never read
 
     @property
     def mid(self) -> float | None:
@@ -95,6 +96,13 @@ def _obj(v: Any) -> Mapping[str, Any]:
     return v if isinstance(v, Mapping) else {}
 
 
+def quality_codes(v: Any) -> tuple[str, ...] | None:
+    """market-data's quality codes for one quote exactly as it sent them: every one, in its order. A list that holds
+    anything but text, or no list at all, is None ("none that can be read"): a code is never dropped, sorted or
+    deduplicated, because a reader tells "stale" from "stale and crossed" by the whole list."""
+    return tuple(v) if isinstance(v, list) and all(isinstance(c, str) for c in v) else None
+
+
 def parse_snapshots(raw: Mapping[str, Any]) -> list[Quote]:
     """The `snapshots` object of `/v1beta1/options/snapshots`, as quotes. A row that cannot be read is left out; a
     missing bid, ask or greek stays None (a blank is honest, a made-up number is not)."""
@@ -120,6 +128,7 @@ def parse_snapshots(raw: Mapping[str, Any]) -> list[Quote]:
                 _num(day.get("v")) or 0.0,
                 False,
                 snap.get("usable") if isinstance(snap.get("usable"), bool) else None,
+                quality_codes(snap.get("quality_codes")),
             )
         )
     return out
@@ -162,6 +171,7 @@ def with_model(quotes: Sequence[Quote], spot: float, now: dt.datetime) -> list[Q
                     q.volume,
                     True,
                     q.usable,
+                    q.codes,
                 )
         out.append(q)
     return out
@@ -305,6 +315,8 @@ def _miss(
     age = q.age_s(now)
     if why == "stale-quote":
         out |= {"age_s": None if age is None else round(age, 1), "max_s": stale_s}
+    elif why == "quote-not-usable":  # why market-data failed it and its age on this clock, unrounded: logging only
+        out |= {"codes": None if q.codes is None else list(q.codes), "age_s": age}
     elif why == "delta-below-floor":
         out |= {"floor": floor}
     elif why == "premium-over-cap":
