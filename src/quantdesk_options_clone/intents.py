@@ -164,6 +164,15 @@ class GatewayUnknown(GatewayError):
     intent's id, or send the identical intent again (same terms, same id)."""
 
 
+class RecordUnreadable(GatewayError):
+    """An intent's own record came and cannot be read as it is. `known` is what it still says without the lists that cannot be
+    read; None when that cannot be told either."""
+
+    def __init__(self, known: IntentStatus | None = None) -> None:
+        super().__init__("intent record unreadable")
+        self.known = known
+
+
 @dataclass(frozen=True)
 class Ack:
     status: str  # accepted | duplicate | already_protected | refused
@@ -521,13 +530,28 @@ def _list(body: Mapping[str, Any], key: str) -> list[Any]:
     return v
 
 
+_UNREADABLE: Final = (KeyError, TypeError, ValueError, OverflowError, RecursionError)
+
+
 def parse_status(intent_id: str, body: Mapping[str, Any], protected: bool | None = None) -> IntentStatus:
-    """An intent's own record in the engine's words (`_status`). A record that cannot be read is a GatewayError and nothing
-    else, whatever it holds."""
+    """An intent's own record in the engine's words (`_status`). A record that cannot be read is a RecordUnreadable and
+    nothing else, whatever it holds."""
     try:
         return _status(intent_id, body, protected)
-    except (KeyError, TypeError, ValueError, OverflowError, RecursionError) as e:
-        raise GatewayError("intent record unreadable") from e
+    except _UNREADABLE as e:
+        raise RecordUnreadable(_known(intent_id, body, protected)) from e
+
+
+def _known(intent_id: str, body: Mapping[str, Any], protected: bool | None) -> IntentStatus | None:
+    """What a record that cannot be read still says: with each list that is no list left empty, else with both."""
+    no_list: dict[str, list[Any]] = {k: [] for k in ("codes", "legs") if not isinstance(body.get(k, []), list)}
+    both: dict[str, list[Any]] = {"codes": [], "legs": []}
+    for empty in (no_list, both):
+        try:
+            return _status(intent_id, {**body, **empty}, protected)
+        except _UNREADABLE:
+            continue
+    return None
 
 
 def _status(intent_id: str, body: Mapping[str, Any], protected: bool | None) -> IntentStatus:

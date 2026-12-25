@@ -1129,6 +1129,15 @@ class Runner:
                 self.exit(p, reason or p.exit_reason or "retry", now, bid)
         except GatewayError as e:
             self.write("manage_fault", trade_id=p.trade_id, error=str(e)[:80])
+        finally:
+            if p.trade_id in self.book.unreadable:  # after the exit, which goes first
+                self.trade_page(
+                    "record-unreadable",
+                    p,
+                    "Options clone: an order record cannot be read",
+                    "The order service's record of an order of one trade cannot be read. The trade's exits still go out, unless it is the record of an exit already sent. The plan file names the trade.",
+                    4,
+                )
 
     def position_protected(self, p: OptionPlan) -> bool | None:
         """`protected_at_broker` of the engine's own position in the contract; None when the account was not read or

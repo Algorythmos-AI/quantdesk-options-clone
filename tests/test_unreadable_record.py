@@ -3,6 +3,7 @@ record still says counts. The order service never sells more than it holds. Test
 
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
 from pathlib import Path
 from typing import Any
@@ -41,7 +42,7 @@ BAD: dict[str, dict[str, Any]] = {
     "codes-text": {"codes": "x"},
     "codes-null": {"codes": None},
     "both": {"codes": {}, "legs": {}},
-    "a-leg-without-a-count": {"legs": [{**LEG, "filled_qty": "x"}]},
+    "a-filled-leg-without-a-count": {"legs": [{**LEG, "broker_status": "filled", "filled_qty": "x"}]},
     "a-count-that-is-none": {"filled_qty": float("nan")},
 }
 
@@ -50,13 +51,13 @@ def _record(g: Rig, intent_id: str, **over: Any) -> None:
     """The order service's own record of one intent, read as the client reads it; `over` replaces keys."""
     real = g.gw.status
 
-    def status(i: str) -> it.IntentStatus:
-        if i != intent_id:
-            return real(i)
-        held = [x for x in g.gw.positions if x.qty and x.intent_id == i]
-        return it.parse_status(i, {**RECORD, **over}, any(x.protected for x in held))
+    def status(intent: str) -> it.IntentStatus:
+        if intent != intent_id:
+            return real(intent)
+        held = [x for x in g.gw.positions if x.qty and x.intent_id == intent]
+        return it.parse_status(intent, {**RECORD, **over}, any(x.protected for x in held))
 
-    g.gw.status = status  # type: ignore[method-assign]
+    setattr(g.gw, "status", status)
 
 
 def _pages(g: Rig) -> list[str]:
@@ -107,7 +108,8 @@ def test_an_entry_that_filled_is_managed_when_only_its_lists_cannot_be_read(tmp_
     _record(g, p.entry_id, **{"state": "open", **BAD[bad]})
     g.quote(HEALTHY)
     g.r.step()
-    assert (p.state, p.fill, p.own_qty) == ("open", 1.5, 1) and len(_pages(g)) == 1
+    now = dataclasses.asdict(p)
+    assert (now["state"], now["fill"], now["own_qty"]) == ("open", 1.5, 1) and len(_pages(g)) == 1
     g.clock.t = DUE - dt.timedelta(seconds=10)
     _poll(g)
     assert g.gw.kinds() == ["flatten"]
@@ -170,10 +172,10 @@ def test_guard_a_record_read_that_fails_still_waits_for_the_next_poll(tmp_path: 
     """No answer is not an answer that cannot be read: this is unchanged."""
     g, p = _healthy(tmp_path)
 
-    def down(_i: str) -> it.IntentStatus:
+    def down(_intent: str) -> it.IntentStatus:
         raise it.GatewayError("status read: http 500")
 
-    g.gw.status = down  # type: ignore[method-assign]
+    setattr(g.gw, "status", down)
     g.quote(1.0, age_s=-9)
     _poll(g)
     assert g.gw.sent == [] and p.state == "open" and len(_faults(g)) == 1 and _pages(g) == []

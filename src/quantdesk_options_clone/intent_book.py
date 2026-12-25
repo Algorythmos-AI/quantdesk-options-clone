@@ -60,12 +60,32 @@ class IntentBook:
         self.exit_sent_at: dt.datetime | None = (
             None  # when the last send of an exit or a flatten ended, answered or lost
         )
+        self.unreadable: set[str] = set()  # trades with an intent record that came and could not be read: paged
         self.unknown: set[str] = set()  # intents whose send outcome is unknown: resolved by id before anything else
 
     # ---- plumbing ----------------------------------------------------------------------------
     def note(self, p: OptionPlan, *what: Any) -> None:
         p.notes.append([self.now().isoformat(), *what])
         self.store.save(p)
+
+    def _read(self, p: OptionPlan, intent_id: str) -> it.IntentStatus:
+        """The intent's own record. One that cannot be read raises, and the trade is noted for its page."""
+        try:
+            return self.g.status(intent_id)
+        except it.RecordUnreadable:
+            self.unreadable.add(p.trade_id)
+            raise
+
+    def _read_part(self, p: OptionPlan, intent_id: str, instead: it.IntentStatus | None) -> it.IntentStatus:
+        """`_read` of an entry or a protect intent: what a record that cannot be read still says, or `instead` when it says
+        nothing (None: raise). It holds no exit back: the order service itself never sells more than it holds."""
+        try:
+            return self._read(p, intent_id)
+        except it.RecordUnreadable as e:
+            s = e.known or instead
+            if s is None:
+                raise
+            return s
 
     def _resend(self, p: OptionPlan, intent_id: str) -> it.Ack | None:
         """Post the intent the plan sent under `intent_id`, unchanged and signed anew. Same terms, same id: the gateway answers
@@ -163,7 +183,7 @@ class IntentBook:
         """Resolve an entry by its id: filled, still working, or ended without a fill. Unknown stays pending (C1)."""
         if p.state != "entering":
             return
-        s = self.g.status(p.entry_id)
+        s = self._read_part(p, p.entry_id, None)
         if s.state == "unknown":
             # Not "never placed" (C1): a 404, or an outcome the gateway is still resolving. The same intent is posted again,
             # re-signed: the gateway answers its outcome and never sends the entry twice. Until it is known the entry stays
@@ -184,7 +204,7 @@ class IntentBook:
         gateway owns the order), so it says so. True when that is the case."""
         if p.state != "entering":
             return False
-        s = self.g.status(p.entry_id)
+        s = self._read_part(p, p.entry_id, None)
         if s.filled_qty > 0 and (s.state == "filled" or s.terminal):
             self._filled(p, s)
             return False
@@ -217,7 +237,9 @@ class IntentBook:
         runner closes the position; None otherwise. `protected`: the account's `protected_at_broker` for the position."""
         if p.state not in ("open", "exiting") or not p.entry_id or p.fill is None:
             return None
-        s = self.g.status(p.entry_id)
+        # with nothing to be read in the record, the account's own word on the stop stands alone
+        stop = it.ProtectionView("none" if protected is False else "resting")
+        s = self._read_part(p, p.entry_id, it.IntentStatus(p.entry_id, "filled", protection=stop))
         pr = s.protection
         if pr.state == "filled" and pr.filled_qty > 0:
             p.own_qty = max(p.own_qty - pr.filled_qty, 0)
@@ -252,7 +274,7 @@ class IntentBook:
             p.unprotected_since = ""  # a stop rests again: the timer clears here, before any early return below
             self.store.save(p)
         if p.protect_id:  # a protect intent was sent: it is the stop now, and its own status is the one to read
-            ps = self.g.status(p.protect_id)
+            ps = self._read_part(p, p.protect_id, it.IntentStatus(p.protect_id, "working"))
             if ps.filled_qty > 0 and (ps.state == "filled" or ps.terminal):
                 p.own_qty = max(p.own_qty - ps.filled_qty, 0)
                 if p.own_qty == 0:
@@ -276,7 +298,9 @@ class IntentBook:
             broker_unprotected or pr.state in ("missing", "given_up") or (pr.state == "none" and age > PROTECT_GRACE_S)
         )
         if not missing and p.protect_id:
-            missing = self.g.status(p.protect_id).terminal  # the re-sent stop itself ended unfilled
+            missing = self._read_part(
+                p, p.protect_id, it.IntentStatus(p.protect_id, "working")
+            ).terminal  # the re-sent stop itself ended unfilled
         if not missing:
             if p.unprotected_since:
                 p.unprotected_since = ""
@@ -347,7 +371,7 @@ class IntentBook:
         # 1. an earlier exit is read by its OWN id (it lists only the legs it caused) and never replaced while it works
         if p.exit_ids:
             last = p.exit_ids[-1]
-            s = self.g.status(last)
+            s = self._read(p, last)  # one that cannot be read raises: it went out, and is not replaced on a guess
             credited = p.exit_credited_qty if p.exit_credited_id == last else 0
             if s.filled_qty > credited:
                 p.own_qty = max(p.own_qty - (s.filled_qty - credited), 0)
