@@ -133,8 +133,8 @@ def test_one_that_was_never_posted_ends_when_its_time_is_up(tmp_path: Path, disk
     assert g.clock.t >= g.r.entry_deadline(g.r.plans[0])
 
 
-def test_guard_one_whose_answer_was_lost_is_posted_again_however_late(tmp_path: Path, disk: Disk) -> None:
-    """It may be at the order service: the same intent is what asks for its outcome."""
+def test_one_whose_answer_was_lost_is_only_read_once_its_time_is_up(tmp_path: Path, disk: Disk) -> None:
+    """It may be at the order service, so it stays pending; posted now, one that is not there would open a trade late."""
     g = Rig(tmp_path, "10:58")
     g.gw.lose_sends = True
     entry = entering(g)
@@ -142,16 +142,18 @@ def test_guard_one_whose_answer_was_lost_is_posted_again_however_late(tmp_path: 
     _go(g, None, 30)
     disk.full = False
     _go(g, None)
-    assert [d["intent_id"] for d in g.gw.sent if d["kind"] == "entry"] == [entry, entry]
+    assert [d["intent_id"] for d in g.gw.sent] == [entry]
+    assert g.r.plans[0].state == "entering" and g.r.context().unknown_outstanding
 
 
 def test_guard_after_a_restart_one_with_its_document_goes_by_the_contract(tmp_path: Path, disk: Disk) -> None:
-    """The new engine cannot tell whether it was posted."""
+    """The new engine cannot tell whether it was posted. Its time is up, so it is read, and keeps every new entry off."""
     g = Rig(tmp_path, "10:58")
     g.gw.lose_sends = True
     entry = entering(g)
     g2 = _next(tmp_path, 2, "11:30")
-    assert [d["intent_id"] for d in g2.gw.sent] == [entry]
+    assert g2.gw.sent == [] and [p.entry_id for p in g2.r.plans if p.state == "entering"] == [entry]
+    assert g2.r.context().unknown_outstanding
 
 
 def test_guard_one_without_its_document_that_the_order_service_knows_is_its_own_record(tmp_path: Path) -> None:

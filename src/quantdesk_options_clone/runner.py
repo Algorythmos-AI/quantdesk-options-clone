@@ -189,6 +189,7 @@ class Runner:
         self.book.held = self.held_qty
         self.book.unsaved = self.unsaved
         self.book.short_twice = self.short_twice
+        self.book.refused_now = self.entry_refused_now
         self.policy = str(self.cfg["names"].get("expiry", "same_day"))
         if self.policy not in EXPIRY_POLICIES:
             raise ValueError(f"names.expiry: {self.policy!r} is not one of {EXPIRY_POLICIES}")
@@ -398,12 +399,34 @@ class Runner:
             orders_today=sum(p.seq - p.held_back for p in today),
             open_positions=sum(p.state in ("open", "exiting") for p in self.plans),
             unknown_outstanding=any(p.state == "entering" and p.trade_id != self.sending for p in self.plans),
+            entering={p.trade_id for p in self.plans if p.state == "entering"},
             account_holds=set(self.account_holds),
             entries_off_file=self.entries_off_file(),
             latched=self.latches.active(self.day),
             entries_off="; ".join(sorted(set(off.values()))) or None,
             market_open=self.ck.open <= self.now() < self.ck.close,
             last_entry=self.last_entry_for_names(),
+        )
+
+    def entry_refused_now(self, p: OptionPlan) -> str | None:
+        """Why an entry like the plan's would be refused if it were made now, or None: the entry check without the plan
+        itself, and the pauses after losses, which an entry already decided on has not met."""
+        streak, last_loss = self.losing_streak()
+        if streak >= int(self.cfg["day"]["done_after_losses"]):
+            return "losses"
+        if self.loss_paused(streak, last_loss, self.now()):
+            return "loss-pause"
+        nm = self.names.get(p.root)
+        if nm is not None and nm.cooldown_until is not None and self.now() < nm.cooldown_until:
+            return "cooldown"
+        return self.book.refused_by_check(p)
+
+    def loss_paused(self, streak: int, last_loss: dt.datetime | None, now: dt.datetime) -> bool:
+        d = self.cfg["day"]
+        return (
+            streak >= int(d["loss_pause_after"])
+            and last_loss is not None
+            and now < last_loss + dt.timedelta(minutes=float(d["loss_pause_min"]))
         )
 
     def last_entry_for_names(self) -> dt.datetime:
@@ -1139,6 +1162,14 @@ class Runner:
                                 "Past its time to live; entries stay off until it ends.",
                                 4,
                             )
+                        elif p.state == "entering":
+                            self.trade_page(
+                                "entry-unknown",
+                                p,
+                                "Options clone: how an entry ended is not known",
+                                "The order service has no answer about an entry past its time to live. It is not sent again, only read, and no new entry is made until its record shows up. If it did fill, the trade is taken over and closed like any other. The plan file names it.",
+                                4,
+                            )
                 except OSError as e:  # what it found stands, and what follows from it is done once, here
                     lost = e
                 if p.state == "open":
@@ -1622,11 +1653,7 @@ class Runner:
         dcfg = self.cfg["day"]
         if streak >= int(dcfg["done_after_losses"]):
             self.off.setdefault("losses", f"{streak} losses in a row")
-        paused = (
-            streak >= int(dcfg["loss_pause_after"])
-            and last_loss is not None
-            and now < last_loss + dt.timedelta(minutes=float(dcfg["loss_pause_min"]))
-        )
+        paused = self.loss_paused(streak, last_loss, now)
         late = now.astimezone(NEW_YORK).strftime("%H:%M") >= str(self.cfg["contract"]["late_from"])
         self.entries(now, bars, tapes, stalled, streak, last_loss, paused, late, bars_ok)
 

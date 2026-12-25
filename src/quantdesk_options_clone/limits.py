@@ -73,6 +73,7 @@ class Context:
     orders_today: int = 0
     open_positions: int = 0
     unknown_outstanding: bool = False  # an intent whose outcome is not yet known
+    entering: set[str] = field(default_factory=set)  # the trades that is said of, when the runner named them
     account_holds: set[str] = field(default_factory=set)  # every option symbol the account holds
     entries_off_file: bool = False
     latched: str | None = None

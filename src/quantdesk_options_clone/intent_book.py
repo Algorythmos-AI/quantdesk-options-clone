@@ -9,7 +9,8 @@ Rules this module keeps, whatever the runner asks:
     An entry has no such exception: it is not posted, nor posted again, by a call that could not save the plan, and one that
     was never posted ends (`_never_posted`). Nor has a stop.
   * An intent whose outcome is not known (a timeout, a lost answer, a 404 on its status) stays pending. It is read again
-    by its id on the next call and never taken for "not placed" (C1).
+    by its id on the next call and never taken for "not placed" (C1). An entry is posted again only while it would still
+    be allowed as a new one (`_may_repost`); after that it is only read, for as long as its outcome is not known.
   * The entry carries the stop that rests at the broker once it fills. The engine only checks that it is resting and, if
     it is not, sends a protect intent (#716), at most `exits.protect_max_rerest` times; after that the position is closed.
   * Every exit is one collared limit sell of the engine's own lots. The gateway cancels the resting stop first.
@@ -85,6 +86,8 @@ class IntentBook:
         )  # what the account holds of it: the runner's word
         # whether two reads of the account in a row, each a new one, list fewer than the engine's: the runner's word too
         self.short_twice: Callable[[OptionPlan], bool] = lambda _p: True
+        # why a new entry in the plan's place would be refused now, or None: the runner's word (`check_entry` and its blocks)
+        self.refused_now: Callable[[OptionPlan], str | None] = self.refused_by_check
         self.unknown: set[str] = set()  # intents whose send outcome is unknown: resolved by id before anything else
         self.unposted: set[str] = set()  # entry intents this process made and never posted: their save failed
         self.unsaved: set[str] = set()  # trades of which the last save failed: the runner saves them at every poll
@@ -289,7 +292,8 @@ class IntentBook:
             self.store.save(p)
 
     def sync_entry(self, p: OptionPlan) -> None:
-        """Resolve an entry by its id: filled, still working, or ended without a fill. Unknown stays pending (C1)."""
+        """Resolve an entry by its id: filled, still working, or ended without a fill. Unknown stays pending (C1), and what
+        ends it is the order service's own record of it, whenever that shows up: a fill is taken into the plan then."""
         if p.state != "entering":
             return
         s = self._read_part(p, p.entry_id, None)
@@ -298,10 +302,13 @@ class IntentBook:
             self.note(p, "entry-never-posted")
             return
         if s.state == "unknown":
-            # Not "never placed" (C1): a 404, or an outcome the gateway is still resolving. The same intent is posted again,
-            # re-signed: the gateway answers its outcome and never sends the entry twice. Until it is known the entry stays
-            # pending, which keeps every new entry off (outcome-unknown). No entry goes out while the plan cannot be saved,
-            # so it is saved once more first, and a failure ends the poll's work on it.
+            # Not "never placed" (C1): a 404, or an outcome the gateway is still resolving. Until it is known the entry stays
+            # pending, which keeps every new entry off (outcome-unknown). The same intent is posted again, re-signed: the
+            # gateway answers its outcome and never sends the entry twice. But one that the gateway never got is a new entry
+            # to it, so it is posted only while it would still be allowed, and is only read from then on. No entry goes out
+            # while the plan cannot be saved, so it is saved once more first, and a failure ends the poll's work on it.
+            if not self._may_repost(p):
+                return
             self.store.save(p)
             ack = self._resend(p, p.entry_id)
             if ack is not None and ack.refused:
@@ -314,20 +321,40 @@ class IntentBook:
             p.state = "cancelled" if s.state != "rejected" else "rejected"
             self.note(p, "entry-unfilled", s.state, s.code)
 
+    def _entry_ends(self, p: OptionPlan) -> dt.datetime:
+        """When the time to live of a sent entry is up, by its document."""
+        return _t(p.entry_sent_at) + dt.timedelta(seconds=int(p.sent_docs[p.entry_id]["order"]["ttl_s"]))
+
+    def _may_repost(self, p: OptionPlan) -> bool:
+        """Whether posting the entry again could open no trade that a new entry could not open now."""
+        return self.now() < self._entry_ends(p) and self.refused_now(p) is None
+
+    def refused_by_check(self, p: OptionPlan) -> str | None:
+        """`check_entry` of the plan's own entry, as if it had not been made: neither its open outcome nor its place in the
+        day's order count stands in its own way."""
+        c = self.ctx()
+        others = c.unknown_outstanding and c.entering != {p.trade_id}
+        c = replace(c, unknown_outstanding=others, orders_today=c.orders_today - 1)
+        try:
+            check_entry(int(self.cfg["order"]["contracts"]), p.limit, c, self.lim, p.symbol, p.root)
+        except EntryRefused as e:
+            return e.code
+        return None
+
     def _never_posted(self, p: OptionPlan) -> bool:
         """Whether an entry the order service does not know was never posted, and never will be. Its document is kept before the
         post, so one that has none was not (as an exit, in `exit_now`). One that has it, and that this process knows it did
         not post (its save failed), still goes out while its time to live runs, and not after. An engine that started since
-        cannot tell it from one whose answer was lost: that one is posted again, whatever the time (C1)."""
-        doc = p.sent_docs.get(p.entry_id)
-        if doc is None:
+        cannot tell it from one whose answer was lost: that one stays pending, and is read (C1)."""
+        if p.entry_id not in p.sent_docs:
             return True
-        ends = _t(p.entry_sent_at) + dt.timedelta(seconds=int(doc["order"]["ttl_s"]))
-        return p.entry_id in self.unposted and self.now() >= ends
+        return p.entry_id in self.unposted and self.now() >= self._entry_ends(p)
 
     def entry_overrun(self, p: OptionPlan) -> bool:
         """The entry's time to live is up and the gateway still reports it working: the engine cannot cancel (the
-        gateway owns the order), so it says so. True when that is the case."""
+        gateway owns the order), so it asks for it. True when that is the case. One whose outcome is not known gets no
+        cancel: the gateway would answer that it knows no such entry, and would give the same answer to the same cancel
+        once the entry has reached it after all."""
         if p.state != "entering":
             return False
         s = self._read_part(p, p.entry_id, None)
@@ -337,6 +364,8 @@ class IntentBook:
         if s.terminal:
             p.state = "cancelled"
             self.note(p, "entry-unfilled", s.state)
+            return False
+        if s.state == "unknown":
             return False
         self.note(p, "entry-cancel-unconfirmed")
         doc = it.cancel_intent(

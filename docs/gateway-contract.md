@@ -16,7 +16,7 @@ a later second than the last.
 | 400, 409, 413, 422 | a refusal: its codes are logged. A re-post gets the same refusal, so the engine does not re-post an entry. |
 | 422 `BROKER_UNREADABLE`, `EXIT_FAILED`, `LEASE_*` on an exit, flatten or protect | passing: the identical intent is re-posted (re-signed) and the gateway runs it again. |
 | 401 `REPLAYED` or `UNAUTHENTICATED` | never final: re-post, signed at a later second. |
-| 503 `OUTCOME_UNKNOWN` (an entry) or `UPSTREAM_UNAVAILABLE` | unknown outcome: the same entry is re-posted later, whatever the hour, and no new entry for the same idea is made. 200 `duplicate` once it works; 422 if it never took. |
+| 503 `OUTCOME_UNKNOWN` (an entry) or `UPSTREAM_UNAVAILABLE` | unknown outcome, and no new entry is made until it is known. The same entry is re-posted (200 `duplicate` once it works; 422 if it never took) only inside its own time to live and only while a new entry would be allowed: the gateway runs an entry it never got as a new one, however old. After that the engine only reads it, sends no cancel for it, and pages once. A record that shows up ends the wait: a fill is taken into the plan and closed like any other. |
 
 Refused before send (the day's order count, `intents.REFUSED_BEFORE_SEND`): the engine does not count toward
 `max_orders_per_day` an intent refused with only these codes, so the gateway must return them only on paths where
