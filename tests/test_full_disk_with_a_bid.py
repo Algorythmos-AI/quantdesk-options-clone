@@ -202,3 +202,19 @@ def test_a_restart_on_a_full_disk_sets_the_breakeven_mark_again_when_the_bid_is_
     assert q.breakeven
     _go(g2, 1.45, 3)
     assert q.exit_reason == "breakeven" and g.gw.kinds() == ["exit"]
+
+
+@pytest.mark.parametrize("stop", ["missing", "given_up"])
+@pytest.mark.parametrize("at", ["11:00", "15:10"])
+def test_a_trade_whose_stop_cannot_be_rested_is_closed_on_a_full_disk(
+    tmp_path: Path, disk: Disk, stop: str, at: str
+) -> None:
+    """It has no stop at the broker: its exit is all it has."""
+    g, p = _healthy(tmp_path)
+    _to(g, at)
+    g.gw.statuses[p.entry_id] = it.IntentStatus(p.entry_id, "filled", 1, 1.5, protection=it.ProtectionView(stop))
+    g.gw.positions = [it.HeldPosition(p.symbol, 1, "option", None, True, False, p.entry_id)]
+    disk.full = True
+    _go(g, 1.6, 12)
+    assert p.exit_reason == ("flatten" if at == "15:10" and stop == "missing" else "protect-failed")
+    assert set(g.gw.kinds()) == {"flatten"} and len({d["intent_id"] for d in g.gw.sent}) == 1 == len(p.exit_ids)
