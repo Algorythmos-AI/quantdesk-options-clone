@@ -181,8 +181,10 @@ Not decision fields. Where QD-DEC-0001 registers the behaviour as a decision cha
    the limit: the trade is taken over with its true price, closed as any other and booked once. Nothing is asked of the owner
    at night. Exits without an entry price need rules that are not decided. Held by `tests/test_entry_record_never_read.py`.
 8b. **An entry is never posted at or after its deadline.** The clock is read again after the last look at the quote and after
-   the save, and the time to live that goes out is never more than what is left (`guard-deadline-passed`, journal
-   `entry_not_sent`).
+   the save, and the time to live of that first post is never more than what is left; on a disk that is slow at every save the
+   document is made at most three times and then not sent (`guard-deadline-passed`, journal `entry_not_sent`). A post again
+   of the same intent carries its first time to live, which the order service counts anew if it never got the first one: so
+   none goes out in the last 30 s, and one just before that can work past the deadline.
 9. **Data and focus** come from market-data and quantdesk-api; no request names a feed; the pipeline jobs record the stamp
    market-data gave. One chain read per finished bar (the paper desk re-read it for each signal).
 10. **Entry stop level** (decision change `entry_stop_level`) is 25% under the entry limit (the fill is not known when the intent is sent); the software stop rule

@@ -265,14 +265,18 @@ class IntentBook:
             self.refused = {"by": "guard", "code": code, "limit": p.limit, "stop": p.stop_price}
             self.note(p, "entry-refused", code)
             return
+        made = 0
         while True:  # until the document on the disk gives no more time than is left: its save may have been slow
-            now = self.now()
+            began, now = now, self.now()
             left = (deadline - now).total_seconds()
-            if left < 1:
+            if left >= 1 and p.entry_id and int(p.sent_docs[p.entry_id]["order"]["ttl_s"]) <= left:
+                break
+            # the third and last time the document leaves room for a save as slow as the one before
+            ttl = int(left - (now - began).total_seconds()) if made == 2 else int(left)
+            if ttl < 1 or made == 3:
                 self._past_deadline(p)
                 return
-            if p.entry_id and int(p.sent_docs[p.entry_id]["order"]["ttl_s"]) <= left:
-                break
+            made += 1
             self._unmake_entry(p)
             doc = it.entry_intent(
                 account_ref=self.account_ref,
@@ -284,7 +288,7 @@ class IntentBook:
                 limit=p.limit,
                 stop=p.stop_price,
                 ask=p.quoted_ask or p.limit,
-                ttl_s=int(left),
+                ttl_s=ttl,
                 decided=decided,
                 now=now,
             )
