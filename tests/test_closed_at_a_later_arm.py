@@ -96,3 +96,36 @@ def test_a_stop_whose_record_says_it_filled_the_day_before_is_booked_and_paged_t
         g.sync()
         g.r.step()
     assert len(_rows(g)) == 1 and len(_exits(g)) == 1
+
+
+def test_a_page_lost_after_the_row_goes_at_the_next_start_whatever_the_time_of_the_fill(tmp_path: Path) -> None:
+    g, p = _next_day(tmp_path)
+    filled = it.ProtectionView("filled", 1, 1.05, "2026-12-02T15:59:30-05:00")
+    done = it.IntentStatus(p.entry_id, "filled", 1, 1.5, protection=filled)
+    g.gw.statuses[p.entry_id] = done
+    setattr(g.r, "exit_page", lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("stopped here")))
+    g.r.arm()
+    assert len(_rows(g)) == 1 and _exits(g) == []
+    for hhmm, pages in (("09:25", 1), ("09:28", 0)):
+        again = _engine(tmp_path, hhmm)
+        again.r.arm()
+        assert len(_rows(again)) == 1 and len(_exits(again)) == pages
+
+
+def test_a_close_of_the_day_before_that_got_no_row_then_is_paged_with_its_row(tmp_path: Path) -> None:
+    g, p = _next_day(tmp_path)
+    p.state, p.exit_fill, p.exit_at = "closed", 1.05, "2026-12-02T15:59:30-05:00"
+    g.r.store.save(p)
+    g.r.arm()
+    assert len(_rows(g)) == 1 and len(_exits(g)) == 1
+
+
+def test_guard_a_row_of_the_day_before_without_its_page_is_not_paged(tmp_path: Path) -> None:
+    before = Rig(tmp_path, "15:59")
+    p = before.open_plan()
+    p.state, p.exit_fill, p.exit_at, p.recorded = "closed", 1.05, "2026-12-02T15:59:30-05:00", True
+    before.r.store.save(p)
+    before.r.write("trade_closed", trade_id=p.trade_id)
+    g = _engine(tmp_path, "09:20")
+    g.r.arm()
+    assert len(_rows(g)) == 1 and _exits(g) == []
