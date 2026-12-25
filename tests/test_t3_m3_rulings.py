@@ -8,6 +8,8 @@ here. What these tests hold:
 2. A mark timed ahead of the moment its state read was answered is no mark.
 3. A state with a position row that is no object, or a quantity that is no finite whole number, is an unreadable state.
 4. Five lines of the first fix that no test held: each has a test here that fails when the line is changed.
+5. Pins of the registered price rule: with no bid from the poll's quote read, the broker's mark alone is the price.
+   It reaches the target and it arms breakeven. By the rule, not a preference.
 
 The tests named `guard_` pass without the change they stand beside; those named `pin_` hold a limit left as it is.
 """
@@ -32,6 +34,7 @@ from tests.rig import Rig
 from tests.test_t3_m3_blind_exit import (
     BLIND_S,
     HEALTHY,
+    LOST,
     Broker,
     _entry_poll,
     _healthy,
@@ -524,3 +527,39 @@ def test_t3_a_closed_trade_in_the_same_contract_does_not_keep_the_mark_new(tmp_p
     while len(g.gw.sent) == before and g.clock.t < seen + dt.timedelta(seconds=300):
         _poll(g)
     assert p2.exit_reason == "blind" and (g.clock.t - seen).total_seconds() == BLIND_S + 10
+
+
+# ---- 5: pins of the registered price rule: a mark alone is the price ----------------------------------------------------
+@pytest.mark.parametrize("lost", list(LOST))
+def test_pin_t3_by_the_rule_a_mark_alone_reaches_the_target_and_the_target_exit_is_sent(
+    tmp_path: Path, lost: str
+) -> None:
+    """By the registered price rule, not a preference (#758; `docs/differences.md` 10a): when the poll's quote read
+    brings no bid, the price is the broker's mark. Filled at 1.5, the target is 2.25; the last bid was 2.20 and the mark
+    is 2.30. The mark reaches the target, and the target exit is sent."""
+    g = Rig(tmp_path)
+    p = g.open_plan()
+    Broker(g, 2.30)
+    g.minute_rows("11:00")
+    g.quote(2.20)
+    g.r.step()
+    assert g.gw.sent == [] and p.state == "open"
+    g.data.quotes = LOST[lost]  # type: ignore[method-assign, assignment]
+    _poll(g)
+    assert g.gw.kinds() == ["exit"] and p.exit_reason == "target" and p.state == "exiting"
+
+
+@pytest.mark.parametrize("lost", list(LOST))
+def test_pin_t3_by_the_rule_a_mark_alone_arms_breakeven(tmp_path: Path, lost: str) -> None:
+    """By the registered price rule, not a preference (#758; `docs/differences.md` 10a): breakeven arms at 1.875. The
+    bid was 1.6; on the one poll whose quote read brings no bid the mark is 1.9. The mark is the best price seen and it
+    arms breakeven; nothing is sold, and breakeven stays armed when the bid is back."""
+    g, p = _healthy(tmp_path, mark=1.9)
+    good = g.data.quotes
+    g.data.quotes = LOST[lost]  # type: ignore[method-assign, assignment]
+    _poll(g)
+    assert p.breakeven and p.best_bid == 1.9 and g.gw.sent == [] and p.state == "open"
+    g.data.quotes = good  # type: ignore[method-assign]
+    g.quote(HEALTHY, age_s=-9)
+    _poll(g)
+    assert p.breakeven and p.best_bid == 1.9 and g.gw.sent == [] and p.state == "open"
