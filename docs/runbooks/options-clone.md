@@ -8,7 +8,8 @@
   the plan before it sends, so an exit whose save failed is not sent in that poll; a later poll posts it though it could not
   be saved, on purpose, always under one id, and the order service works one sell of a trade at a time. That happens only in
   a poll that has no bid for the contract: with one, the poll's work on the trade ends when it cannot save the bid, and no
-  exit goes out until the disk takes writes again. Until then the stop at the broker is the protection.
+  exit goes out until the disk takes writes again. Until then the stop at the broker is the protection. An engine that
+  restarts does not know of an exit it could not save: if that one sold, the lot is booked as taken by hand.
 - **Chain broken**: the journal or the gateway's ledger fails verification. Entries stay off for the day; the owner looks
   at the break before the next arming.
 - **Latch**: `reset-latch day|week|drawdown "<reason>"` after the close, owner only; refused while a session runs.
