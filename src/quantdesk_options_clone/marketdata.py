@@ -167,7 +167,7 @@ class HttpMarketData:
             raise FeedRefused("feed-not-allowed")
         try:
             return r.json()
-        except ValueError as e:
+        except (ValueError, RecursionError) as e:  # RecursionError: nested too deeply to decode
             raise DataError("answer is not JSON") from e
 
     def _once(self, path: str, params: Mapping[str, str] | None) -> httpx.Response | None:
