@@ -542,7 +542,7 @@ def parse_status(intent_id: str, body: Mapping[str, Any], protected: bool | None
         return _status(intent_id, body, protected)
     except _UNREADABLE as e:
         known = _known(intent_id, body, protected)
-        raise RecordUnreadable(known, known is not None and _ended(known, body)) from e
+        raise RecordUnreadable(known, _ended(intent_id, body, protected)) from e
 
 
 def _known(intent_id: str, body: Mapping[str, Any], protected: bool | None) -> IntentStatus | None:
@@ -557,17 +557,22 @@ def _known(intent_id: str, body: Mapping[str, Any], protected: bool | None) -> I
     return None
 
 
-def _ended(known: IntentStatus, body: Mapping[str, Any]) -> bool:
-    """Whether the legs of a record whose codes cannot be read tell how its intent ended: there are some, each is read, has
-    ended and has its count, and one that filled has more than none."""
+def _ended(intent_id: str, body: Mapping[str, Any], protected: bool | None) -> bool:
+    """Whether a record of which only the codes cannot be read tells by its legs how the intent ended: there are some, each
+    has ended and has its count, one that filled has more than none, and one that sold has its price."""
     legs = body.get("legs")
-    if known.state not in ("filled", "cancelled") or not isinstance(legs, list) or not legs:
+    try:
+        state = _status(intent_id, {**body, "codes": []}, protected).state
+    except _UNREADABLE:
+        return False  # more than the codes is damaged
+    if state not in ("filled", "cancelled") or not isinstance(legs, list) or not legs:
         return False
     return all(
         isinstance(x, Mapping)
         and type(n := x.get("filled_qty")) is int
         and ((end := _leg_state(x)) != "working" or x.get("state") == "refused")  # refused: it never went to work
         and (n > 0 or end != "filled")
+        and (n == 0 or (_num(x.get("avg_price")) or 0) > 0)
         for x in legs
     )
 

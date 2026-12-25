@@ -326,7 +326,7 @@ class Runner:
         for p in self.plans:
             if self.waits(p) and p.fill is not None:
                 bid = self.last_bid.get(p.trade_id)
-                stop = p.fill * (1 - float(self.cfg["exits"]["premium_stop_pct"]) / 100)
+                stop = p.stop_price or p.fill * (1 - float(self.cfg["exits"]["premium_stop_pct"]) / 100)
                 day += ((stop if bid is None else min(bid, stop)) - p.fill) * 100 - self.fee
                 day -= 0.0 if bid is None else (bid - p.fill) * 100 - self.fee  # what `pnl_view` counted it at
         return day
