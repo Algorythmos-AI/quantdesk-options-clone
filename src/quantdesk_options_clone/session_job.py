@@ -282,20 +282,32 @@ def run(
             time.sleep(max(0.5, poll - (time.monotonic() - started)))
         if r.flat is None:  # no poll completed the flat check: with no active plan the loop ends at the verify time
             try:
-                r.verify(r.now(), ended=True)
+                while r.flat is None:
+                    r.verify(r.now(), ended=True, may_wait=True)
+                    if r.flat is None:  # only an old broker read is in the way: ask again, for 60 s at most
+                        beat.touch()
+                        time.sleep(max(0.5, min(poll, r.flat_wait_left(r.now()).total_seconds())))
             except Exception as e:  # the session still ends, and says that the account was not checked
                 journal.write("verify_flat_error", error=f"{e.__class__.__name__}: {str(e)[:160]}")
-                r.page(
-                    "verify-flat-error",
-                    "Options clone: the flat check failed",
-                    "Whether the account is flat is not known. See the options clone runbook.",
-                    5,
-                )
-        day_pnl, _, _ = r.pnl_view()
+                try:
+                    r.page(
+                        "verify-flat-error",
+                        "Options clone: the flat check failed",
+                        "Whether the account is flat is not known. See the options clone runbook.",
+                        5,
+                    )
+                except Exception as lost:  # `session_end` is the day's last word: a pager must not take it away
+                    journal.write(
+                        "page_error", key="verify-flat-error", error=f"{lost.__class__.__name__}: {str(lost)[:160]}"
+                    )
+        try:
+            r.not_booked_page()
+        except Exception as lost:
+            journal.write("page_error", key="not-booked", error=f"{lost.__class__.__name__}: {str(lost)[:160]}")
         journal.write(
             "session_end",
             trades=sum(p.fill is not None for p in r.today()),
-            day=round(day_pnl, 2),
+            day=round(r.day_at_end(), 2),
             open=[p.trade_id for p in r.plans if p.active],
             flat_at_check=r.flat,  # the account's word at the flat check, not now; None: no check completed
         )

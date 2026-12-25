@@ -4,6 +4,29 @@
   `entries_off` in the state folder turns entries off by hand (touch it); remove it to allow them again.
 - **Not flat / FLATTEN REQUIRED**: the account holds something at 15:20 or 15:25. Close it by hand in the Alpaca app; the
   gateway's flatten (kill 3) is the owner's. The engine never opens anything after that time.
+- **Disk full** (page `trade-error-<trade>`, and `manage_error` lines with an `OSError`): free space at once. Exits
+  go on, with a bid for the contract or without one, by the same rules. The best and the worst bid and the breakeven mark are
+  kept in memory and saved at the next poll that can. The engine saves an exit before it sends it, so one whose save failed
+  is not sent in that poll; a later poll posts it though it could not be saved, on purpose (as a rule the second poll after
+  the one that decided it), always under one id, and the order service works one sell of a trade at a time. Until then the stop at
+  the broker is the protection. A stop that is missing there is not sent again while the disk is full: the trade is closed
+  instead, a minute after it was first missed. No entry goes out while a save fails, nor is one whose outcome is unknown posted again;
+  three failed polls in a row keep entries off for the rest of the session (page `loop-error`).
+  An entry that could not be saved was not sent: it ends as `rejected` at the next poll, or, when only its second save failed,
+  goes out if the disk is back within its time to live and ends if not. A trade that closes on a full disk is in the journal
+  and paged at once, and its plan file is written when the disk takes it: the engine saves again at every poll.
+  A loss latch reached on a full disk is in force from that poll on, also when the loss has recovered since: `latched` is
+  journaled and paged once, and the latch file is written when the disk takes it, with the time the limit was reached.
+- **Restart while the disk is full**: free space, and let the running engine finish one good poll before you stop it. If
+  it has stopped already and the journal has a `latched` row or a `latched` page went out, keep entries off by hand (the
+  entries-off file, `entries_off` in the state folder) until the owner has looked. What was only in memory is lost, and
+  the trade goes on from its last saved plan: a breakeven mark that could not be saved is gone, so its stop level is the
+  first one again (`premium_stop_pct` under the fill) until a bid reaches `breakeven_after_pct` once more. The stop at the
+  broker and every other exit are as before. The engine does not know of an exit it could not save: if that one sold, the
+  lot is booked as taken by hand; if it did not, the engine sends an exit of its own under a new id, and the order
+  service, which works one sell of a trade at a time, is what keeps the two from selling twice. A loss latch that is not
+  on disk yet can be lost although the loss is real: a lot booked as taken by hand has no price and counts as 0, so after
+  the restart the limit no longer looks reached and entries are on. The order service has loss latches of its own.
 - **Chain broken**: the journal or the gateway's ledger fails verification. Entries stay off for the day; the owner looks
   at the break before the next arming.
 - **Latch**: `reset-latch day|week|drawdown "<reason>"` after the close, owner only; refused while a session runs.

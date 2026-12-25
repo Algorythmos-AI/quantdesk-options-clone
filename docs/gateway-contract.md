@@ -40,8 +40,61 @@ Refusal codes the engine may see (logged, none is a disarm): `ENTITLEMENT_LOST`,
   its own legs sold. The engine reads each exit, protect and cancel by its own id; `absent` and an unknown outcome are never
   "not placed".
 - `GET /v1/state/options_clone`: `armed` (excludes pauses), `entries_off_codes` (pauses that end by themselves), `kill_state`
-  (an integer 0 to 3; above 0 keeps entries off), `ledger_ok`, positions with `protected_at_broker`, and the reconcile verdict.
-- `GET /v1/reconcile/options_clone`: the reconcile object; the 15:20 flat check needs `clean: true` and no position (#717).
+  (an integer 0 to 3; above 0 keeps entries off), `ledger_ok`, positions with `protected_at_broker` and, when the release publishes
+  it, `broker_mark` (the broker's own current price of the position; absent or null: none) and `broker_mark_at` (when the gateway
+  read it from the broker, never when it answered; a price without it is not used, nor one whose time is more than 2 s after
+  the engine's own clock at the answer), and the reconcile verdict. A state the engine cannot read is one gateway fault for
+  that poll, as a failed read is, and never anything else: `positions` that is not a list (no position is an empty list), a
+  position row that is not an object, a row that names no contract (an `occ` that does not read as a contract's name, a space
+  on it included; a stock row, whose `occ` is null, goes by any `symbol` that is not blank), a `qty` that is not a finite whole
+  number (text, a fraction and `true` are not one), an `as_of` that is not a time with its offset, a `kill_state` that is not a
+  finite number. An unreadable `broker_mark` or `broker_mark_at` only means no mark, and an unreadable `positions_read_at` only
+  that the time is not known: the state is read.
+- Any answer of the gateway that is nested too deeply to decode is unreadable, as one that is not JSON; so is one of
+  market-data (a failed read there). An intent's record or a reconcile answer of the wrong shape (`codes` or `legs` that is
+  not a list, a quantity that is not a number, a lot that was sold without a price above 0) is a failed read of it. An
+  entry's or a protect's record like that holds no exit back: what it still says is used, the exit goes out on its own rules
+  (the gateway never sells more than it holds), and `record-unreadable` is paged once a trade, in the same poll. A record of
+  the entry or of a stop that is not found (404) counts as one that cannot be had when the account holds none of the
+  contract: the trade waits, and no stop is sent. A stop whose post was never acknowledged (no answer, or a refusal) holds it
+  only on its own day: from the next session's arm on, with the entry's record good, two short lists in a row decide. A lot
+  is booked as taken by hand only when two answers of the state in a row, each with a later `positions_read_at` than the one
+  before, list fewer contracts than the engine's; on one such list nothing is sent and nothing is booked, and an answer
+  without that time counts for none (named limit: an older release never gives it, so there such a trade stays open and is
+  paged at 15:20; the order service that gives it is released before this engine). The arm's read counts as one of the two;
+  the flat check's own read and that of a later try of the arm, each in the same poll as another, do not. A short list whose read time stands still holds the exit
+  back without limit: nothing but the pages of 15:20 and 15:25 says so. With a record that cannot be read and a part of the
+  lot still held, the exit goes out for what is held. An exit the gateway refuses with `NO_TRADE` needs only one such list,
+  on purpose: the refusal is the second word. The record of an exit that went out is not guessed at: no new exit is sent
+  until it can be read, with the same page; but when it has ended and only its `codes` are damaged, its legs say what it
+  sold, and the engine goes on from them. While the account, read in the same poll, holds none of the contract, nothing is
+  sent and nothing is booked for such a trade: it is over, and how it ended is in the record. The first record that can be
+  read books it. Until then it stays open in the books (no new entry), is named in the page of the flat check at 15:20 and in
+  `not-booked-<trade>` at the session's end, and counts at its stop in the `day` of `session_end`. The page to close by hand
+  at 15:25 leaves it out only while the reconcile is clean and both reads of the broker in the flat check were proven recent.
+  No answer at all (a failed request, an error status, an answer that is no record) for an entry or a protect is the same
+  thing, except at the arm, which is tried again; for an exit that went out it waits for the next poll, without that page.
+- An error that no one expected, at one trade, is journaled (`manage_error`) and paged once a trade (`trade-error-<trade>`): the next
+  trades and the flat check still run in that poll, which then counts as failed. A reconcile read that breaks in any way at 15:20
+  is not clean: the check is written as not flat and paged in that poll.
+- Named limit: one position row whose name does not read as a contract makes the whole state unreadable, also beside a good row
+  of the contract held, so the exits of that poll wait. The gateway does not send such a row.
+- Named limit: bars of one symbol that cannot be read (no list under its name) make market-data's whole bars answer a failed read,
+  so an open trade in any other name is closed too, `stock-feed-stalled`, as after any failed bars read. No page says that the
+  bars were the cause: the owner gets the trade's ordinary exit page, `exit-<trade>`, "Options clone exited", priority 3, once
+  the exit has filled (or `exit-failed-<trade>`, priority 4, while it does not fill). The reason is in the journal's
+  `trade_closed` record.
+- `GET /v1/reconcile/options_clone`: the reconcile object; the 15:20 flat check needs `clean: true` and no position (#717),
+  and in the state answer a `positions_read_at` (when the gateway last really read the broker's positions) at most 10 s before
+  `as_of` and not from before the engine's last exit was sent, or sent again unchanged (both times are in the plan file, so also after a
+  restart). The reconcile object's own `as_of` (the broker view the verdict was
+  made on; the route does not say when it answered) is held to the same: its age is taken against the state's `as_of`, plus the
+  time that passed between the two reads. Absent (an older release), null or unreadable: not proven flat,
+  with the page the check has for an account that is not flat. When only the age of either (or one from before the last
+  exit) is in the way, the engine asks again at each poll for at most 60 s before it pages; a restart does not begin the 60 s
+  again. They are measured with a monotonic clock, so setting the time of day changes them only through a restart, and then never
+  to more than 60 s. Named limit: whether a read is later than an exit is told on the host's time of day, so a clock set by some
+  30 s between the two can make an old read look later (or a new one earlier: that only waits, then pages). The release that sends it goes out before this engine.
 - `POST /v1/heartbeat`: `{}` every 5 s from its own thread.
 
 ## What each intent does for this engine

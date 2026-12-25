@@ -67,6 +67,7 @@ class Job:
             day_: Any, cfg: Any, lim: Any, data_: Any, api: Any, gw: Any, cal: Any, _n: Any, _s: Any, *rest: Any
         ) -> Runner:
             self.runner = Runner(day_, cfg, lim, data_, api, gw, cal, self.clock, lambda s: None, *rest)
+            self.runner.steady = self.clock.steady
             return self.runner
 
         mp.setattr(session_job, "read_key", lambda: SecretStr("k"))

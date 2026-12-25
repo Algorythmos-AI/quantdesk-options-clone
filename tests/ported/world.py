@@ -386,6 +386,7 @@ class PaperGateway:
         ]
         return {
             "as_of": self.m.now.isoformat(),
+            "positions_read_at": self.m.now.isoformat(),
             "engine": "options_clone",
             "armed": self.armed,
             "kill_state": self.kill_state,
@@ -415,7 +416,7 @@ class PaperGateway:
         if self.account_fn is not None:
             self.account_fn()
         b = self.reconcile_body()
-        return it.Reconcile(b["clean"], tuple(b["codes"]))
+        return it.Reconcile(b["clean"], tuple(b["codes"]), dt.datetime.fromisoformat(b["as_of"]))
 
     def heartbeat(self):
         return True
@@ -466,6 +467,7 @@ class World:
             Journal(self.jpath, now=lambda: m.now),
             self.state,
             desk=kw.pop("desk", DESK),
+            steady=lambda: m.now.timestamp(),
             **kw,
         )
         if scripted_names:

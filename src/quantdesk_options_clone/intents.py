@@ -16,6 +16,7 @@ order path. Execution's published API (quantdesk-execution docs/engine-api.md) i
 from __future__ import annotations
 
 import datetime as dt
+import math
 import re
 import threading
 import time
@@ -28,6 +29,8 @@ from pydantic import SecretStr
 from quantdesk_core import contracts, ids
 from quantdesk_core.clock import ET
 from quantdesk_core.publish import KEY_HEADER, SIG_HEADER, TS_HEADER, sign
+
+from quantdesk_options_clone import chain
 
 ENGINE: Final = "options_clone"
 STOCK_ROOT_RE: Final = re.compile(r"[A-Z][A-Z0-9.]{0,9}")
@@ -161,6 +164,17 @@ class GatewayUnknown(GatewayError):
     intent's id, or send the identical intent again (same terms, same id)."""
 
 
+class RecordUnreadable(GatewayError):
+    """An intent's own record came and cannot be read as it is. `known` is what it still says without the lists that cannot be
+    read; None when that cannot be told either. `ended`: the intent has ended, and its legs, read whole, say how: only its
+    codes are missing."""
+
+    def __init__(self, known: IntentStatus | None = None, ended: bool = False) -> None:
+        super().__init__("intent record unreadable")
+        self.known = known
+        self.ended = ended
+
+
 @dataclass(frozen=True)
 class Ack:
     status: str  # accepted | duplicate | already_protected | refused
@@ -217,6 +231,7 @@ class HeldPosition:
     ours: bool = False
     protected: bool = False
     intent_id: str = ""
+    mark_at: dt.datetime | None = None  # when the gateway read the mark from the broker
 
 
 @dataclass(frozen=True)
@@ -232,12 +247,17 @@ class AccountView:
     kill_state: int = 0
     entries_off_codes: tuple[str, ...] = ()
     kill_unreadable: bool = False
+    positions_read_at: dt.datetime | None = None  # the gateway's last good broker positions read; None: not known
 
     def held(self) -> set[str]:
         return {p.symbol for p in self.positions if p.qty}
 
     def marks(self) -> dict[str, float]:
         return {p.symbol: p.mark for p in self.positions if p.qty and p.mark is not None}
+
+    def marks_read_at(self) -> dict[str, dt.datetime]:
+        """The times of `marks()`: the same rows, so an empty row never lends its newer time."""
+        return {p.symbol: p.mark_at for p in self.positions if p.qty and p.mark is not None and p.mark_at is not None}
 
 
 class Gateway(Protocol):
@@ -504,7 +524,60 @@ def _leg_state(leg: Mapping[str, Any]) -> str:
     return _LEG_DONE.get(raw, "working")
 
 
+def _list(body: Mapping[str, Any], key: str) -> list[Any]:
+    """A list of an answer, empty when absent, or ValueError when it is anything else."""
+    v = body.get(key, [])
+    if not isinstance(v, list):
+        raise ValueError(f"{key} is not a list")
+    return v
+
+
+_UNREADABLE: Final = (KeyError, TypeError, ValueError, OverflowError, RecursionError)
+
+
 def parse_status(intent_id: str, body: Mapping[str, Any], protected: bool | None = None) -> IntentStatus:
+    """An intent's own record in the engine's words (`_status`). A record that cannot be read is a RecordUnreadable and
+    nothing else, whatever it holds."""
+    try:
+        return _status(intent_id, body, protected)
+    except _UNREADABLE as e:
+        known = _known(intent_id, body, protected)
+        raise RecordUnreadable(known, _ended(intent_id, body, protected)) from e
+
+
+def _known(intent_id: str, body: Mapping[str, Any], protected: bool | None) -> IntentStatus | None:
+    """What a record that cannot be read still says: with each list that is no list left empty, else with both."""
+    no_list: dict[str, list[Any]] = {k: [] for k in ("codes", "legs") if not isinstance(body.get(k, []), list)}
+    both: dict[str, list[Any]] = {"codes": [], "legs": []}
+    for empty in (no_list, both):
+        try:
+            return _status(intent_id, {**body, **empty}, protected)
+        except _UNREADABLE:
+            continue
+    return None
+
+
+def _ended(intent_id: str, body: Mapping[str, Any], protected: bool | None) -> bool:
+    """Whether a record of which only the codes cannot be read tells by its legs how the intent ended: there are some, each
+    has ended and has its count, one that filled has more than none, and one that sold has its price."""
+    legs = body.get("legs")
+    try:
+        state = _status(intent_id, {**body, "codes": []}, protected).state
+    except _UNREADABLE:
+        return False  # more than the codes is damaged
+    if state not in ("filled", "cancelled") or not isinstance(legs, list) or not legs:
+        return False
+    return all(
+        isinstance(x, Mapping)
+        and type(n := x.get("filled_qty")) is int
+        and ((end := _leg_state(x)) != "working" or x.get("state") == "refused")  # refused: it never went to work
+        and (n > 0 or end != "filled")
+        and (n == 0 or (_num(x.get("avg_price")) or 0) > 0)
+        for x in legs
+    )
+
+
+def _status(intent_id: str, body: Mapping[str, Any], protected: bool | None) -> IntentStatus:
     """An intent's own record (GET /v1/intents/{id}) in the engine's words. Every intent lists only the legs it caused.
 
     Entry: `entering` is working (partially_filled once something filled), `open` and `exiting` are filled, `closed` is
@@ -518,8 +591,8 @@ def parse_status(intent_id: str, body: Mapping[str, Any], protected: bool | None
     already_protected) with nothing sent yet: pending. `filled_qty` is what its own legs sold."""
     state = str(body.get("state", "unknown"))
     answer = str(body.get("status", ""))
-    codes = tuple(str(c) for c in body.get("codes", []) if isinstance(c, str))
-    legs = [x for x in body.get("legs", []) if isinstance(x, Mapping)]
+    codes = tuple(str(c) for c in _list(body, "codes") if isinstance(c, str))
+    legs = [x for x in _list(body, "legs") if isinstance(x, Mapping)]
     filled_qty = int(body.get("filled_qty") or 0)
     avg = _num(body.get("avg_entry"))
     kind = str(body.get("kind", ""))
@@ -539,7 +612,10 @@ def parse_status(intent_id: str, body: Mapping[str, Any], protected: bool | None
             x for x in legs if int(x.get("filled_qty") or 0) > 0
         ]
         qty = sum(int(x.get("filled_qty") or 0) for x in sold)
-        px = sum(float(x.get("avg_price") or 0) * int(x.get("filled_qty") or 0) for x in sold) / qty if qty else None
+        total = sum(float(x.get("avg_price") or 0) * int(x.get("filled_qty") or 0) for x in sold)
+        px = (
+            total / qty if qty and all((_num(x.get("avg_price")) or 0) > 0 for x in sold) else None
+        )  # one without a price: none is told
         if answer == "refused":
             mapped = "rejected"
         elif state == "working":
@@ -587,27 +663,93 @@ def parse_status(intent_id: str, body: Mapping[str, Any], protected: bool | None
 class Reconcile:
     clean: bool
     codes: tuple[str, ...]
+    as_of: dt.datetime | None = (
+        None  # the broker view the verdict was made on, never the answer's time; None: not known
+    )
+
+
+MAX_PRICE: Final = 1_000_000.0  # the highest price an order may carry (core's intent contract, `price`)
+
+
+def _mark(p: Mapping[str, Any]) -> tuple[float | None, dt.datetime | None]:
+    """The broker's own current price of a position (`broker_mark`) and when the gateway read it (`broker_mark_at`), or neither:
+    absent or null (an execution release that does not publish them, or a broker that gave no price), not a price, or
+    without a readable time (its age cannot be told), or a price no order could carry. Whatever the two fields hold, this
+    never raises: a mark is worth less than the state it came with, and the flatten needs that state."""
+    try:
+        px = _num(p.get("broker_mark"))
+        at = dt.datetime.fromisoformat(str(p.get("broker_mark_at")))
+        if px is None or not 0 <= px <= MAX_PRICE or at.tzinfo is None:
+            return None, None
+        return px, at.astimezone(ET)
+    except (ValueError, OverflowError):  # a number too large for a float, a time that leaves the calendar in New York
+        return None, None
+
+
+def _read_at(v: Any) -> dt.datetime | None:
+    """When the gateway last really read the broker (`positions_read_at`, a reconcile object's `as_of`), or None: absent,
+    null (its process has read nothing), or not a time with its offset. Never raises: only the flat check needs it, and
+    the exits need the state it came with."""
+    try:
+        at = dt.datetime.fromisoformat(v) if isinstance(v, str) else None
+        return at.astimezone(ET) if at is not None and at.tzinfo is not None else None
+    except (ValueError, OverflowError):
+        return None
+
+
+def _qty(v: Any) -> int:
+    """A position's quantity: a finite whole number, or ValueError. `int()` alone reads text, a fraction and `true` as
+    a count, and raises OverflowError on an infinite one."""
+    if isinstance(v, int) and not isinstance(v, bool):
+        return v
+    if isinstance(v, float) and math.isfinite(v) and v == int(v):
+        return int(v)
+    raise ValueError("qty is not a finite whole number")
+
+
+def _name(p: Mapping[str, Any]) -> str:
+    """What a position row holds: an option's `occ`, or the `symbol` of a stock row, whose `occ` is null. ValueError when
+    that is not a name, or not a contract's (`chain.parse_occ`) on a row that is not a stock's: an option row's `symbol`
+    is its underlying, and that, or a name with a space on it, read as the contract hides the one held."""
+    name = p.get("occ")
+    stock = p.get("asset_class") == "stock"
+    if name is None and stock:
+        name = p.get("symbol")
+    if not isinstance(name, str) or not name.strip() or not (stock or chain.parse_occ(name)):
+        raise ValueError("a position row names no contract")
+    return name
+
+
+def _position(p: Any) -> HeldPosition:
+    """One row of the state's positions, or ValueError when the row is not an object or names no contract."""
+    if not isinstance(p, Mapping):
+        raise ValueError("a position row is not an object")
+    mark, mark_at = _mark(p)
+    return HeldPosition(
+        symbol=_name(p),
+        qty=_qty(p["qty"]),
+        asset_class=str(p.get("asset_class", "option")),
+        mark=mark,
+        ours=True,
+        protected=bool(p.get("protected_at_broker", False)),
+        intent_id=str(p.get("intent_id", "")),
+        mark_at=mark_at,
+    )
 
 
 def parse_state(body: Mapping[str, Any]) -> AccountView:
-    """GET /v1/state/{engine}: the engine's own view, with its reconcile verdict and ledger check."""
+    """GET /v1/state/{engine}: the engine's own view, with its reconcile verdict and ledger check. A state that cannot
+    be read is a GatewayError and nothing else, whatever it holds: positions that are not a list (no position is an
+    empty list), a position row that is not an object or names no contract, a quantity that is not a finite whole
+    number, a number or a time too large to read."""
     try:
         as_of = dt.datetime.fromisoformat(str(body["as_of"]))
         if as_of.tzinfo is None:
             raise ValueError("naive as_of")
         rec = body["reconcile"]
-        positions = tuple(
-            HeldPosition(
-                symbol=str(p.get("occ") or p["symbol"]),
-                qty=int(p["qty"]),
-                asset_class=str(p.get("asset_class", "option")),
-                mark=None,
-                ours=True,
-                protected=bool(p.get("protected_at_broker", False)),
-                intent_id=str(p.get("intent_id", "")),
-            )
-            for p in body["positions"]
-        )
+        if not isinstance(body["positions"], list):
+            raise ValueError("positions is not a list")
+        positions = tuple(_position(p) for p in body["positions"])
         return AccountView(
             as_of=as_of.astimezone(ET),
             armed=bool(body["armed"]),
@@ -618,8 +760,9 @@ def parse_state(body: Mapping[str, Any]) -> AccountView:
             kill_state=int(body.get("kill_state") or 0),
             entries_off_codes=tuple(str(c) for c in body.get("entries_off_codes", [])),
             kill_unreadable=bool(body.get("kill_unreadable", False)),
+            positions_read_at=_read_at(body.get("positions_read_at")),
         )
-    except (KeyError, TypeError, ValueError) as e:
+    except (KeyError, TypeError, ValueError, OverflowError, RecursionError) as e:
         raise GatewayError("engine state unreadable") from e
 
 
@@ -684,7 +827,11 @@ class HttpGateway:
             data = _json(r) if r.content else {}
         except GatewayError:
             data = {}
-        codes = tuple(str(c) for c in data.get("codes", []) if isinstance(c, str))
+        listed = data.get("codes", [])
+        if not isinstance(listed, list) or not all(isinstance(c, str) for c in listed):
+            # Unreadable, as an answer that is not JSON: the intent was sent, and the HTTP code says how it ended.
+            data, listed = {}, []
+        codes = tuple(listed)
         if r.status_code in (200, 202):
             word = str(data.get("status") or ("duplicate" if r.status_code == 200 else "accepted"))
             flat = data.get("flat")
@@ -740,13 +887,16 @@ class HttpGateway:
         body = _json(r)
         if not isinstance(body.get("clean"), bool):
             raise GatewayError("reconcile answer unreadable")
-        return Reconcile(body["clean"], tuple(str(c) for c in body.get("codes", [])))
+        try:
+            return Reconcile(body["clean"], tuple(str(c) for c in _list(body, "codes")), _read_at(body.get("as_of")))
+        except (ValueError, RecursionError) as e:
+            raise GatewayError("reconcile answer unreadable") from e
 
 
 def _json(r: httpx.Response) -> Mapping[str, Any]:
     try:
         body = r.json()
-    except ValueError as e:
+    except (ValueError, RecursionError) as e:  # RecursionError: nested too deeply to decode
         raise GatewayError("answer is not JSON") from e
     if not isinstance(body, dict):
         raise GatewayError("answer is not an object")

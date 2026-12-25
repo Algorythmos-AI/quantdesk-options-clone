@@ -9,10 +9,11 @@ the entry limit comes from the live ask, capped.
 
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
 import math
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from typing import Any
@@ -73,12 +74,29 @@ class Quote:
         return age is not None and -FUTURE_QUOTE_S <= age <= max_age_s
 
 
+def stamped_during(quotes: Iterable[Quote], start: dt.datetime, asked: dt.datetime, after: dt.datetime) -> list[Quote]:
+    """The quotes of one read in a poll of clock `start`: the read was asked at `asked` and answered at `after`, both
+    on the host's own clock. A quote stamped more than FUTURE_QUOTE_S ahead of `start`, but not of `after`, is not
+    stamped ahead of the clock: the poll was slow. It counts as old as it was when its own read was asked, stamped at
+    `start` less the time from its stamp to `asked`. So one made during its own read is stamped at `start` (age 0), and
+    one from before it, made while an earlier read of the same poll ran, is no newer than it was when asked. Every
+    other quote, and every rule, keeps the poll's own clock: a slow read makes no quote older and moves no time gate."""
+    ahead = dt.timedelta(seconds=FUTURE_QUOTE_S)
+    out: list[Quote] = []
+    for q in quotes:
+        at = q.quoted_at
+        if at is not None and start + ahead < at <= after + ahead:
+            q = dataclasses.replace(q, quoted_at=start - max(asked - at, dt.timedelta(0)))
+        out.append(q)
+    return out
+
+
 def _num(v: Any) -> float | None:
     if isinstance(v, bool):
         return None
     try:
         f = float(v)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):  # OverflowError: a whole number too large for a float
         return None
     return f if math.isfinite(f) else None
 

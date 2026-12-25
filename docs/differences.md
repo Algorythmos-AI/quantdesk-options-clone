@@ -117,8 +117,10 @@ Not decision fields. Where QD-DEC-0001 registers the behaviour as a decision cha
    fill or a close and its page, or a fill or close the restart's reconcile found. Such a page says it is late, gives the
    time of the fill or close (HH:MM ET), and goes under the original's key, so the api's once-per-day rule suppresses it
    if the original did go out. Older than this change: a close the reconcile at arm finds gets no `lot-taken-by-hand`
-   page when unresolved and no name cooldown from `finish`, and a prior day's plan the reconcile closes is booked at the
-   next session.
+   page when unresolved and no name cooldown from `finish`. A prior day's plan the reconcile closes is booked and paged at
+   that arm, once: an exit page is owed for each `trade_closed` row of today that has no exit page row.
+5c. **A lot taken by hand** is booked as that only on two short lists of positions in a row, each a new read of the
+   broker; the paper desk does it on one (`docs/gateway-contract.md`).
 5a. **Clock skew**: `feeds.max_skew_s` (2) was configured and never read. Local clock against the broker's (market-data
    `/calendar`); over it, or unreadable, entries are off until it is back inside (checked every 30 s, never a latch).
 5b. **A restart neither tops up nor brings a name back**: a restart (this session's `names` record is already in the
@@ -148,7 +150,8 @@ Not decision fields. Where QD-DEC-0001 registers the behaviour as a decision cha
    protect refused with `LEASE_*` is re-posted unchanged. Execution runs such a re-post again for `LEASE_EXPIRED`,
    `LEASE_NOT_HELD`, `LEASE_MISSING` and `LEASE_STORE_UNREACHABLE` only: after `LEASE_FENCED` (another writer holds the
    account) each re-post is refused again, which is harmless but does no work.
-8. **The flat check** reads the gateway's `/reconcile` (see `docs/gateway-contract.md`).
+8. **The flat check** reads the gateway's `/reconcile` (see `docs/gateway-contract.md`), and says flat only on a broker
+   positions read that is recent and later than the engine's last exit, a re-post included; an old read alone is asked again for up to 60 s.
    Every session that ends runs it once: in the poll at the verify time while a trade is open, otherwise after the loop
    and before `session_end`, where it only reads, writes `verify_flat` and pages, and sends no intent. `session_end`
    carries what it read as `flat_at_check` (at the time of the check, so `false` for a trade that closed a minute
@@ -159,6 +162,26 @@ Not decision fields. Where QD-DEC-0001 registers the behaviour as a decision cha
     still uses 25% under the fill. The two differ by at most the 2% entry buffer, or one grid tick when the buffer
     reaches no grid price (item 15). The stop goes out to the cent and the gateway rests it rounded up
     onto the grid (1.12 rests at 1.15).
+10a. **The position mark was missing until execution published it.** The paper desk reads the broker's mark of each
+    position every poll and goes by it when a quote read brings no price (the "no mark for 120 s" of `collared_exit`).
+    The engine kept that rule, but its account view carried no mark, so one failed quote read sold `blind` at once. It
+    now reads `broker_mark` from the engine state. Absent or null still means no mark: with no quote and no mark ever seen
+    the exit is blind at once, as before. As there, a mark ages from its last change. Unlike there, it is never taken as
+    younger than the gateway's read of it from the broker (`broker_mark_at`): the paper desk reads the broker itself, the engine
+    may be served an old read. Nor is one used whose read time is more than 2 s after the engine's clock at the state's
+    answer. A mark can be null, or not usable, here for some polls; the last one then stands as an unchanged mark and
+    ages. A new trade never goes by the mark of an earlier trade in the same contract. With a stale quote and a mark, the
+    price is the lower of the two and the age the newer (#758); a quote is stale after 5 s here (`feeds.quote_max_age_s`),
+    after 60 s on the paper desk (`quote_stale_flat_s`), so this rule applies sooner here.
+10b. **A quote made while a slow poll ran is not stamped ahead of the clock.** After a slow gateway answer a live quote
+    looked stamped ahead of the poll's clock and was refused by the 2 s rule of `blocking_quote_check`. It now counts as
+    old as it was when its own read was asked, on the engine's clock: age 0 when it was made during that read; one stamped
+    after the poll began but before its read began (an earlier read of the same poll was slow) keeps the age it had when
+    asked, and the ordinary 5 s rule judges it. One more than 2 s ahead of the clock read after the answer is refused as
+    before; one up to 2 s ahead of it is accepted, with age 0. Ages count from each read, so after slow polls late quotes can
+    turn `quotes-unfit` on (entries off for the session) where before they were recorded as 0 s old. A quote
+    stamped no more than 2 s ahead of the poll's clock, or before it, is judged on the poll's clock as it always was.
+    Every other age and every time gate keeps the poll's start, as on the paper desk, whose exit has no such 2 s rule.
 11. **Not ported**: the research arms and their virtual book (a shadow book may not ship), the dashboard documents, the
     paper/orders/role switches, the options-level check (the gateway's), the dry run. `scripts/gen_bs_vectors.py`, the
     long-option helpers and the paper desk's review statistics are not ported; `review.py` is new and only counts.

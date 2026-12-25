@@ -47,6 +47,7 @@ class OptionPlan:
     protect_id: str = ""  # the latest protect intent, "" while the entry's own stop stands
     protect_sent: int = 0  # protect intents sent for a stop that was missing
     protect_sent_at: str = ""
+    protect_acked: bool = False  # the gateway answered that it took the latest protect intent
     protect_deferred: bool = False  # the gateway deferred a stop move: it is remembered there and never re-posted
     unprotected_since: str = ""  # when the stop was first found missing; cleared once one rests again
     exit_credited_id: str = ""  # the exit whose fills have been taken off own_qty, and how much
@@ -55,7 +56,8 @@ class OptionPlan:
         default_factory=list
     )  # codes of re-posts refused before the gateway recorded them
     exit_ids: list[str] = field(default_factory=list)
-    exit_sent_at: str = ""
+    exit_sent_at: str = ""  # when the last new exit was made: what its resend and its stuck page count from
+    exit_posted_at: str = ""  # when the last post of an exit began, then ended: a re-post counts, answered or lost
     exit_fill: float | None = None
     exit_at: str = ""
     exit_reason: str = ""
