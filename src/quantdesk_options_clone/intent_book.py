@@ -86,6 +86,7 @@ class IntentBook:
         # whether two reads of the account in a row, each a new one, list fewer than the engine's: the runner's word too
         self.short_twice: Callable[[OptionPlan], bool] = lambda _p: True
         self.unknown: set[str] = set()  # intents whose send outcome is unknown: resolved by id before anything else
+        self.unposted: set[str] = set()  # entry intents this process made and never posted: their save failed
         self.unsaved: set[str] = set()  # trades of which the last save failed: the runner saves them at every poll
 
     # ---- plumbing ----------------------------------------------------------------------------
@@ -202,6 +203,7 @@ class IntentBook:
             self._keep(p, doc)
             self.store.save(p)
         self.sent += 1
+        self.unposted.discard(str(doc["intent_id"]))
         try:
             ack = self.g.submit(doc)
         except it.GatewayUnknown as e:
@@ -264,6 +266,7 @@ class IntentBook:
         p.entry_id = str(doc["intent_id"])
         p.entry_sent_at = now.isoformat()
         p.state = "entering"
+        self.unposted.add(p.entry_id)
         self.store.save(p)
         ack = self._post(p, doc)
         if ack is not None and ack.refused:
@@ -285,6 +288,10 @@ class IntentBook:
         if p.state != "entering":
             return
         s = self._read_part(p, p.entry_id, None)
+        if s.state == "unknown" and self._never_posted(p):
+            p.state = "rejected"
+            self.note(p, "entry-never-posted")
+            return
         if s.state == "unknown":
             # Not "never placed" (C1): a 404, or an outcome the gateway is still resolving. The same intent is posted again,
             # re-signed: the gateway answers its outcome and never sends the entry twice. Until it is known the entry stays
@@ -301,6 +308,17 @@ class IntentBook:
         elif s.terminal:
             p.state = "cancelled" if s.state != "rejected" else "rejected"
             self.note(p, "entry-unfilled", s.state, s.code)
+
+    def _never_posted(self, p: OptionPlan) -> bool:
+        """Whether an entry the order service does not know was never posted, and never will be. Its document is kept before the
+        post, so one that has none was not (as an exit, in `exit_now`). One that has it, and that this process knows it did
+        not post (its save failed), still goes out while its time to live runs, and not after. An engine that started since
+        cannot tell it from one whose answer was lost: that one is posted again, whatever the time (C1)."""
+        doc = p.sent_docs.get(p.entry_id)
+        if doc is None:
+            return True
+        ends = _t(p.entry_sent_at) + dt.timedelta(seconds=int(doc["order"]["ttl_s"]))
+        return p.entry_id in self.unposted and self.now() >= ends
 
     def entry_overrun(self, p: OptionPlan) -> bool:
         """The entry's time to live is up and the gateway still reports it working: the engine cannot cancel (the
