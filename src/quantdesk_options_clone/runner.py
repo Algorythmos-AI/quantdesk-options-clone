@@ -1205,10 +1205,11 @@ class Runner:
         except Exception as lost:  # nor does a pager hold back the next trade
             self.write("page_error", key="trade-error", error=f"{lost.__class__.__name__}: {str(lost)[:160]}")
 
-    def ask_account(self) -> AccountView:
+    def ask_account(self, counts: bool = True) -> AccountView:
         """Read the account, and count for each open trade the reads in a row that list fewer contracts than the engine's.
         Only a broker positions read later than the last one counted is another one: an answer made from the same kept list,
-        or one that gives no time, says nothing new. A read that fails ends the row."""
+        or one that gives no time, says nothing new. A read that fails ends the row. `counts`: False for the flat check's own
+        read, which comes in the same poll as another: it may end a row, and is never one of the two."""
         try:
             self.acct = acct = self.gateway.account()
         except Exception:
@@ -1221,7 +1222,7 @@ class Runner:
                 self.short.pop(p.trade_id, None)
                 continue
             seen = self.short.get(p.trade_id, [])
-            if at is not None and (not seen or at > seen[-1]):
+            if counts and at is not None and (not seen or at > seen[-1]):
                 self.short[p.trade_id] = [*seen, at][-2:]
         return acct
 
@@ -1446,7 +1447,7 @@ class Runner:
         errors: list[Exception] = []
         try:
             asked = self.now()
-            self.acct = self.ask_account()
+            self.acct = self.ask_account(counts=False)
             proofs[0] = self.read_proves(self.acct.positions_read_at, self.acct.as_of, asked)
             account = self.acct.held() | set(self.acct.unknown_positions)
             verdict = self.gateway.reconcile()  # the gateway's own reconcile verdict against the broker (#717)
