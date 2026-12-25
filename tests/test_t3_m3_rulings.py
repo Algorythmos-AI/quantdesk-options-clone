@@ -7,6 +7,7 @@ here. What these tests hold:
 1. A quote stamped ahead of the poll's clock is as old as it was when its own read was asked, never newer.
 2. A mark timed ahead of the moment its state read was answered is no mark.
 3. A state with a position row that is no object, or a quantity that is no finite whole number, is an unreadable state.
+4. Five lines of the first fix that no test held: each has a test here that fails when the line is changed.
 
 The tests named `guard_` pass without the change they stand beside; those named `pin_` hold a limit left as it is.
 """
@@ -21,6 +22,7 @@ from typing import Any
 
 import pytest
 
+from quantdesk_options_clone import chain
 from quantdesk_options_clone import intents as it
 from quantdesk_options_clone.halt import HaltState
 from quantdesk_options_clone.runner import Name
@@ -28,7 +30,9 @@ from tests import doubles as d
 from tests import scenario as sc
 from tests.rig import Rig
 from tests.test_t3_m3_blind_exit import (
+    BLIND_S,
     HEALTHY,
+    Broker,
     _entry_poll,
     _healthy,
     _poll,
@@ -388,3 +392,135 @@ def test_an_unreadable_state_is_one_gateway_fault_and_the_next_poll_goes_on(tmp_
     g.quote(1.0, age_s=-9)
     _poll(g)
     assert g.r.gateway_faults == 0 and g.gw.kinds() == ["exit"] and p.exit_reason == "premium"
+
+
+# ---- 4: five lines of the first fix that no test held -------------------------------------------------------------------
+def test_t3_a_mark_read_during_a_slow_state_read_ages_from_the_polls_start(tmp_path: Path) -> None:
+    """Holds the cap of a mark's time at the poll's clock (`min(now, ...)` in `step`). The state read took 15 s and the
+    gateway read the broker 1 s before it answered. The mark then stands still and every quote read fails: the trade
+    is sold blind by the first poll more than `blind_exit_s` after the poll that saw the mark began, not 14 s later."""
+    g = Rig(tmp_path)
+    p = g.open_plan()
+    state = State(g, HEALTHY)
+    state.read_s, state.mark_at = 15.0, _after_answer(-1.0)
+    g.minute_rows("11:00")
+    g.data.quotes = _raises  # type: ignore[method-assign]
+    start = g.clock.t
+    g.r.step()
+    assert g.r.mark_seen == {sc.OCC: (HEALTHY, start)}
+    state.read_s = 0.0
+    while not g.gw.sent and g.clock.t < start + dt.timedelta(seconds=300):
+        _poll(g)
+    assert _sold_blind_at_once(g, p) and (g.clock.t - start).total_seconds() == BLIND_S + 5
+
+
+@pytest.mark.parametrize(("after_s", "a_price"), [(1.0, True), (2.0, True), (2.000001, False)])
+def test_m3_a_quote_counts_as_made_during_its_read_up_to_two_seconds_after_the_answer(
+    tmp_path: Path, after_s: float, a_price: bool
+) -> None:
+    """Holds the upper edge of the window (`<= after + ahead`). The quote read took 3 s; the quote is stamped `after_s`
+    after its answer. Up to FUTURE_QUOTE_S it is a fresh bid of age 0; past it, it is stamped ahead of the clock and
+    is no price (there is no mark here, so the trade is sold blind)."""
+    g, p = _healthy(tmp_path)
+    _quotes(g, lambda start, asked, answered: answered + dt.timedelta(seconds=after_s), read_s=3.0)
+    g.r.quote_ages.clear()
+    _poll(g)
+    if a_price:
+        assert g.gw.sent == [] and p.state == "open"
+        assert [a for _, a in g.r.quote_ages] == [0.0] and g.r.last_bid[p.trade_id] == HEALTHY
+    else:
+        assert _sold_blind_at_once(g, p)
+
+
+@pytest.mark.parametrize(
+    ("since_s", "age_s", "reason"), [(1.5, -1.5, ""), (2.0, -2.0, ""), (2.000001, 27.999999, "premium")]
+)
+def test_pin_m3_a_quote_within_two_seconds_of_the_polls_clock_is_judged_on_that_clock(
+    tmp_path: Path, since_s: float, age_s: float, reason: str
+) -> None:
+    """Holds the lower edge of the window (`start + ahead <`). The state read took 30 s; the quote is stamped `since_s`
+    after the poll began and the mark is under the stop. Up to FUTURE_QUOTE_S the quote is judged on the poll's clock,
+    as it always was, and is a fresh bid; past it, it is as old as it was when asked, and the lower mark is the price.
+    A limit left as it is: after a slow earlier read such a quote is judged younger than it was when asked."""
+    g, p = _healthy(tmp_path, mark=1.0)
+    _slow_account(g, 30.0)
+    _quotes(g, _since_start(since_s))
+    g.r.quote_ages.clear()
+    _poll(g)
+    assert [a for _, a in g.r.quote_ages] == [age_s]
+    assert p.exit_reason == reason and g.gw.kinds() == (["exit"] if reason else [])
+
+
+def test_m3_the_window_and_the_age_it_gives() -> None:
+    """Both edges and the age, on `chain.stamped_during` itself: a poll of clock `start`, a read asked 30 s later and
+    answered 3 s after that."""
+    contract = chain.parse_occ(sc.OCC)
+    assert contract is not None
+    start = sc.at("11:00")
+    asked, after = start + dt.timedelta(seconds=30), start + dt.timedelta(seconds=33)
+
+    def age(since_start_s: float | None) -> float | None:
+        at = None if since_start_s is None else start + dt.timedelta(seconds=since_start_s)
+        (q,) = chain.stamped_during([chain.Quote(contract, 1.0, 1.1, at, None, None, 0.0)], start, asked, after)
+        return q.age_s(start)
+
+    assert age(None) is None
+    assert [age(-4.0), age(0.0), age(2.0)] == [4.0, 0.0, -2.0]  # the poll's clock: not in the window
+    assert [age(2.000001), age(3.0), age(29.0)] == [27.999999, 27.0, 1.0]  # as old as when its read was asked
+    assert [age(30.0), age(31.5), age(33.0), age(35.0)] == [0.0, 0.0, 0.0, 0.0]  # made during its own read
+    assert age(35.000001) == -35.000001  # ahead of the answer: left as it is, and refused as stamped ahead
+
+
+def test_m3_after_a_slow_chain_read_the_greeks_are_modelled_on_the_polls_clock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Holds `with_model` on the poll's clock, not the clock after the answer: the time to expiry is a time gate like
+    any other. The chain read took 5 s and brought no greeks, so the delta and the volatility are worked out here."""
+    start = sc.at("10:30", 2)
+    clocks: list[dt.datetime] = []
+    real = chain.with_model
+
+    def with_model(quotes: Sequence[chain.Quote], spot: float, now: dt.datetime) -> list[chain.Quote]:
+        clocks.append(now)
+        return real(quotes, spot, now)
+
+    def setup(g: Rig, begun: dt.datetime) -> None:
+        def no_greeks(root: str, expiry: dt.date) -> dict[str, Any]:
+            g.clock.advance(5.0)
+            g.data.broker_time = g.clock.t
+            snap = d.snapshot(1.46, 1.50, g.clock.t - dt.timedelta(seconds=0.2))
+            del snap["greeks"], snap["impliedVolatility"]
+            return {sc.OCC: snap} if root == "SPY" else {}
+
+        g.data.chain = no_greeks  # type: ignore[method-assign]
+        monkeypatch.setattr(chain, "with_model", with_model)
+
+    g, decided = _entry_poll(tmp_path, monkeypatch, start, 0.0, setup)
+    assert g.gw.kinds() == ["entry"] and "'modelled': True" in str(decided)
+    assert clocks == [start] and g.clock.t == start + dt.timedelta(seconds=5)
+
+
+def test_t3_a_closed_trade_in_the_same_contract_does_not_keep_the_mark_new(tmp_path: Path) -> None:
+    """Holds the mark being dropped for a new ACTIVE trade only, not for every plan of the day. A first trade has
+    closed and a second is open in the same contract. Its mark stands still (the gateway reads it anew every poll) and
+    every quote read fails: the mark ages, and the trade is sold blind `blind_exit_s` after the mark was first seen."""
+    g, p = _healthy(tmp_path)
+    Broker(g, HEALTHY)
+    g.quote(HEALTHY, age_s=-9)
+    _poll(g)
+    g.gw.statuses[p.entry_id] = it.IntentStatus(
+        p.entry_id, "filled", 1, 1.5, p.filled_at, "", it.ProtectionView("filled", 1, 1.12, g.clock.t.isoformat())
+    )
+    g.gw.positions = []
+    g.quote(HEALTHY, age_s=-9)
+    _poll(g)
+    assert p.state == "closed"
+    before = len(g.gw.sent)
+    p2 = g.open_plan(n=2)
+    g.data.quotes = _raises  # type: ignore[method-assign]
+    _poll(g)
+    seen = g.clock.t
+    assert g.r.mark_seen == {sc.OCC: (HEALTHY, seen)} and len(g.gw.sent) == before
+    while len(g.gw.sent) == before and g.clock.t < seen + dt.timedelta(seconds=300):
+        _poll(g)
+    assert p2.exit_reason == "blind" and (g.clock.t - seen).total_seconds() == BLIND_S + 10
