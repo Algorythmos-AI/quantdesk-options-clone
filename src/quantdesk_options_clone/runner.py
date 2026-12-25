@@ -149,6 +149,7 @@ class Runner:
     last_ref: dict[str, float] = field(default_factory=dict)
     paged_exit: set[str] = field(default_factory=set)
     cooled: set[str] = field(default_factory=set)  # closed trades whose loss was looked at for the name's cooldown
+    unsaved: set[str] = field(default_factory=set)  # trades whose last save of the bid's marks failed (`save_marks`)
     verified: bool = False
     steady: Callable[[], float] = time.monotonic  # seconds that passed: no setting of the wall clock moves it
     flat_wait_ends: float | None = None  # on `steady`: until when the flat check asks again when it met an old read
@@ -1110,6 +1111,7 @@ class Runner:
         stalled: set[str],
         bars_ok: Mapping[str, bool] | None = None,
     ) -> None:
+        lost: OSError | None = None
         try:
             if p.state == "entering":
                 self.book.sync_entry(p)
@@ -1147,7 +1149,8 @@ class Runner:
                 ):
                     p.breakeven = True
                     self.write("breakeven", trade_id=p.trade_id)
-                self.store.save(p)
+            if bid is not None or p.trade_id in self.unsaved:
+                lost = self.save_marks(p)
             if failed:
                 self.raw_fire(
                     f"{KEY_PREFIX}protect-failed-{trade_key(p.trade_id)}",
@@ -1180,6 +1183,20 @@ class Runner:
                     "The order service's record of an order of one trade cannot be read. The trade's exits still go out, unless it is the record of an exit already sent, or the account holds none of the contract. The plan file names the trade.",
                     4,
                 )
+
+        if lost is not None:  # the exit rules have had their turn; the poll still counts as failed, so it makes no entry
+            raise lost
+
+    def save_marks(self, p: OptionPlan) -> OSError | None:
+        """Save what the bid moved: the best and the worst bid, the breakeven mark. A disk that takes no write holds back no
+        exit: they stay in memory, the error is given back, and the next poll saves them, with a bid or without one."""
+        try:
+            self.store.save(p)
+        except OSError as e:
+            self.unsaved.add(p.trade_id)
+            return e
+        self.unsaved.discard(p.trade_id)
+        return None
 
     def trade_error(self, p: OptionPlan, e: Exception) -> None:
         """An error that no one expected, at one trade: journaled at every poll that has it, paged once a trade."""
