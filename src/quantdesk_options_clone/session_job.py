@@ -304,10 +304,13 @@ def run(
             r.not_booked_page()
         except Exception as lost:
             journal.write("page_error", key="not-booked", error=f"{lost.__class__.__name__}: {str(lost)[:160]}")
+        known, (unknown, uncounted) = round(r.day_at_end(), 2), r.results_unknown()
         journal.write(
             "session_end",
             trades=sum(p.fill is not None for p in r.today()),
-            day=round(r.day_at_end(), 2),
+            day=None if uncounted else known,  # a result that is in no figure is never read as no loss
+            day_known=known,
+            result_unknown=unknown,
             open=[p.trade_id for p in r.plans if p.active],
             flat_at_check=r.flat,  # the account's word at the flat check, not now; None: no check completed
         )

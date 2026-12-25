@@ -352,6 +352,24 @@ class Runner:
                 day -= 0.0 if bid is None else (bid - p.fill) * 100 - self.fee  # what `pnl_view` counted it at
         return day
 
+    def results_unknown(self) -> tuple[list[str], bool]:
+        """The trades whose result this day is not known, and whether `day_at_end` leaves one of them out: it counts a trade
+        that could not be booked at its stop, and an open one at its last bid."""
+        names, uncounted = [], False
+        for p in self.plans:
+            counted = p.fill is not None and (self.waits(p) or p.trade_id in self.last_bid)
+            if p.active:
+                unknown = self.waits(p) or not counted
+            else:
+                priced = p.pnl(self.fee) is not None
+                unknown = p.state == "unresolved" and (p.date == self.session or self.taken_today(p))
+                unknown = unknown or (p.state == "closed" and p.date == self.session and not priced)
+                counted = False
+            if unknown:
+                names.append(p.trade_id)
+                uncounted = uncounted or not counted
+        return names, uncounted
+
     def pnl_view(self) -> tuple[float, float, float]:
         """(today's dollars incl. the open trade's mark, this week's, the distance from the high-water mark)."""
         closed = sorted(
@@ -1529,11 +1547,14 @@ class Runner:
     def note_result_unknown(self, p: OptionPlan) -> None:
         """No new entry on the day a lot was found sold by an exit that no record of the engine's knows: a loss in it would be
         missing from every limit. Read from the plan, so a restart on that day says the same."""
-        if p.state == "unresolved" and any(
+        if p.state == "unresolved" and self.taken_today(p):
+            self.off["result-unknown"] = "a trade's result is not known"
+
+    def taken_today(self, p: OptionPlan) -> bool:
+        return any(
             n[1] == "lot-taken-by-hand" and dt.datetime.fromisoformat(n[0]).astimezone(NEW_YORK).date() == self.day
             for n in p.notes
-        ):
-            self.off["result-unknown"] = "a trade's result is not known"
+        )
 
     def read_proves(self, read_at: dt.datetime | None, answered: dt.datetime, now: dt.datetime) -> bool | None:
         """Whether a broker read of `read_at` can prove the account flat in an answer of `answered` (both on the gateway's
