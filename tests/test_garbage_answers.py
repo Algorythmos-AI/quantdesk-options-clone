@@ -1,0 +1,177 @@
+"""An answer that cannot be read is a fault the poll knows, never another exception out of it: a flatten still goes out.
+
+A contract's name counts only when it reads as one, a number too large for a float is no price, an answer nested too deeply
+is no answer, and an intent record or a reconcile answer of the wrong shape is a GatewayError."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+
+from quantdesk_options_clone import intents as it
+from quantdesk_options_clone import marketdata as md
+from tests import doubles as d
+from tests import scenario as sc
+from tests.rig import Rig
+from tests.test_clients import client, entry, gw
+from tests.test_t3_m3_blind_exit import HEALTHY, _healthy, _poll
+from tests.test_t3_m3_rulings import ROW, State, _as_sent, _state_body
+
+HUGE = 10**400  # JSON carries it as a whole number; no float holds it
+DEEP = b'{"snapshots": ' + b"[" * 200_000 + b"]" * 200_000 + b"}"
+
+
+# ---- 1: a contract's name is one that reads as a contract -----------------------------------------------------------------
+@pytest.mark.parametrize("occ", ["SPY", sc.OCC + " ", " " + sc.OCC, sc.OCC + "\n", sc.OCC.lower(), sc.OCC[:-1], "x"])
+def test_an_option_row_whose_name_is_no_contract_makes_the_state_unreadable(tmp_path: Path, occ: str) -> None:
+    """Read as a name, it hides the contract the plan holds: the trade would be booked as sold by hand."""
+    with pytest.raises(it.GatewayError):
+        it.parse_state(_as_sent(_state_body(positions=[{**ROW, "occ": occ}])))
+    g, p = _healthy(tmp_path)
+    state = State(g, HEALTHY)
+    state.rows = lambda rows: [{**rows[0], "occ": occ}]
+    g.quote(1.0, age_s=-9)  # under the stop
+    _poll(g)
+    assert g.r.gateway_faults == 1 and g.gw.sent == [] and p.state == "open"
+    state.rows = lambda rows: rows
+    g.quote(1.0, age_s=-9)
+    _poll(g)
+    assert g.gw.kinds() == ["exit"] and p.exit_reason == "premium"
+
+
+# ---- 2 and 3: a number no float holds, an answer nested too deeply: the flatten goes out ------------------------------------
+def _served(content: bytes) -> md.HttpMarketData:
+    feed = {md.FEED_HEADER: sorted(md.ALLOWED_FEEDS)[0]}
+    return md.HttpMarketData(
+        "http://md", client=client(lambda r: httpx.Response(200, content=content, headers=feed)), sleep=lambda s: None
+    )
+
+
+def _huge_quote(g: Rig, key: str) -> None:
+    snap = d.snapshot(HEALTHY, HEALTHY + 0.04, g.clock.t)
+    snap["latestQuote"][key] = HUGE
+    g.data.quotes = _served(json.dumps({"snapshots": {sc.OCC: snap}}).encode()).quotes  # type: ignore[method-assign]
+
+
+def _huge_bar(g: Rig) -> None:
+    rows = g.minute_rows
+
+    def minute_rows(to_hhmm: str, price: float = 100.0) -> None:
+        rows(to_hhmm, price)
+        g.data.minutes_rows["SPY"][-1]["c"] = HUGE
+
+    g.minute_rows = minute_rows  # type: ignore[method-assign]
+
+
+def _deep_quote(g: Rig) -> None:
+    g.data.quotes = _served(DEEP).quotes  # type: ignore[method-assign]
+
+
+BAD_DATA: dict[str, Callable[[Rig], None]] = {
+    "a-huge-bid": lambda g: _huge_quote(g, "bp"),
+    "a-huge-ask": lambda g: _huge_quote(g, "ap"),
+    "a-huge-bar": _huge_bar,
+    "a-deep-quote-answer": _deep_quote,
+}
+
+
+@pytest.mark.parametrize("bad", list(BAD_DATA))
+def test_market_data_that_cannot_be_read_does_not_hold_back_the_flatten(tmp_path: Path, bad: str) -> None:
+    g, p = _healthy(tmp_path)
+    g.clock.t = sc.at("15:10")
+    BAD_DATA[bad](g)
+    _poll(g)
+    assert g.gw.kinds() == ["flatten"] and p.exit_reason == "flatten"
+
+
+def test_a_market_data_answer_nested_too_deeply_is_a_data_error() -> None:
+    with pytest.raises(md.DataError):
+        _served(DEEP).quotes([sc.OCC])
+
+
+# ---- 4: an intent record and a reconcile answer -----------------------------------------------------------------------------
+LEG: dict[str, Any] = {"kind": "exit", "state": "filled", "broker_status": "filled", "filled_qty": 1, "avg_price": 1.5}
+RECORD: dict[str, Any] = {
+    "kind": "entry",
+    "state": "closed",
+    "status": "accepted",
+    "codes": [],
+    "legs": [LEG],
+    "filled_qty": 1,
+    "avg_entry": 1.5,
+}
+GARBAGE: dict[str, Any] = {
+    "null": None,
+    "true": True,
+    "one": 1,
+    "minus-one": -1,
+    "fraction": 1.5,
+    "infinite": float("inf"),
+    "not-a-number": float("nan"),
+    "huge": HUGE,
+    "empty": "",
+    "text": "x",
+    "list": [],
+    "list-of-null": [None],
+    "object": {},
+}
+
+
+def _status(body: Any) -> it.IntentStatus:
+    return gw(lambda r: httpx.Response(200, content=json.dumps(body).encode())).status(entry()["intent_id"])
+
+
+def _reconcile(body: Any) -> it.Reconcile:
+    return gw(lambda r: httpx.Response(200, content=json.dumps(body).encode())).reconcile()
+
+
+@pytest.mark.parametrize("key", ["codes", "legs"])
+@pytest.mark.parametrize("value", [None, True, 1, "x", {}])
+def test_an_intent_record_whose_lists_are_no_lists_is_a_gateway_error(key: str, value: Any) -> None:
+    with pytest.raises(it.GatewayError):
+        _status({**RECORD, key: value})
+
+
+@pytest.mark.parametrize("value", [None, True, 1, "x", {}])
+def test_a_reconcile_answer_whose_codes_are_no_list_is_a_gateway_error(value: Any) -> None:
+    with pytest.raises(it.GatewayError):
+        _reconcile({"clean": True, "codes": value})
+
+
+@pytest.mark.parametrize("kind", ["entry", "exit"])
+@pytest.mark.parametrize("bad", list(GARBAGE))
+def test_garbage_in_an_intent_record_raises_nothing_but_a_gateway_error(kind: str, bad: str) -> None:
+    whole = {**RECORD, "kind": kind}
+    bodies = [{**whole, k: GARBAGE[bad]} for k in RECORD]
+    bodies += [{**whole, "legs": [{**LEG, k: GARBAGE[bad]}]} for k in LEG]
+    for body in bodies:
+        try:
+            _status(body)
+        except it.GatewayError:
+            pass
+
+
+def test_text_nested_too_deeply_to_print_raises_nothing_but_a_gateway_error() -> None:
+    """The decoder may take a nesting that turning it into text does not."""
+    for n in range(500, 12_000, 500):
+        deep = "[" * n + "]" * n
+        state = json.dumps(_state_body(as_of="@")).replace('"@"', deep)
+        record = json.dumps({**RECORD, "state": "@"}).replace('"@"', deep)
+        for text, read in ((state, "account"), (record, "status")):
+            g = gw(lambda r, text=text: httpx.Response(200, content=text.encode()))
+            try:
+                g.status(entry()["intent_id"]) if read == "status" else g.account()
+            except it.GatewayError:
+                pass
+
+
+def test_guard_what_the_gateway_sends_is_read_as_before() -> None:
+    s = _status(RECORD)
+    assert (s.state, s.filled_qty, s.gateway_close) == ("filled", 1, (1, 1.5))
+    assert _reconcile({"clean": False, "codes": ["A"]}) == it.Reconcile(False, ("A",))
+    assert _reconcile({"clean": True}) == it.Reconcile(True, ())
