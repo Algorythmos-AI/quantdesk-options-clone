@@ -94,3 +94,38 @@ def test_its_time_to_live_never_reaches_past_the_deadline(
     (p,) = g.r.store.load_all()
     assert p.entry_id == sent["intent_id"] and p.sent_docs == {sent["intent_id"]: sent}
     assert g.r.context().orders_today == 1
+
+
+@pytest.mark.parametrize("seconds, sent", [(0.7, True), (2.0, True), (9.0, True), (30.0, False)])
+def test_a_disk_that_is_slow_at_every_save_never_holds_the_poll_for_long(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seconds: float, sent: bool
+) -> None:
+    """The document is made again at most twice: every other trade's exits wait for this poll."""
+    g = Rig(tmp_path, "11:00")
+    g.clock.advance(3)
+    e.ready(g)
+    real = PlanStore.save
+    saves = []
+
+    def save(self: PlanStore, p: OptionPlan) -> None:
+        real(self, p)
+        saves.append(p.state)
+        g.clock.advance(seconds)
+
+    monkeypatch.setattr(PlanStore, "save", save)
+    posted: list[dt.datetime] = []
+    submit = g.gw.submit
+
+    def post(doc: dict[str, Any]) -> Any:
+        posted.append(g.clock.t)
+        return submit(doc)
+
+    setattr(g.gw, "submit", post)
+    e.poll(g, monkeypatch)
+    (p,) = g.r.plans
+    assert saves.count("entering") <= 6 and len(e.entries_sent(g)) == len(posted) == (1 if sent else 0)
+    if sent:
+        ttl = e.entries_sent(g)[0]["order"]["ttl_s"]
+        assert posted[0] + dt.timedelta(seconds=ttl) <= g.r.entry_deadline(p)
+    else:
+        assert p.state == "rejected"
