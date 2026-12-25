@@ -1131,12 +1131,14 @@ class Runner:
         `feeds.quote_max_age_s`, not stamped ahead of the clock: #725), else the lower of the latest quote's bid and the
         gateway's position mark, aged by the newer of the two. The age is what decides `blind` (`feeds.blind_exit_s`), so
         a quote a few seconds past fresh never closes a trade. `now` is the poll's start; a quote made while a slow poll
-        ran is as new as can be, not stamped ahead of the clock (`chain.stamped_during`)."""
+        ran is not stamped ahead of the clock: it is as old as it was when this read was asked
+        (`chain.stamped_during`)."""
+        asked = self.now()  # this read's own start: an earlier read of the poll may have been slow
         try:
             raw = self.data.quotes([p.symbol])
         except DataError:
             raw = {}
-        q = next(iter(chain.stamped_during(chain.parse_snapshots(raw), now, self.now())), None)
+        q = next(iter(chain.stamped_during(chain.parse_snapshots(raw), now, asked, self.now())), None)
         age = q.age_s(now) if q is not None else None
         if q is not None and q.bid is not None and age is not None:
             self.quote_ages.append((now, age))
@@ -1415,9 +1417,10 @@ class Runner:
             _, sigs = decide.find_signals(two, tape, nm.marks, self.cfg)
             quotes: list[chain.Quote] | None = None
             if tape is not None and sigs:
+                asked = self.now()  # this name's own read: the read of a name before it may have been slow
                 try:
                     raw = self.data.chain(root, expiry)
-                    read = chain.stamped_during(chain.parse_snapshots(raw), now, self.now())  # as in `bid`
+                    read = chain.stamped_during(chain.parse_snapshots(raw), now, asked, self.now())  # as in `bid`
                     quotes = chain.with_model(read, tape.close, now)
                 except DataError:
                     quotes = None

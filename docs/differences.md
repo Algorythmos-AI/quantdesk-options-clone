@@ -171,8 +171,11 @@ Not decision fields. Where QD-DEC-0001 registers the behaviour as a decision cha
     after 60 s on the paper desk (`quote_stale_flat_s`), so this rule applies sooner here.
 10b. **A quote made while a slow poll ran is not stamped ahead of the clock.** After a slow gateway answer a live quote
     looked stamped ahead of the poll's clock and was refused by the 2 s rule of `blocking_quote_check`. It now counts as
-    stamped at the poll's start (age 0); one ahead of the clock read after the answer is refused as before. Every age and
-    every time gate keeps the poll's start, as on the paper desk, whose exit has no such 2 s rule.
+    old as it was when its own read was asked, on the engine's clock: age 0 when it was made during that read; one stamped
+    after the poll began but before its read began (an earlier read of the same poll was slow) keeps the age it had when
+    asked, and the ordinary 5 s rule judges it. One ahead of the clock read after the answer is refused as before. A quote
+    stamped no more than 2 s ahead of the poll's clock, or before it, is judged on the poll's clock as it always was.
+    Every other age and every time gate keeps the poll's start, as on the paper desk, whose exit has no such 2 s rule.
 11. **Not ported**: the research arms and their virtual book (a shadow book may not ship), the dashboard documents, the
     paper/orders/role switches, the options-level check (the gateway's), the dry run. `scripts/gen_bs_vectors.py`, the
     long-option helpers and the paper desk's review statistics are not ported; `review.py` is new and only counts.

@@ -74,18 +74,21 @@ class Quote:
         return age is not None and -FUTURE_QUOTE_S <= age <= max_age_s
 
 
-def stamped_during(quotes: Iterable[Quote], start: dt.datetime, after: dt.datetime) -> list[Quote]:
-    """The quotes of a read that began in a poll of clock `start` and was answered at `after`. A quote stamped more
-    than FUTURE_QUOTE_S ahead of `start`, but not of `after`, was made while the poll ran: it is as new as can be, not
-    stamped ahead of the clock, so it counts as stamped at `start` (age 0). Every other quote, and every rule, keeps the
-    poll's own clock: a slow read makes no quote older and moves no time gate."""
+def stamped_during(quotes: Iterable[Quote], start: dt.datetime, asked: dt.datetime, after: dt.datetime) -> list[Quote]:
+    """The quotes of one read in a poll of clock `start`: the read was asked at `asked` and answered at `after`, both
+    on the host's own clock. A quote stamped more than FUTURE_QUOTE_S ahead of `start`, but not of `after`, is not
+    stamped ahead of the clock: the poll was slow. It counts as old as it was when its own read was asked, stamped at
+    `start` less the time from its stamp to `asked`. So one made during its own read is stamped at `start` (age 0), and
+    one from before it, made while an earlier read of the same poll ran, is no newer than it was when asked. Every
+    other quote, and every rule, keeps the poll's own clock: a slow read makes no quote older and moves no time gate."""
     ahead = dt.timedelta(seconds=FUTURE_QUOTE_S)
-    return [
-        dataclasses.replace(q, quoted_at=start)
-        if q.quoted_at is not None and start + ahead < q.quoted_at <= after + ahead
-        else q
-        for q in quotes
-    ]
+    out: list[Quote] = []
+    for q in quotes:
+        at = q.quoted_at
+        if at is not None and start + ahead < at <= after + ahead:
+            q = dataclasses.replace(q, quoted_at=start - max(asked - at, dt.timedelta(0)))
+        out.append(q)
+    return out
 
 
 def _num(v: Any) -> float | None:
