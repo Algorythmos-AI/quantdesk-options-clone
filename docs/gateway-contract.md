@@ -16,7 +16,7 @@ a later second than the last.
 | 400, 409, 413, 422 | a refusal: its codes are logged. A re-post gets the same refusal, so the engine does not re-post an entry. |
 | 422 `BROKER_UNREADABLE`, `EXIT_FAILED`, `LEASE_*` on an exit, flatten or protect | passing: the identical intent is re-posted (re-signed) and the gateway runs it again. |
 | 401 `REPLAYED` or `UNAUTHENTICATED` | never final: re-post, signed at a later second. |
-| 503 `OUTCOME_UNKNOWN` (an entry) or `UPSTREAM_UNAVAILABLE` | unknown outcome, and no new entry is made until it is known. The same entry is re-posted (200 `duplicate` once it works; 422 if it never took) only inside its own time to live and only while a new entry would be allowed: the gateway runs an entry it never got as a new one, however old. After that the engine only reads it, sends no cancel for it, and pages once. A record that shows up ends the wait: a fill is taken into the plan and closed like any other. With no record (404) it ends in a later session at the earliest, when the gateway refuses its id (`INTENT_NOT_TODAY`), once two answers of the state in a row show none of the contract. |
+| 503 `OUTCOME_UNKNOWN` (an entry) or `UPSTREAM_UNAVAILABLE` | unknown outcome, and no new entry is made until it is known. The same entry is re-posted (200 `duplicate` once it works; 422 if it never took) only until 30 s before the end of its own time to live and only while a new entry would be allowed: the gateway runs an entry it never got as a new one, however old. After that the engine only reads it, sends no cancel for it, and pages once (`entry-unknown-<trade>`), also when its record answers with an error, cannot be read or gives no price. A record that shows up ends the wait: a fill is taken into the plan and closed like any other. With no record (404) it ends in a later session at the earliest, when the gateway refuses its id (`INTENT_NOT_TODAY`), once two answers of the state in a row show none of the contract. |
 
 Refused before send (the day's order count, `intents.REFUSED_BEFORE_SEND`): the engine does not count toward
 `max_orders_per_day` an intent refused with only these codes, so the gateway must return them only on paths where
@@ -77,8 +77,9 @@ Refusal codes the engine may see (logged, none is a disarm): `ENTITLEMENT_LOST`,
   one write. While the account, read in the same poll, holds none of the contract, nothing is
   sent and nothing is booked for such a trade: it is over, and how it ended is in the record. The first record that can be
   read books it. Until then it stays open in the books (no new entry), is named in the page of the flat check at 15:20 and in
-  `not-booked-<trade>` at the session's end, and counts at its stop in the `day` of `session_end`. The page to close by hand
+  `not-booked-<trade>` at the session's end, and counts at its stop in the `day` of `session_end`, which names it in `result_unknown`; a result that no figure can stand for makes `day` null, and `day_known` is the day without it. The page to close by hand
   at 15:25 leaves it out only while the reconcile is clean and both reads of the broker in the flat check were proven recent.
+  While an exit's record cannot be read, `exit-failed-<trade>` goes out after the same 5 minutes as for one that does not fill.
   No answer at all (a failed request, an error status, an answer that is no record) for an entry or a protect is the same
   thing, except at the arm, which is tried again; for an exit that went out it waits for the next poll, without that page.
 - An error that no one expected, at one trade, is journaled (`manage_error`) and paged once a trade (`trade-error-<trade>`): the next

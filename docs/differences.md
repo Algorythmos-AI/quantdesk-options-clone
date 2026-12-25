@@ -172,6 +172,17 @@ Not decision fields. Where QD-DEC-0001 registers the behaviour as a decision cha
    and before `session_end`, where it only reads, writes `verify_flat` and pages, and sends no intent. `session_end`
    carries what it read as `flat_at_check` (at the time of the check, so `false` for a trade that closed a minute
    later; `null` when no check completed, with a `verify_flat_error` line).
+8a. **A lot whose entry has no readable record is not taken over (named limit).** When an entry filled and its record at the
+   order service answers with an error, cannot be read, is not found or gives no price, the engine does not take the lot over
+   from the account's list alone. What happens: the stop that went out with the entry rests at the broker, the order service
+   closes the lot itself at the end of the session, `entry-unknown-<trade>` goes out about 30 s after the entry's end, and
+   `not-flat` at 15:20 and FLATTEN REQUIRED at 15:25 while the account lists it. What does not: none of the engine's own
+   exits, the daily loss limit included, runs for that lot, and no new entry is made. The record, once it can be read, ends
+   the limit: the trade is taken over with its true price, closed as any other and booked once. Nothing is asked of the owner
+   at night. Exits without an entry price need rules that are not decided. Held by `tests/test_entry_record_never_read.py`.
+8b. **An entry is never posted at or after its deadline.** The clock is read again after the last look at the quote and after
+   the save, and the time to live that goes out is never more than what is left (`guard-deadline-passed`, journal
+   `entry_not_sent`).
 9. **Data and focus** come from market-data and quantdesk-api; no request names a feed; the pipeline jobs record the stamp
    market-data gave. One chain read per finished bar (the paper desk re-read it for each signal).
 10. **Entry stop level** (decision change `entry_stop_level`) is 25% under the entry limit (the fill is not known when the intent is sent); the software stop rule
