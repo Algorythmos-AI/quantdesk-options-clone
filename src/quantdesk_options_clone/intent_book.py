@@ -57,6 +57,9 @@ class IntentBook:
         self.ex = cfg["exits"]
         self.sent = 0
         self.refused: dict[str, Any] | None = None  # why the last entry was refused before it left (the decision log)
+        self.exit_sent_at: dt.datetime | None = (
+            None  # when the last send of an exit or a flatten ended, answered or lost
+        )
         self.unknown: set[str] = set()  # intents whose send outcome is unknown: resolved by id before anything else
 
     # ---- plumbing ----------------------------------------------------------------------------
@@ -84,6 +87,9 @@ class IntentBook:
             self.unknown.add(str(doc["intent_id"]))
             self.note(p, "submit-unknown", str(doc["intent_id"]), str(e)[:80])
             return None
+        finally:
+            if doc.get("kind") in ("exit", "flatten"):
+                self.exit_sent_at = self.now()
         self.unknown.discard(str(doc["intent_id"]))
         if save and ack.refused and it.refused_before_send(str(doc.get("kind", "")), ack.codes):
             # nothing left for the broker: the id does not count toward the day's orders. Only the first answer to a

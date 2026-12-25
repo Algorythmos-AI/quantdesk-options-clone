@@ -56,6 +56,9 @@ NAME_SOURCES: Final = ("focus", "focus+top-up", "fallback", "fallback+top-up")  
 # A gateway or levels failure at arm is tried again this often until this long before `day.first_entry`, then paged.
 ARM_RETRY_EVERY: Final = dt.timedelta(seconds=60)
 ARM_RETRY_STOP_BEFORE: Final = dt.timedelta(minutes=2)
+# The flat check: how old the gateway's broker positions read may be when it answers. It polls the broker every 2 s
+# (execution's `POLL_STREAM_UP_S` and `POLL_STREAM_DOWN_S`) and calls its own view stale after 10 s (`STALE_VIEW_S`).
+POSITIONS_READ_MAX_S: Final = 10.0
 EXIT_STUCK_S: Final = 300.0  # an exit that has not filled after this long is paged, never replaced while it works
 SKEW_EVERY: Final = dt.timedelta(seconds=30)
 EXIT_REASONS_DEFERRED_BY_HALT: Final = frozenset(
@@ -1250,10 +1253,26 @@ class Runner:
                 minutes=float(self.cfg["day"]["name_cooldown_after_loss_min"])
             )
 
+    def positions_proven(self, asked: dt.datetime) -> bool:
+        """Whether the state just read (asked for at `asked`) rests on a broker positions read that can prove the account
+        flat: its time is known, it is at most POSITIONS_READ_MAX_S older than the answer, and it is not from before the
+        engine's last exit was sent. The read's age is taken on the gateway's clock alone and counted back from
+        `asked` on this one, so a difference between the two clocks never makes a read look later than the exit."""
+        if self.acct is None or self.acct.positions_read_at is None:
+            return False
+        age = self.acct.as_of - self.acct.positions_read_at
+        if not dt.timedelta(0) <= age <= dt.timedelta(seconds=POSITIONS_READ_MAX_S):
+            return False
+        sent = [dt.datetime.fromisoformat(p.exit_sent_at) for p in self.plans if p.exit_sent_at]  # also after a restart
+        if self.book.exit_sent_at is not None:
+            sent.append(self.book.exit_sent_at)
+        return all(asked - age >= t for t in sent)
+
     def verify(self, now: dt.datetime, ended: bool = False) -> None:
         """The flat check (#717): the account's own word, from the gateway's reconcile answer, never the plans alone. A
         plan that could not be loaded, or a fill no plan saw, must never read as flat; an account that cannot be read is
-        not flat. On an expiry day anything still held is sent as a do-not-exercise flatten (H8).
+        not flat, and neither is one whose broker positions read is old, undated or from before the last exit
+        (`positions_proven`). On an expiry day anything still held is sent as a do-not-exercise flatten (H8).
 
         `ended`: the session job's check after its loop, for a session that ended before a poll ran this one. It only
         reads, writes its line and pages: no intent goes out once the loop that would follow it is over."""
@@ -1262,14 +1281,17 @@ class Runner:
         held = own & self.account_holds
         account: set[str] | None
         clean: bool | None = None
+        proven = False
         try:
+            asked = self.now()
             self.acct = self.gateway.account()
+            proven = self.positions_proven(asked)
             account = self.acct.held() | set(self.acct.unknown_positions)
             clean = self.gateway.reconcile().clean  # the gateway's own reconcile verdict against the broker (#717)
         except GatewayError:
             account = None  # unread is unknown, never "flat"
         unplanned = sorted(account - own) if account is not None else []
-        flat = not own and account is not None and not unplanned and clean is True
+        flat = not own and account is not None and not unplanned and clean is True and proven
         self.flat = flat
         self.write(
             "verify_flat",
@@ -1279,6 +1301,7 @@ class Runner:
             unplanned=len(unplanned),
             account_read=account is not None,
             reconcile_clean=clean,
+            positions_read_proven=proven,
         )
         for p in self.plans:
             if not ended and p.state in ("open", "exiting") and self.expiry_day(p.symbol):
@@ -1290,7 +1313,7 @@ class Runner:
             self.page(
                 "not-flat-unplanned",
                 "Options clone: not flat, positions no plan holds",
-                f"Positions in the account at {pg.hhmm(now)} that no loaded plan holds: {pg.count(len(unplanned))}, or the account could not be read. See the options clone runbook.",
+                f"Positions in the account at {pg.hhmm(now)} that no loaded plan holds: {pg.count(len(unplanned))}, or the account could not be read, or was last read from the broker too long ago. See the options clone runbook.",
                 5,
             )
 

@@ -47,7 +47,10 @@ Refusal codes the engine may see (logged, none is a disarm): `ENTITLEMENT_LOST`,
   that poll, as a failed read is, and never anything else: `positions` that is not a list (no position is an empty list), a
   position row that is not an object, a row that names no contract (`occ`; for a stock row, whose `occ` is null, `symbol`), a
   `qty` that is not a finite whole number (text, a fraction and `true` are not one), a time or a number too large to read.
-- `GET /v1/reconcile/options_clone`: the reconcile object; the 15:20 flat check needs `clean: true` and no position (#717).
+- `GET /v1/reconcile/options_clone`: the reconcile object; the 15:20 flat check needs `clean: true` and no position (#717),
+  and in the state answer a `positions_read_at` (when the gateway last really read the broker's positions) at most 10 s before
+  `as_of` and not from before the engine's last exit was sent. Absent (an older release), null or unreadable: not proven flat,
+  with the page the check has for an account that is not flat. The release that sends it goes out before this engine.
 - `POST /v1/heartbeat`: `{}` every 5 s from its own thread.
 
 ## What each intent does for this engine

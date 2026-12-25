@@ -71,6 +71,7 @@ class FakeGateway:
             tuple(self.unknown),
             self.kill_state,
             self.entries_off_codes,
+            positions_read_at=self.now,
         )
 
     def reconcile(self) -> it.Reconcile:

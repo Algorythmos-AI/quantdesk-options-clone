@@ -386,6 +386,7 @@ class PaperGateway:
         ]
         return {
             "as_of": self.m.now.isoformat(),
+            "positions_read_at": self.m.now.isoformat(),
             "engine": "options_clone",
             "armed": self.armed,
             "kill_state": self.kill_state,

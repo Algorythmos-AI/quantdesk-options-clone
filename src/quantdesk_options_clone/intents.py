@@ -234,6 +234,7 @@ class AccountView:
     kill_state: int = 0
     entries_off_codes: tuple[str, ...] = ()
     kill_unreadable: bool = False
+    positions_read_at: dt.datetime | None = None  # the gateway's last good broker positions read; None: not known
 
     def held(self) -> set[str]:
         return {p.symbol for p in self.positions if p.qty}
@@ -613,6 +614,16 @@ def _mark(p: Mapping[str, Any]) -> tuple[float | None, dt.datetime | None]:
         return None, None
 
 
+def _read_at(v: Any) -> dt.datetime | None:
+    """When the gateway last really read the broker's positions, or None: absent, null (its process has read none), or not
+    a time with its offset. Never raises: only the flat check needs it, and the exits need the state it came with."""
+    try:
+        at = dt.datetime.fromisoformat(v) if isinstance(v, str) else None
+        return at.astimezone(ET) if at is not None and at.tzinfo is not None else None
+    except (ValueError, OverflowError):
+        return None
+
+
 def _qty(v: Any) -> int:
     """A position's quantity: a finite whole number, or ValueError. `int()` alone reads text, a fraction and `true` as
     a count, and raises OverflowError on an infinite one."""
@@ -674,6 +685,7 @@ def parse_state(body: Mapping[str, Any]) -> AccountView:
             kill_state=int(body.get("kill_state") or 0),
             entries_off_codes=tuple(str(c) for c in body.get("entries_off_codes", [])),
             kill_unreadable=bool(body.get("kill_unreadable", False)),
+            positions_read_at=_read_at(body.get("positions_read_at")),
         )
     except (KeyError, TypeError, ValueError, OverflowError) as e:
         raise GatewayError("engine state unreadable") from e
