@@ -991,7 +991,12 @@ class Runner:
         if now >= self.ck.critical:
             # not one the account no longer holds: there is nothing to close by hand (`not_flat_page` names it)
             sure = self.account_sure()
-            held = [p for p in self.plans if p.state in ("open", "exiting") and not (sure and self.waits(p))]
+            held = [
+                p
+                for p in self.plans
+                if (p.state in ("open", "exiting") and not (sure and self.waits(p)))
+                or (p.state == "entering" and self.held_qty(p))  # it filled, and only its record does not say so
+            ]
             if held:
                 self.critical(f"{pg.count(len(held))} position still open at {pg.hhmm(self.ck.critical)}")
         if faults:
@@ -1163,23 +1168,27 @@ class Runner:
         try:
             if p.state == "entering":
                 try:
-                    self.book.sync_entry(p)
-                    if p.state == "entering" and now >= self.entry_deadline(p) + dt.timedelta(seconds=30):
-                        if self.book.entry_overrun(p):
+                    over = now >= self.entry_deadline(p) + dt.timedelta(seconds=30)
+                    try:
+                        self.book.sync_entry(p)
+                        if p.state == "entering" and over and self.book.entry_overrun(p):
+                            over = False  # its end is known: it still works, and is withdrawn
                             self.page(
                                 "entry-overrun",
                                 "Options clone: an entry is still working",
                                 "Past its time to live; entries stay off until it ends.",
                                 4,
                             )
-                        elif p.state == "entering":
-                            self.trade_page(
-                                "entry-unknown",
-                                p,
-                                "Options clone: how an entry ended is not known",
-                                "The order service has no answer about an entry past its time to live. It is not sent again, only read, and no new entry is made until its record shows up. If it filled after all, the trade is taken over and closed like any other. The plan file names it.",
-                                4,
-                            )
+                    except GatewayError as e:  # a record that cannot be had is no answer either
+                        self.write("manage_fault", trade_id=p.trade_id, error=str(e)[:80])
+                    if p.state == "entering" and over:
+                        self.trade_page(
+                            "entry-unknown",
+                            p,
+                            "Options clone: how an entry ended is not known",
+                            "The order service has no answer about an entry past its time to live. It is not sent again, only read, and no new entry is made until its record shows up. If it filled after all, the trade is taken over and closed like any other. The plan file names it.",
+                            4,
+                        )
                 except OSError as e:  # what it found stands, and what follows from it is done once, here
                     lost = e
                 if p.state == "open":
