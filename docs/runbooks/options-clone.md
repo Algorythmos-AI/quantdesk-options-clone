@@ -29,6 +29,16 @@
   on disk yet can be lost although the loss is real: such a lot has no price and counts as 0 in the day, the week and the
   drawdown. From the next day on entries are on again, so set the entries-off file until the owner has looked at what the
   order service's record says it sold for. The order service has loss latches of its own.
+- **How an entry ended is not known** (`entry-unknown-<trade>`): the order service has no answer about an entry. Nothing has to
+  be sent: the engine reads it at every poll, makes no new entry, and takes a late fill over by itself. If the account shows
+  the contract and the engine does not take it over within a few minutes, look at it in the Alpaca app. With no answer all
+  day, entries stay off that day; the next session ends it once the account shows none of the contract twice.
+- **Whether one trade is still held is not known** (`short-list-<trade>`): the order service's list of positions misses the
+  contract and is not being read anew. Look in the Alpaca app: if the contract is there, its stop should be too. The
+  engine goes on by itself with the next new list; if none comes, the order service's read of the broker is what is broken.
+- **A sale by an exit this engine has no record of** (`lot-taken-by-hand`): the trade is over, and its price is not known here.
+  Entries are off for the rest of the day. Look up what it sold for in the Alpaca app before the next session: this engine's
+  week and drawdown count it as 0.
 - **Plan files unreadable** (`plans-unreadable`): the engine left each damaged `plan_*.json` in `<state>/plans` as it is and
   makes no entry until it starts with none. Every other trade goes on. A trade in a damaged file has its stop at the broker
   and the order service's own close at the session's end, but none of the engine's exits: look at the account first.
