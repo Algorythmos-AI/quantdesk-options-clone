@@ -802,7 +802,7 @@ class HttpGateway:
 def _json(r: httpx.Response) -> Mapping[str, Any]:
     try:
         body = r.json()
-    except ValueError as e:
+    except (ValueError, RecursionError) as e:  # RecursionError: nested too deeply to decode
         raise GatewayError("answer is not JSON") from e
     if not isinstance(body, dict):
         raise GatewayError("answer is not an object")
