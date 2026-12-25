@@ -6,6 +6,7 @@ here. What these tests hold:
 
 1. A quote stamped ahead of the poll's clock is as old as it was when its own read was asked, never newer.
 2. A mark timed ahead of the moment its state read was answered is no mark.
+3. A state with a position row that is no object, or a quantity that is no finite whole number, is an unreadable state.
 
 The tests named `guard_` pass without the change they stand beside; those named `pin_` hold a limit left as it is.
 """
@@ -13,6 +14,7 @@ The tests named `guard_` pass without the change they stand beside; those named 
 from __future__ import annotations
 
 import datetime as dt
+import json
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -302,3 +304,87 @@ def test_guard_t3_a_mark_read_while_a_slow_state_read_ran_is_a_mark(tmp_path: Pa
     start = g.clock.t
     g.r.step()
     assert g.gw.sent == [] and p.state == "open" and g.r.mark_seen == {sc.OCC: (HEALTHY, start)}
+
+
+# ---- 3: a state that cannot be read is an unreadable state, never an exception out of the poll --------------------------
+ROW: dict[str, Any] = {"intent_id": "", "asset_class": "option", "occ": sc.OCC, "qty": 1, "protected_at_broker": True}
+NOT_A_ROW: dict[str, Any] = {"null": None, "number": 1, "text": "x", "list": [], "list-of-one": [1], "true": True}
+NOT_A_QUANTITY: dict[str, Any] = {
+    "infinite": float("inf"),
+    "minus-infinite": float("-inf"),
+    "not-a-number": float("nan"),
+    "text": "1",
+    "null": None,
+    "a-fraction": 1.5,
+    "true": True,
+    "list": [1],
+    "object": {},
+}
+NOT_A_STATE: dict[str, dict[str, Any]] = {
+    "positions-are-text": {"positions": "abc"},
+    "positions-are-null": {"positions": None},
+    "an-infinite-kill-state": {"kill_state": float("inf")},
+    "a-time-off-the-calendar": {"as_of": "9999-12-31T23:59:59-23:59"},
+}
+
+
+def _as_sent(body: Mapping[str, Any]) -> Any:
+    """Through JSON text, as the engine's client reads the answer (`Infinity` and `NaN` come back as numbers)."""
+    return json.loads(json.dumps(body))
+
+
+def _state_body(**over: Any) -> dict[str, Any]:
+    body = {"as_of": sc.at("11:00").isoformat(), "armed": True, "ledger_ok": True, "positions": [ROW]}
+    return {**body, "reconcile": {"clean": True, "codes": []}, **over}
+
+
+@pytest.mark.parametrize("row", list(NOT_A_ROW))
+def test_a_state_with_a_position_row_that_is_no_object_is_unreadable(row: str) -> None:
+    with pytest.raises(it.GatewayError):
+        it.parse_state(_as_sent(_state_body(positions=[ROW, NOT_A_ROW[row]])))
+
+
+@pytest.mark.parametrize("qty", list(NOT_A_QUANTITY))
+def test_a_state_with_a_quantity_that_is_no_finite_whole_number_is_unreadable(qty: str) -> None:
+    with pytest.raises(it.GatewayError):
+        it.parse_state(_as_sent(_state_body(positions=[{**ROW, "qty": NOT_A_QUANTITY[qty]}])))
+
+
+@pytest.mark.parametrize("what", list(NOT_A_STATE))
+def test_a_state_that_cannot_be_read_never_raises_anything_else(what: str) -> None:
+    with pytest.raises(it.GatewayError):
+        it.parse_state(_as_sent(_state_body(**NOT_A_STATE[what])))
+
+
+@pytest.mark.parametrize(("qty", "read"), [(1, 1), (1.0, 1), (3, 3), (0, 0), (-1, -1), (2**63, 2**63)])
+def test_guard_a_whole_quantity_is_read_as_it_is(qty: Any, read: int) -> None:
+    (row,) = it.parse_state(_as_sent(_state_body(positions=[{**ROW, "qty": qty}]))).positions
+    assert row.qty == read and type(row.qty) is int
+
+
+BAD_STATES: dict[str, Callable[[list[dict[str, Any]]], Any]] = {
+    "a-null-row": lambda rows: [*rows, None],
+    "a-text-row": lambda rows: ["x", *rows],
+    "a-list-row": lambda rows: [*rows, []],
+    "rows-are-text": lambda rows: "abc",
+    "an-infinite-quantity": lambda rows: [{**rows[0], "qty": float("inf")}],
+    "a-quantity-in-text": lambda rows: [{**rows[0], "qty": "1"}],
+    "a-fraction-of-a-contract": lambda rows: [{**rows[0], "qty": 1.5}],
+    "true-for-a-quantity": lambda rows: [{**rows[0], "qty": True}],
+}
+
+
+@pytest.mark.parametrize("bad", list(BAD_STATES))
+def test_an_unreadable_state_is_one_gateway_fault_and_the_next_poll_goes_on(tmp_path: Path, bad: str) -> None:
+    """The poll that cannot read the state raises nothing, sends nothing and counts the fault; the trade is managed
+    again from the next state that can be read."""
+    g, p = _healthy(tmp_path)
+    state = State(g, HEALTHY)
+    state.rows = lambda rows: _as_sent({"rows": BAD_STATES[bad](rows)})["rows"]
+    g.quote(1.0, age_s=-9)  # under the stop: a poll that managed the trade would sell it
+    _poll(g)
+    assert g.r.gateway_faults == 1 and g.gw.sent == [] and p.state == "open"
+    state.rows = lambda rows: rows
+    g.quote(1.0, age_s=-9)
+    _poll(g)
+    assert g.r.gateway_faults == 0 and g.gw.kinds() == ["exit"] and p.exit_reason == "premium"
