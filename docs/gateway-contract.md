@@ -59,17 +59,17 @@ Refusal codes the engine may see (logged, none is a disarm): `ENTITLEMENT_LOST`,
   contract: the trade waits, and no stop is sent. A lot is booked as taken by hand only when two answers of the state in a
   row, each with a later `positions_read_at` than the one before, list fewer contracts than the engine's; on one such list
   nothing is sent and nothing is booked, and an answer without that time counts for none (named limit: an older release never
-  gives it, so there such a trade stays open and is paged at 15:20). With a record that cannot be read and a part of the lot
-  still held, the exit goes out for what is held. An exit the gateway refuses with `NO_TRADE` needs only one such list: the
-  refusal is the second word. The record of an exit that went out is not guessed at: no new exit is sent until it can be
-  read, with the same page; but when it has ended and only its `codes` are damaged, its legs say what it sold, and the engine
-  goes on from them. While the account, read in the same poll, holds none of the contract, nothing is sent and nothing is
-  booked for such a trade: it is over, and how it ended is in the record. The first record that can be read books it. Until
-  then it stays open in the books (no new entry), is named in the page of the flat check at 15:20 and in `not-booked-<trade>`
-  at the session's end, and counts at its stop in the `day` of `session_end`. The page to close by hand at 15:25 leaves it
-  out only while the reconcile is clean. No answer at all (a failed request, an error status, an answer that is no record)
-  for an entry or a protect is the same thing, except at the arm, which is tried again; for an exit that went out it waits
-  for the next poll, without that page.
+  gives it, so there such a trade stays open and is paged at 15:20; the order service that gives it is released before this
+  engine). With a record that cannot be read and a part of the lot still held, the exit goes out for what is held. An exit
+  the gateway refuses with `NO_TRADE` needs only one such list, on purpose: the refusal is the second word. The record of an
+  exit that went out is not guessed at: no new exit is sent until it can be read, with the same page; but when it has ended
+  and only its `codes` are damaged, its legs say what it sold, and the engine goes on from them. While the account, read in
+  the same poll, holds none of the contract, nothing is sent and nothing is booked for such a trade: it is over, and how it
+  ended is in the record. The first record that can be read books it. Until then it stays open in the books (no new entry),
+  is named in the page of the flat check at 15:20 and in `not-booked-<trade>` at the session's end, and counts at its stop in
+  the `day` of `session_end`. The page to close by hand at 15:25 leaves it out only while the reconcile is clean. No answer
+  at all (a failed request, an error status, an answer that is no record) for an entry or a protect is the same thing, except
+  at the arm, which is tried again; for an exit that went out it waits for the next poll, without that page.
 - An error that no one expected, at one trade, is journaled (`manage_error`) and paged once a trade (`trade-error-<trade>`): the next
   trades and the flat check still run in that poll, which then counts as failed. A reconcile read that breaks in any way at 15:20
   is not clean: the check is written as not flat and paged in that poll.
