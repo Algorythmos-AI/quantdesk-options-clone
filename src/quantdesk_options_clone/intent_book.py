@@ -338,7 +338,7 @@ class IntentBook:
     def _credit_earlier(self, p: OptionPlan) -> bool:
         """The same for every exit before the last: one that was replaced, or had ended, may have sold after all (a post
         still on its way, a late fill). Read before new lots are asked for or a lot is called taken by hand."""
-        return any(self._credit(p, x, self.g.status(x)) for x in p.exit_ids[:-1])
+        return any(self._credit(p, x, self.g.status(x)) for x in p.exit_ids[:-1] if x not in p.exit_settled)
 
     def exit_now(
         self,

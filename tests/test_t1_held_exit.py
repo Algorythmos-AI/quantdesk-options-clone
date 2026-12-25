@@ -7,6 +7,7 @@ that sent nothing. What the old exit may still sell is credited to the trade bef
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -144,3 +145,34 @@ def test_t1_the_runner_gets_a_forced_close_out_past_a_held_exit(
     for _ in range(6):
         _poll(g)
     assert len(p.exit_ids) == 2
+
+
+@pytest.mark.parametrize("credited", [True, False])
+def test_t1_a_plan_an_earlier_version_saved_never_credits_an_exit_twice(tmp_path: Path, credited: bool) -> None:
+    """Two contracts. The earlier version kept what it had credited for the last exit only; the first one sold a lot."""
+    g, p = _exit_started(tmp_path)
+    p.own_qty = 2
+    first = p.exit_ids[-1]
+    _says(g, first, "cancelled", qty=1, px=0.88)
+    _ask(g, p, "time", 2)
+    for _ in range(4):  # the next exit waits `exit_resend_s`
+        _ask(g, p, "time", 1)
+    last = p.exit_ids[-1]
+    assert p.own_qty == 1 and last != first
+    if not credited:  # saved before the second exit went out: the first is the one it had credited
+        p.exit_ids.pop()
+    path = g.r.book.store.path(p.trade_id)
+    g.r.book.store.save(p)
+    raw = json.loads(path.read_text())
+    for name in ("exit_unsent", "exit_credits", "exit_settled"):
+        raw.pop(name, None)
+    raw["exit_credited_id"], raw["exit_credited_qty"] = (last, 0) if credited else (first, 1)
+    path.write_text(json.dumps(raw))
+    (p,) = g.r.book.store.load_all()
+    _says(g, last, "cancelled")
+    for _ in range(3):
+        _ask(g, p, "time", 1)
+    assert (p.state, p.own_qty) == ("exiting", 1)
+    _says(g, p.exit_ids[-1], "filled", qty=1, px=0.8)
+    _ask(g, p, "time", 0)
+    assert (p.state, p.own_qty) == ("closed", 0)
