@@ -815,9 +815,12 @@ class Runner:
 
     # ---- one poll ----------------------------------------------------------------------------
     def read_account(self, now: dt.datetime) -> dict[str, float] | None:
-        """The account from the gateway. None when it cannot be read (the poll then only counts the fault)."""
+        """The account from the gateway, as its position marks. None when it cannot be read (the poll then only counts
+        the fault). A mark whose read time is more than FUTURE_QUOTE_S ahead of the moment the state was answered, on
+        this host's clock, is no mark: the gateway cannot have read the broker after it answered."""
         try:
             self.acct = self.gateway.account()
+            latest = self.now() + dt.timedelta(seconds=chain.FUTURE_QUOTE_S)
         except GatewayError:
             self.gateway_faults += 1
             self.gateway_down_since = self.gateway_down_since or now
@@ -848,7 +851,8 @@ class Runner:
             self.transient_off.pop("not-armed", None)
         else:
             self.transient_off["not-armed"] = "gateway not armed"
-        return self.acct.marks()
+        read_at = self.acct.marks_read_at()
+        return {sym: px for sym, px in self.acct.marks().items() if sym not in read_at or read_at[sym] <= latest}
 
     def step(self) -> None:
         now = self.now()

@@ -165,7 +165,8 @@ Not decision fields. Where QD-DEC-0001 registers the behaviour as a decision cha
     now reads `broker_mark` from the engine state. Absent or null still means no mark: with no quote and no mark ever seen
     the exit is blind at once, as before. As there, a mark ages from its last change. Unlike there, it is never taken as
     younger than the gateway's read of it from the broker (`broker_mark_at`): the paper desk reads the broker itself, the engine
-    may be served an old read. A mark can be null here for some polls; the last one then stands as an unchanged mark and
+    may be served an old read. Nor is one used whose read time is more than 2 s after the engine's clock at the state's
+    answer. A mark can be null, or not usable, here for some polls; the last one then stands as an unchanged mark and
     ages. A new trade never goes by the mark of an earlier trade in the same contract. With a stale quote and a mark, the
     price is the lower of the two and the age the newer (#758); a quote is stale after 5 s here (`feeds.quote_max_age_s`),
     after 60 s on the paper desk (`quote_stale_flat_s`), so this rule applies sooner here.
