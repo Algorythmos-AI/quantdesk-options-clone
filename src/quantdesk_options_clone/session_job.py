@@ -289,12 +289,17 @@ def run(
                         time.sleep(max(0.5, min(poll, r.flat_wait_left(r.now()).total_seconds())))
             except Exception as e:  # the session still ends, and says that the account was not checked
                 journal.write("verify_flat_error", error=f"{e.__class__.__name__}: {str(e)[:160]}")
-                r.page(
-                    "verify-flat-error",
-                    "Options clone: the flat check failed",
-                    "Whether the account is flat is not known. See the options clone runbook.",
-                    5,
-                )
+                try:
+                    r.page(
+                        "verify-flat-error",
+                        "Options clone: the flat check failed",
+                        "Whether the account is flat is not known. See the options clone runbook.",
+                        5,
+                    )
+                except Exception as lost:  # `session_end` is the day's last word: a pager must not take it away
+                    journal.write(
+                        "page_error", key="verify-flat-error", error=f"{lost.__class__.__name__}: {str(lost)[:160]}"
+                    )
         day_pnl, _, _ = r.pnl_view()
         journal.write(
             "session_end",
