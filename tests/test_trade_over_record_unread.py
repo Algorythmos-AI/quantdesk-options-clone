@@ -310,3 +310,24 @@ def test_a_reconcile_that_was_not_clean_at_the_check_lets_it_go_too(tmp_path: Pa
     _go(g, 45)
     assert g.r.acct is not None and g.r.acct.ok
     assert [k for k in g.pages.keys() if "flatten-required" in k]
+
+
+@pytest.mark.parametrize("undated", [False, True])
+@pytest.mark.parametrize("old", ["list", "verdict", "both"])
+def test_a_list_or_a_verdict_that_stood_still_holds_that_page_back_no_more(
+    tmp_path: Path, old: str, undated: bool
+) -> None:
+    """Clean, but of 15:05: what the account holds now is not known, and the lot may be there."""
+    g, p = _healthy(tmp_path)
+    Record(g.gw, p.entry_id, OVER, legs=None)
+    g.gw.positions = []
+    account, reconcile, at = g.gw.account, g.gw.reconcile, None if undated else sc.at("15:05")
+    if old != "verdict":
+        setattr(g.gw, "account", lambda: dataclasses.replace(account(), positions_read_at=at))
+    if old != "list":
+        setattr(g.gw, "reconcile", lambda: dataclasses.replace(reconcile(), as_of=at))
+    g.clock.t = sc.at("15:19")
+    _go(g, 45)
+    assert [k for k in g.pages.keys() if "flatten-required" in k]
+    (flat,) = [m for k, _, m, _ in g.pages.texts if "not-flat" in k]
+    assert "no longer holds" not in flat
