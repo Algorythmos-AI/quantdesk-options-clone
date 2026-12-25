@@ -6,7 +6,8 @@ Rules this module keeps, whatever the runner asks:
     sends the same intent (same terms, same id) rather than a new one. One exception, on purpose: an exit whose save failed
     (a full disk) is not sent in that poll, but a later poll posts it, unsaved, always under its one id. Selling is right
     then, and the order service works one sell of a trade at a time, so a restart that does not know of it sells nothing twice.
-    An entry has no such exception: it is not posted, nor posted again, by a call that could not save the plan.
+    An entry has no such exception: it is not posted, nor posted again, by a call that could not save the plan, and one that
+    was never posted ends (`_never_posted`). Nor has a stop.
   * An intent whose outcome is not known (a timeout, a lost answer, a 404 on its status) stays pending. It is read again
     by its id on the next call and never taken for "not placed" (C1).
   * The entry carries the stop that rests at the broker once it fills. The engine only checks that it is resting and, if

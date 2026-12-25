@@ -10,9 +10,11 @@
   is not sent in that poll; a later poll posts it though it could not be saved, on purpose (as a rule the second poll after
   the one that decided it), always under one id, and the order service works one sell of a trade at a time. Until then the stop at
   the broker is the protection. A stop that is missing there is not sent again while the disk is full: the trade is closed
-  instead, once its tries are used up. No entry goes out while a save fails, nor is one whose outcome is unknown posted again;
+  instead, a minute after it was first missed. No entry goes out while a save fails, nor is one whose outcome is unknown posted again;
   three failed polls in a row keep entries off for the rest of the session (page `loop-error`).
-  An entry that could never be saved was never sent; it stays `entering` and keeps entries off for the rest of the session.
+  An entry that could not be saved was not sent: it ends as `rejected` at the next poll, or, when only its second save failed,
+  goes out if the disk is back within its time to live and ends if not. A trade that closes on a full disk is in the journal
+  and paged at once, and its plan file is written when the disk takes it: the engine saves again at every poll.
 - **Restart while the disk is full**: free space first. What was only in memory is lost, and the trade goes on from its last
   saved plan: a breakeven mark that could not be saved is gone, so its stop level is the first one again (`premium_stop_pct`
   under the fill) until a bid reaches `breakeven_after_pct` once more. The stop at the broker and every other exit are as
