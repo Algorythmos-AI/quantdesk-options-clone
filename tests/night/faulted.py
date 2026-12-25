@@ -28,6 +28,73 @@ class ProcessDied(BaseException):
     """The order service's process ended here. Not an `Exception`: no handler in it may survive its own end."""
 
 
+class KeptAnswers(dict[str, Any]):
+    """The gateway's kept state answers (its `_kept`), with every change noted with its time. The rig's gateway poll is
+    over before the bot's poll that began inside it runs, so what was kept at a moment inside it is looked up here."""
+
+    def __init__(self, now: Any, clock: Callable[[], dt.datetime]) -> None:
+        super().__init__(now)
+        self.clock = clock
+        self.past = [(clock(), dict(self))]
+
+    def _changed(self) -> None:
+        self.past.append((self.clock(), dict(self)))
+
+    def __setitem__(self, k: str, v: Any) -> None:
+        super().__setitem__(k, v)
+        self._changed()
+
+    def __delitem__(self, k: str) -> None:
+        super().__delitem__(k)
+        self._changed()
+
+    def pop(self, k: str, *default: Any) -> Any:
+        v = super().pop(k, *default)
+        self._changed()
+        return v
+
+    def clear(self) -> None:
+        super().clear()
+        self._changed()
+
+    def at(self, t: dt.datetime) -> dict[str, Any]:
+        return next((d for when, d in reversed(self.past) if when <= t), {})
+
+
+class HeldLock:
+    """The gateway lock as the bot's state read finds it while a gateway poll has it until `free_at`: a wait moves the
+    night's clock, and a client that gives up first gets no answer."""
+
+    def __init__(self, n: FaultedNight, free_at: dt.datetime, give_up: dt.datetime) -> None:
+        self.n, self.free_at, self.give_up, self.real = n, free_at, give_up, n.rig.gw.lock
+        self.after = n.rig.gw._kept
+
+    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        until = self.free_at if timeout < 0 else min(self.free_at, self.n.clock() + dt.timedelta(seconds=timeout))
+        if until > self.give_up:
+            self.n.clock.t = self.give_up
+            raise GaveUp
+        self.n.clock.t = max(self.n.clock(), until)
+        if until < self.free_at:
+            self.n.rig.gw._kept = self.after.at(self.n.clock())
+            return False
+        self.n.rig.gw._kept = self.after
+        return bool(self.real.acquire())
+
+    def release(self) -> None:
+        self.real.release()
+
+    def __enter__(self) -> bool:
+        return self.acquire()
+
+    def __exit__(self, *_: object) -> None:
+        self.release()
+
+
+class GaveUp(BaseException):
+    """The client's read timeout ran out. Not an `Exception`: the service does not notice, and answers nobody."""
+
+
 class FaultedNight(joined.Night):
     def __init__(self, tmp: Path) -> None:
         super().__init__(tmp)
@@ -39,6 +106,8 @@ class FaultedNight(joined.Night):
         self.cancel_asked: dt.datetime | None = None
         self.cancel_done: dt.datetime | None = None  # when the broker confirmed that first, late cancel
         self.lookups_back: dt.datetime | None = None  # when single orders can be looked up again
+        self.state_waits: list[tuple[dt.datetime, float, str]] = []  # a state read that met a held lock: when, how
+        # long it waited, and what it got: "kept", "built" (it had the lock in the end) or "timed out"
         self._down_until: dt.datetime | None = None
         self._through = self.wire.handle_request
         self.wire.handle_request = self._engine_request  # type: ignore[method-assign]
@@ -80,11 +149,33 @@ class FaultedNight(joined.Night):
             self.api_log.append((self.clock(), request.method, request.url.path, 0))
             raise httpx.ConnectError("connection refused", request=request)
         try:
+            free_at = self.wire.free_at
+            if request.url.path.startswith("/v1/state/") and free_at is not None and free_at > self.clock():
+                if isinstance(getattr(self.rig.gw, "_kept", None), KeptAnswers):
+                    return self._state_read(request, free_at)
             return self._through(request)
         except ProcessDied:
             self._died()
             self.api_log.append((self.clock(), request.method, request.url.path, 0))
             raise httpx.ReadError("connection reset", request=request) from None
+
+    def _state_read(self, request: httpx.Request, free_at: dt.datetime) -> httpx.Response:
+        """A state read while the gateway's poll has the lock, by the gateway's own `engine_state`: how long it waits
+        and what it may give are the code's, on the night's clock."""
+        gw, arrived = self.rig.gw, self.clock()
+        lock = HeldLock(self, free_at, arrived + dt.timedelta(seconds=joined._read_timeout(request)))
+        gw.lock, self.wire.free_at = lock, None
+        got = "timed out"
+        try:
+            r = self._through(request)
+            got = "built" if self.clock() >= free_at else "kept"
+            return r
+        except GaveUp:
+            self.api_log.append((self.clock(), request.method, request.url.path, 0))
+            raise httpx.ReadTimeout("execution did not answer", request=request) from None
+        finally:
+            gw.lock, gw._kept, self.wire.free_at = lock.real, lock.after, free_at
+            self.state_waits.append((arrived, (self.clock() - arrived).total_seconds(), got))
 
     def _relay(self, target: str) -> Any:
         if self._down():
@@ -96,6 +187,9 @@ class FaultedNight(joined.Night):
             if self.clock() < self._down_until:
                 return None
             self._next_process()
+        kept = getattr(self.rig.gw, "_kept", None)
+        if kept is not None and not isinstance(kept, KeptAnswers):  # an order service that keeps its answers
+            self.rig.gw._kept = KeptAnswers(kept, self.clock)
         try:
             return super().gateway_poll()
         except ProcessDied:

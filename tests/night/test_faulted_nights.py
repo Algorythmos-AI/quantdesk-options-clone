@@ -37,13 +37,17 @@ EXIT_DUE = ("10:31", 10)  # the poll in which the time rule closes the script's 
 QUOTES_LOST_S = 90.0
 
 
-def _night(tmp: Path, prepare: Callable[[FaultedNight], object] = lambda n: None) -> FaultedNight:
-    n = FaultedNight(tmp)
+def _night_of[N: FaultedNight](kind: type[N], tmp: Path, prepare: Callable[[N], object]) -> N:
+    n = kind(tmp)
     prepare(n)
     with _network_blocked():
         n.run(arm_at=ARMED_AT)
         n.end_of_day()
     return n
+
+
+def _night(tmp: Path, prepare: Callable[[FaultedNight], object] = lambda n: None) -> FaultedNight:
+    return _night_of(FaultedNight, tmp, prepare)
 
 
 def _is_sell(req: Any) -> bool:
