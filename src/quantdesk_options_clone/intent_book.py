@@ -245,9 +245,9 @@ class IntentBook:
         runner closes the position; None otherwise. `protected`: the account's `protected_at_broker` for the position."""
         if p.state not in ("open", "exiting") or not p.entry_id or p.fill is None:
             return None
-        # with nothing to be read in the record, the account's own word on the stop stands alone
-        stop = it.ProtectionView("none" if protected is False else "resting")
-        s = self._read_part(p, p.entry_id, it.IntentStatus(p.entry_id, "filled", protection=stop))
+        # with nothing to be read in the record, the account's own word on the stop (`protected`, below) stands alone
+        nothing = it.IntentStatus(p.entry_id, "filled", protection=it.ProtectionView("resting"))
+        s = self._read_part(p, p.entry_id, nothing)
         pr = s.protection
         if pr.state == "filled" and pr.filled_qty > 0:
             p.own_qty = max(p.own_qty - pr.filled_qty, 0)
