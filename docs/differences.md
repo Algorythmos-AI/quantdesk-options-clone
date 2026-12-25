@@ -117,8 +117,8 @@ Not decision fields. Where QD-DEC-0001 registers the behaviour as a decision cha
    fill or a close and its page, or a fill or close the restart's reconcile found. Such a page says it is late, gives the
    time of the fill or close (HH:MM ET), and goes under the original's key, so the api's once-per-day rule suppresses it
    if the original did go out. Older than this change: a close the reconcile at arm finds gets no `lot-taken-by-hand`
-   page when unresolved and no name cooldown from `finish`, and a prior day's plan the reconcile closes is booked at the
-   next session.
+   page when unresolved and no name cooldown from `finish`. A prior day's plan the reconcile closes is booked and paged at
+   that arm, once.
 5a. **Clock skew**: `feeds.max_skew_s` (2) was configured and never read. Local clock against the broker's (market-data
    `/calendar`); over it, or unreadable, entries are off until it is back inside (checked every 30 s, never a latch).
 5b. **A restart neither tops up nor brings a name back**: a restart (this session's `names` record is already in the

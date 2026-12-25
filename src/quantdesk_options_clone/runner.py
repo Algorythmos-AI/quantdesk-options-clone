@@ -277,7 +277,8 @@ class Runner:
         """After arm, and again once a gateway that was down at arm is back: today's entry and exit pages that were never
         raised (the engine stopped between a fill or a close and its page, or the fill or close was found by the restart's
         reconcile, which never pages), each once. A page whose journal row exists is never raised again, so a second
-        restart sends nothing. A journal that cannot be read sends nothing. Never raises; a fault in one plan is logged
+        restart sends nothing. A trade of an earlier day that closed today (this reconcile found it) gets its journal row and its
+        exit page the same way. A journal that cannot be read sends nothing. Never raises; a fault in one plan is logged
         under its trade id and the next plan is still caught up."""
         try:
             keys = self.journal.page_keys()
@@ -288,9 +289,11 @@ class Runner:
             self.write("page_catch_up", skipped="journal unreadable")
             return
         self.raised |= keys
-        for p in self.today():
+        for p in self.plans:
+            if p.date != self.session and not self.closed_today(p):
+                continue
             try:
-                if p.fill is not None:
+                if p.fill is not None and p.date == self.session:
                     self.entry_page(p, late=True)
                 if p.state in ("closed", "unresolved"):
                     if not p.recorded and book(p, self.journaled, self.write, self.fee):  # as `finish`: record first
@@ -300,6 +303,12 @@ class Runner:
                         self.exit_page(p, late=True)
             except Exception as e:
                 self.write("page_catch_up_fault", trade_id=p.trade_id, error=e.__class__.__name__)
+
+    def closed_today(self, p: OptionPlan) -> bool:
+        try:
+            return p.state == "closed" and dt.datetime.fromisoformat(p.exit_at).astimezone(NEW_YORK).date() == self.day
+        except ValueError:  # no time of its close that can be read
+            return False
 
     def decision(self, rec: dict[str, Any]) -> None:
         p = self.state / "decisions" / f"{self.session}.jsonl"
