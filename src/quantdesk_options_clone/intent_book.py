@@ -564,7 +564,8 @@ class IntentBook:
         """The same for every exit before the last: one that was replaced, or had ended, may have sold after all (a post
         still on its way, a late fill). Read before new lots are asked for or a lot is called taken by hand.
 
-        None of them can still sell: the order service never runs one again. So a record that cannot be had, or that gives
+        None of them can sell beside the last one: the order service sends one sell of a trade at a time. On one narrow path
+        that is the replaced one (docs/gateway-contract.md), and it is credited here. So a record that cannot be had, or that gives
         no price for what it sold, holds back no close while the account was read: the trade is marked as read in part, and
         then only what the account holds is asked for, and nothing is sent or booked when it holds none (`waits`)."""
         for x in [x for x in p.exit_ids if x != last and x not in p.exit_settled]:
@@ -655,7 +656,7 @@ class IntentBook:
             # the same exit is posted again (T1), so the engine does that, unchanged and never wider
             if self._is_held(s):
                 # a forced close takes the place of a held exit, once: the gateway can price and send a flatten where an
-                # exit has to wait, and from then on it never runs the old one. Two sells of one trade are never out
+                # exit has to wait, and of the two it sends one. Two sells of one trade are never out
                 if forced and not last_forced:
                     if self._credit_earlier(p, last, held_qty):
                         return True

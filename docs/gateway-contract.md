@@ -10,7 +10,7 @@ a later second than the last.
 
 | Answer | Engine |
 |---|---|
-| 202 accepted; 200 `duplicate` | taken. An exit or flatten accepted with `"flat": false` could not go out yet, and the gateway does not try it again by itself: while the intent lists no leg, the engine posts the identical intent again at each poll, never a wider one. A forced close (`flatten`) takes the place of such an exit, once; the gateway then never runs the old one. |
+| 202 accepted; 200 `duplicate` | taken. An exit or flatten accepted with `"flat": false` could not go out yet, and the gateway does not try it again by itself: while the intent lists no leg, the engine posts the identical intent again at each poll, never a wider one. A forced close (`flatten`) takes the place of such an exit, once. The gateway sends one sell of the two, as a rule the new one's. On one narrow path it runs the old one instead: both held because its database was away, the trade's file not written when the new one came, and then a restart of the gateway. The engine reads both, and books what the old one sold once. |
 | 200 `already_protected` (a `protect` at the stop the trade has), or 422 `STOP_NOT_RAISED` | the stop stands: not a failed attempt, not counted toward the re-rest limit. The engine still trusts the account's `protected_at_broker` over that answer: a position it reports unprotected for 60 s is closed (`protect-failed`). |
 | 422 `STOP_MOVE_DEFERRED` | remembered by the gateway; the engine never posts that protect again. |
 | 400, 409, 413, 422 | a refusal: its codes are logged. A re-post gets the same refusal, so the engine does not re-post an entry. |
@@ -68,7 +68,7 @@ Refusal codes the engine may see (logged, none is a disarm): `ENTITLEMENT_LOST`,
   on purpose: the refusal is the second word. The record of an exit that went out is not guessed at: no new exit is sent
   until it can be read, with the same page; but when it has ended and only its `codes` are damaged, its legs say what it
   sold, and the engine goes on from them. The record of
-  an exit before the last one (it ended, or a forced close took its place, and the gateway never runs it again) holds back no
+  an exit before the last one (it ended, or a forced close took its place, and the gateway sends no second sell beside another's) holds back no
   close: when it cannot be had, or gives no price for what it sold, the next exit goes out for what the account holds, and with
   none held the trade waits for that record. A held exit is not posted again, nor replaced, for a trade that waits, and on one
   short list it is posted again but not replaced. An exit of an earlier session is never posted again (the gateway takes an id on
