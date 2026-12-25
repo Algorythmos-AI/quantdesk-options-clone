@@ -1245,6 +1245,8 @@ class Runner:
                 self.exit(p, reason or p.exit_reason or "retry", now, bid)
         except GatewayError as e:
             self.write("manage_fault", trade_id=p.trade_id, error=str(e)[:80])
+            if p.state == "exiting":  # an exit was sent, and whether it filled cannot be read
+                self.exit_stuck(p, now)
         finally:
             self.cool_down(p)
             if p.trade_id in self.book.unreadable:  # after the exit, which goes first
@@ -1469,10 +1471,14 @@ class Runner:
             done = self.book.exit_now(p, reason, ref, self.held_qty(p), self.expiry_day(p.symbol), blind=blind)
         finally:  # it may have closed the trade and then failed to save it
             self.cool_down(p)
-        tries = len(p.exit_ids)
         if done:
             self.finish(p)
             return
+        self.exit_stuck(p, now)
+
+    def exit_stuck(self, p: OptionPlan, now: dt.datetime) -> None:
+        """The page of an exit that does not end, once a trade: refused, held, or with a record that cannot be read."""
+        tries = len(p.exit_ids)
         waited = (now - dt.datetime.fromisoformat(p.exit_sent_at)).total_seconds() if p.exit_sent_at else 0.0
         unrecorded = len(p.exit_pending_codes)  # re-posts the gateway refused without a record: a configuration fault
         if p.trade_id not in self.paged_exit and (tries >= 3 or waited >= EXIT_STUCK_S or unrecorded >= 3):

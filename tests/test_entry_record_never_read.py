@@ -166,7 +166,9 @@ def test_limit_when_the_record_is_back_it_is_a_trade_like_any_other(
     _poll(g, 10, bid=1.47)
     (p,) = g.r.plans
     assert p.fill == 1.47 and p.own_qty == 1
-    assert len(_rows(g, "filled")) == (0 if again else 1)  # found while arming: the plan and `trade_closed` have the price
+    assert len(_rows(g, "filled")) == (
+        0 if again else 1
+    )  # found while arming: the plan and `trade_closed` have the price
     if p.state == "open":
         _poll(g, 10, bid=0.9)
     (xid,) = p.exit_ids
