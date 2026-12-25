@@ -149,7 +149,7 @@ Not decision fields. Where QD-DEC-0001 registers the behaviour as a decision cha
    `LEASE_NOT_HELD`, `LEASE_MISSING` and `LEASE_STORE_UNREACHABLE` only: after `LEASE_FENCED` (another writer holds the
    account) each re-post is refused again, which is harmless but does no work.
 8. **The flat check** reads the gateway's `/reconcile` (see `docs/gateway-contract.md`), and says flat only on a broker
-   positions read that is recent and later than the engine's last exit; an old read alone is asked again for up to 60 s.
+   positions read that is recent and later than the engine's last exit, a re-post included; an old read alone is asked again for up to 60 s.
    Every session that ends runs it once: in the poll at the verify time while a trade is open, otherwise after the loop
    and before `session_end`, where it only reads, writes `verify_flat` and pages, and sends no intent. `session_end`
    carries what it read as `flat_at_check` (at the time of the check, so `false` for a trade that closed a minute

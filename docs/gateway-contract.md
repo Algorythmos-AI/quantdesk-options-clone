@@ -52,15 +52,23 @@ Refusal codes the engine may see (logged, none is a disarm): `ENTITLEMENT_LOST`,
   that the time is not known: the state is read.
 - Any answer of the gateway that is nested too deeply to decode is unreadable, as one that is not JSON; so is one of
   market-data (a failed read there). An intent's record or a reconcile answer of the wrong shape (`codes` or `legs` that is not
-  a list, a quantity that is not a number) is a failed read of it.
+  a list, a quantity that is not a number) is a failed read of it. An entry's or a protect's record like that holds no exit
+  back: what it still says is used, the exit goes out on its own rules (the gateway never sells more than it holds), and
+  `record-unreadable` is paged once a trade, in the same poll. The record of an exit that went out is not guessed at: no new
+  exit is sent until it can be read, with the same page. No answer at all (a failed request) waits for the next poll as before.
+- Named limit: one position row whose name does not read as a contract makes the whole state unreadable, also beside a good row
+  of the contract held, so the exits of that poll wait. The gateway does not send such a row.
 - `GET /v1/reconcile/options_clone`: the reconcile object; the 15:20 flat check needs `clean: true` and no position (#717),
   and in the state answer a `positions_read_at` (when the gateway last really read the broker's positions) at most 10 s before
-  `as_of` and not from before the engine's last exit was sent. The reconcile object's own `as_of` (the broker view the verdict was
+  `as_of` and not from before the engine's last exit was sent, or sent again unchanged (both times are in the plan file, so also after a
+  restart). The reconcile object's own `as_of` (the broker view the verdict was
   made on; the route does not say when it answered) is held to the same: its age is taken against the state's `as_of`, plus the
   time that passed between the two reads. Absent (an older release), null or unreadable: not proven flat,
   with the page the check has for an account that is not flat. When only the age of either (or one from before the last
   exit) is in the way, the engine asks again at each poll for at most 60 s before it pages; a restart does not begin the 60 s
-  again. The release that sends it goes out before this engine.
+  again. They are measured with a monotonic clock, so setting the time of day changes them only through a restart, and then never
+  to more than 60 s. Named limit: whether a read is later than an exit is told on the host's time of day, so a clock set by some
+  30 s between the two can make an old read look later (or a new one earlier: that only waits, then pages). The release that sends it goes out before this engine.
 - `POST /v1/heartbeat`: `{}` every 5 s from its own thread.
 
 ## What each intent does for this engine
