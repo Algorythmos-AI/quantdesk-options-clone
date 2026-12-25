@@ -148,6 +148,7 @@ class Runner:
     last_bid: dict[str, float] = field(default_factory=dict)
     last_ref: dict[str, float] = field(default_factory=dict)
     paged_exit: set[str] = field(default_factory=set)
+    closed_at_arm: set[str] = field(default_factory=set)  # the trades that the reconcile of this arm found closed
     cooled: set[str] = field(default_factory=set)  # closed trades whose loss was looked at for the name's cooldown
     verified: bool = False
     steady: Callable[[], float] = time.monotonic  # seconds that passed: no setting of the wall clock moves it
@@ -295,7 +296,7 @@ class Runner:
             return
         self.raised |= keys
         for p in self.plans:
-            if p.date != self.session and not self.closed_today(p):
+            if p.date != self.session and p.trade_id not in self.closed_at_arm and not self.closed_today(p):
                 continue
             try:
                 if p.fill is not None and p.date == self.session:
@@ -470,9 +471,13 @@ class Runner:
     def connect_at_arm(self) -> bool:
         """Read the account from the gateway, resolve the loaded plans by id, and check the clock. False, with
         `off["gateway"]` set and the failure kept for `retry_arm`, when the gateway cannot be reached."""
+        active = [p for p in self.plans if p.active]
         try:
             self.acct = self.ask_account()
-            self.book.reconcile_plans(self.plans)
+            try:
+                self.book.reconcile_plans(self.plans)
+            finally:  # also those it closed before one it could not read
+                self.closed_at_arm |= {p.trade_id for p in active if p.state == "closed"}
             self.observe_skew(force=True)
         except (GatewayError, DataError) as e:
             self.off["gateway"] = "gateway unreachable at arm"
