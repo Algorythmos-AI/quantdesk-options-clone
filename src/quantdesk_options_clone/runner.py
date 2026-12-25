@@ -159,7 +159,7 @@ class Runner:
     short: dict[str, list[dt.datetime]] = field(
         default_factory=dict
     )  # by trade (`ask_account`): its short reads' times
-    clean: bool | None = None  # the reconcile verdict of the last flat check; None: none was read
+    sure: bool = False  # the last flat check read a clean verdict, and it and the list of positions were proven recent
     names_source: str | None = None
     arm_failed: dict[str, Exception] = field(default_factory=dict)
     arm_tries: int = 0
@@ -1238,9 +1238,10 @@ class Runner:
         return p.state in ("open", "exiting") and self.book.waits(p, self.held_qty(p))
 
     def account_sure(self) -> bool:
-        """Whether the reconcile was clean at the flat check and is so in the account read last: an order service that is not
-        sure of its account may have lost a row of it, and a trade that seems over may still be held."""
-        return self.clean is True and self.acct is not None and self.acct.ok
+        """Whether the reconcile was clean at the flat check, with both its reads of the broker proven recent
+        (`read_proves`), and is clean in the account read last: an order service that is not sure of its account, or that
+        looked at it long ago, may miss a row of it, and a trade that seems over may still be held."""
+        return self.sure and self.acct is not None and self.acct.ok
 
     def position_protected(self, p: OptionPlan) -> bool | None:
         """`protected_at_broker` of the engine's own position in the contract; None when the account was not read or
@@ -1462,7 +1463,7 @@ class Runner:
                 raise  # the session job pages that the check itself failed
             account = None
             errors.append(e)
-        self.clean = clean if account is not None else None
+        self.sure = account is not None and clean is True and all(proofs)
         unplanned = sorted(account - own) if account is not None else []
         looks_flat = not own and account is not None and not unplanned and clean is True
         proven = all(proofs)
