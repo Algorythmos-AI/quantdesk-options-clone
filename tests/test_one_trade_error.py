@@ -3,6 +3,7 @@ check still run in that poll, and the poll still counts as failed. Tests named `
 
 from __future__ import annotations
 
+import datetime as dt
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +17,7 @@ from tests import scenario as sc
 from tests.rig import Rig
 from tests.test_flat_check_expiry_flatten import SYMBOLS
 from tests.test_session_end_flat import Job
+from tests.test_t3_m3_blind_exit import _healthy, _poll
 
 FAULTS: list[Exception] = [ValueError("a fault no one expected"), KeyError("x"), OSError("disk"), RuntimeError("y")]
 
@@ -98,3 +100,50 @@ def test_guard_the_loop_counts_and_pages_as_it_did(tmp_path: Path, monkeypatch: 
     rows = job.run()
     runs = [r["run"] for r in rows if r["event"] == "loop_error"]
     assert runs[:5] == [1, 2, 3, 4, 5] and sum("loop-error" in k for k in job.pages.keys()) == 1
+
+
+@pytest.mark.parametrize("broken", ["exit_page", "write", "save"])
+def test_a_loss_cools_the_name_down_whatever_fails_after_the_close(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, broken: str
+) -> None:
+    g, p = _healthy(tmp_path)
+    done = it.ProtectionView("filled", 1, 1.05, None)
+    g.gw.statuses[p.entry_id] = it.IntentStatus(p.entry_id, "filled", 1, 1.5, protection=done)
+    g.gw.positions = []
+
+    def fails(*_a: Any, **_k: Any) -> Any:
+        raise OSError("a fault no one expected")
+
+    real = g.r.write
+    if broken == "save":
+        monkeypatch.setattr(PlanStore, "save", fails)
+    elif broken == "write":
+        setattr(g.r, "write", lambda event, **k: fails() if event == "trade_closed" else real(event, **k))
+    else:
+        setattr(g.r, "exit_page", fails)
+    with pytest.raises(OSError, match="no one expected"):
+        _poll(g)
+    minutes = float(g.r.cfg["day"]["name_cooldown_after_loss_min"])
+    assert p.state == "closed" and g.r.losing_streak()[0] == 1
+    assert g.r.names["SPY"].cooldown_until == g.clock.t + dt.timedelta(minutes=minutes)
+
+
+@pytest.mark.parametrize("broken", ["exit_page", "save"])
+def test_so_does_a_loss_found_by_the_flat_check(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, broken: str) -> None:
+    g, p = _healthy(tmp_path)
+    g.quote(1.0, age_s=-9)
+    _poll(g)
+    xid = p.exit_ids[-1]
+    g.gw.statuses[xid] = it.IntentStatus(xid, "filled", 1, 1.05)
+    g.gw.positions = []
+
+    def fails(*_a: Any, **_k: Any) -> Any:
+        raise OSError("a fault no one expected")
+
+    if broken == "save":
+        monkeypatch.setattr(PlanStore, "save", fails)
+    else:
+        setattr(g.r, "exit_page", fails)
+    with pytest.raises(OSError, match="no one expected"):
+        g.r.verify(g.clock.t)
+    assert p.state == "closed" and g.r.names["SPY"].cooldown_until is not None
