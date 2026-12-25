@@ -623,13 +623,24 @@ def _qty(v: Any) -> int:
     raise ValueError("qty is not a finite whole number")
 
 
+def _name(p: Mapping[str, Any]) -> str:
+    """What a position row holds: an option's `occ`, or the `symbol` of a stock row, whose `occ` is null. ValueError when
+    that is not a name: an option row's `symbol` is its underlying, and read as the contract it hides the one held."""
+    name = p.get("occ")
+    if name is None and p.get("asset_class") == "stock":
+        name = p.get("symbol")
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("a position row names no contract")
+    return name
+
+
 def _position(p: Any) -> HeldPosition:
-    """One row of the state's positions, or ValueError when the row is not an object."""
+    """One row of the state's positions, or ValueError when the row is not an object or names no contract."""
     if not isinstance(p, Mapping):
         raise ValueError("a position row is not an object")
     mark, mark_at = _mark(p)
     return HeldPosition(
-        symbol=str(p.get("occ") or p["symbol"]),
+        symbol=_name(p),
         qty=_qty(p["qty"]),
         asset_class=str(p.get("asset_class", "option")),
         mark=mark,
@@ -642,13 +653,16 @@ def _position(p: Any) -> HeldPosition:
 
 def parse_state(body: Mapping[str, Any]) -> AccountView:
     """GET /v1/state/{engine}: the engine's own view, with its reconcile verdict and ledger check. A state that cannot
-    be read is a GatewayError and nothing else, whatever it holds: a position row that is not an object, a quantity
-    that is not a finite whole number, a number or a time too large to read."""
+    be read is a GatewayError and nothing else, whatever it holds: positions that are not a list (no position is an
+    empty list), a position row that is not an object or names no contract, a quantity that is not a finite whole
+    number, a number or a time too large to read."""
     try:
         as_of = dt.datetime.fromisoformat(str(body["as_of"]))
         if as_of.tzinfo is None:
             raise ValueError("naive as_of")
         rec = body["reconcile"]
+        if not isinstance(body["positions"], list):
+            raise ValueError("positions is not a list")
         positions = tuple(_position(p) for p in body["positions"])
         return AccountView(
             as_of=as_of.astimezone(ET),

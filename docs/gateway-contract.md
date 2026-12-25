@@ -44,8 +44,9 @@ Refusal codes the engine may see (logged, none is a disarm): `ENTITLEMENT_LOST`,
   it, `broker_mark` (the broker's own current price of the position; absent or null: none) and `broker_mark_at` (when the gateway
   read it from the broker, never when it answered; a price without it is not used, nor one whose time is more than 2 s after
   the engine's own clock at the answer), and the reconcile verdict. A state the engine cannot read is one gateway fault for
-  that poll, as a failed read is, and never anything else: a position row that is not an object, a `qty` that is not a finite
-  whole number (text, a fraction and `true` are not one), a time or a number too large to read.
+  that poll, as a failed read is, and never anything else: `positions` that is not a list (no position is an empty list), a
+  position row that is not an object, a row that names no contract (`occ`; for a stock row, whose `occ` is null, `symbol`), a
+  `qty` that is not a finite whole number (text, a fraction and `true` are not one), a time or a number too large to read.
 - `GET /v1/reconcile/options_clone`: the reconcile object; the 15:20 flat check needs `clean: true` and no position (#717).
 - `POST /v1/heartbeat`: `{}` every 5 s from its own thread.
 
