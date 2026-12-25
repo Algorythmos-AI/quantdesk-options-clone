@@ -12,6 +12,7 @@ from typing import Any
 import httpx
 import pytest
 
+from quantdesk_options_clone import intents as it
 from quantdesk_options_clone import marketdata as md
 from quantdesk_options_clone import regime, session
 from tests import doubles as d
@@ -145,6 +146,26 @@ def test_before_it_is_due_they_are_the_unreadable_poll_the_rules_know(tmp_path: 
     g.quote(HEALTHY)
     _poll(g)
     assert g.gw.kinds() == ["exit"] and p.exit_reason == "stock-feed-stalled"
+
+
+def test_bars_of_one_symbol_that_cannot_be_read_close_a_trade_in_another_name(tmp_path: Path) -> None:
+    """The bars rule for a failed read, kept. The page is the trade's ordinary exit page; the journal has the reason."""
+    g, p = _healthy(tmp_path)
+    p.root = "QQQ"
+    good = [_row((sc.at("09:30") + dt.timedelta(minutes=n)).isoformat()) for n in range(90)]
+    vouched = {"ok": True, "codes": [], "symbols": {s: {"ok": True, "codes": []} for s in ("QQQ", "SPY")}}
+    for spy, sent in ((good, []), (None, ["exit"])):
+        answer = json.dumps({"bars": {"QQQ": good, "SPY": spy}, "quality": vouched}).encode()
+        g.data.minutes_checked = _served(answer).minutes_checked  # type: ignore[method-assign]
+        g.quote(HEALTHY)
+        _poll(g)
+        assert g.gw.kinds() == sent
+    assert p.exit_reason == "stock-feed-stalled" and g.pages.keys() == []
+    last = p.exit_ids[-1]
+    g.gw.statuses[last] = it.IntentStatus(last, "filled", 1, 1.6, g.clock.t.isoformat())
+    _poll(g)
+    ((key, title, _, prio),) = g.pages.texts
+    assert key.startswith("options-clone-exit-") and (title, prio) == ("Options clone exited", 3)
 
 
 @pytest.mark.parametrize("at", TIMES)

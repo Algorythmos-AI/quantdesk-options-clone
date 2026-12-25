@@ -58,6 +58,11 @@ Refusal codes the engine may see (logged, none is a disarm): `ENTITLEMENT_LOST`,
   exit is sent until it can be read, with the same page. No answer at all (a failed request) waits for the next poll as before.
 - Named limit: one position row whose name does not read as a contract makes the whole state unreadable, also beside a good row
   of the contract held, so the exits of that poll wait. The gateway does not send such a row.
+- Named limit: bars of one symbol that cannot be read (no list under its name) make market-data's whole bars answer a failed read,
+  so an open trade in any other name is closed too, `stock-feed-stalled`, as after any failed bars read. No page says that the
+  bars were the cause: the owner gets the trade's ordinary exit page, `exit-<trade>`, "Options clone exited", priority 3, once
+  the exit has filled (or `exit-failed-<trade>`, priority 4, while it does not fill). The reason is in the journal's
+  `trade_closed` record.
 - `GET /v1/reconcile/options_clone`: the reconcile object; the 15:20 flat check needs `clean: true` and no position (#717),
   and in the state answer a `positions_read_at` (when the gateway last really read the broker's positions) at most 10 s before
   `as_of` and not from before the engine's last exit was sent, or sent again unchanged (both times are in the plan file, so also after a
