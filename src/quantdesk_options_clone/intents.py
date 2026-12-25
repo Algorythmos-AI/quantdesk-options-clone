@@ -513,7 +513,24 @@ def _leg_state(leg: Mapping[str, Any]) -> str:
     return _LEG_DONE.get(raw, "working")
 
 
+def _list(body: Mapping[str, Any], key: str) -> list[Any]:
+    """A list of an answer, empty when absent, or ValueError when it is anything else."""
+    v = body.get(key, [])
+    if not isinstance(v, list):
+        raise ValueError(f"{key} is not a list")
+    return v
+
+
 def parse_status(intent_id: str, body: Mapping[str, Any], protected: bool | None = None) -> IntentStatus:
+    """An intent's own record in the engine's words (`_status`). A record that cannot be read is a GatewayError and nothing
+    else, whatever it holds."""
+    try:
+        return _status(intent_id, body, protected)
+    except (KeyError, TypeError, ValueError, OverflowError, RecursionError) as e:
+        raise GatewayError("intent record unreadable") from e
+
+
+def _status(intent_id: str, body: Mapping[str, Any], protected: bool | None) -> IntentStatus:
     """An intent's own record (GET /v1/intents/{id}) in the engine's words. Every intent lists only the legs it caused.
 
     Entry: `entering` is working (partially_filled once something filled), `open` and `exiting` are filled, `closed` is
@@ -527,8 +544,8 @@ def parse_status(intent_id: str, body: Mapping[str, Any], protected: bool | None
     already_protected) with nothing sent yet: pending. `filled_qty` is what its own legs sold."""
     state = str(body.get("state", "unknown"))
     answer = str(body.get("status", ""))
-    codes = tuple(str(c) for c in body.get("codes", []) if isinstance(c, str))
-    legs = [x for x in body.get("legs", []) if isinstance(x, Mapping)]
+    codes = tuple(str(c) for c in _list(body, "codes") if isinstance(c, str))
+    legs = [x for x in _list(body, "legs") if isinstance(x, Mapping)]
     filled_qty = int(body.get("filled_qty") or 0)
     avg = _num(body.get("avg_entry"))
     kind = str(body.get("kind", ""))
@@ -691,7 +708,7 @@ def parse_state(body: Mapping[str, Any]) -> AccountView:
             kill_unreadable=bool(body.get("kill_unreadable", False)),
             positions_read_at=_read_at(body.get("positions_read_at")),
         )
-    except (KeyError, TypeError, ValueError, OverflowError) as e:
+    except (KeyError, TypeError, ValueError, OverflowError, RecursionError) as e:
         raise GatewayError("engine state unreadable") from e
 
 
@@ -812,7 +829,10 @@ class HttpGateway:
         body = _json(r)
         if not isinstance(body.get("clean"), bool):
             raise GatewayError("reconcile answer unreadable")
-        return Reconcile(body["clean"], tuple(str(c) for c in body.get("codes", [])))
+        try:
+            return Reconcile(body["clean"], tuple(str(c) for c in _list(body, "codes")))
+        except (ValueError, RecursionError) as e:
+            raise GatewayError("reconcile answer unreadable") from e
 
 
 def _json(r: httpx.Response) -> Mapping[str, Any]:
