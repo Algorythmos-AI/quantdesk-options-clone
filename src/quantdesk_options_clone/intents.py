@@ -777,7 +777,11 @@ class HttpGateway:
             data = _json(r) if r.content else {}
         except GatewayError:
             data = {}
-        codes = tuple(str(c) for c in data.get("codes", []) if isinstance(c, str))
+        listed = data.get("codes", [])
+        if not isinstance(listed, list) or not all(isinstance(c, str) for c in listed):
+            # Unreadable, as an answer that is not JSON: the intent was sent, and the HTTP code says how it ended.
+            data, listed = {}, []
+        codes = tuple(listed)
         if r.status_code in (200, 202):
             word = str(data.get("status") or ("duplicate" if r.status_code == 200 else "accepted"))
             flat = data.get("flat")
