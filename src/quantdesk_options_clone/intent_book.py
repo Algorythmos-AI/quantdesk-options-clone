@@ -23,6 +23,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import replace
 from typing import Any, Final
 
+from quantdesk_core import ids
 from quantdesk_core.clock import ET
 
 from quantdesk_options_clone import chain
@@ -184,6 +185,11 @@ class IntentBook:
             if e.known is None or not e.ended:
                 raise
             return e.known
+
+    def _earlier_day(self, intent_id: str) -> bool:
+        """Whether the intent is of an earlier session. The gateway takes an id on its own day only, so such a one is read and
+        never posted again: it can open or sell nothing that it has not already."""
+        return ids.parse_intent_id(intent_id)[1] < self.session
 
     def _resend(self, p: OptionPlan, intent_id: str) -> it.Ack | None:
         """Post the intent the plan sent under `intent_id`, unchanged and signed anew. Same terms, same id: the gateway answers
@@ -570,6 +576,13 @@ class IntentBook:
                 return True
         return False
 
+    @staticmethod
+    def _is_held(s: it.IntentStatus) -> bool:
+        """An exit that was accepted with nothing sent yet, or refused for a reason that passes."""
+        return s.state == "pending" or (
+            s.state == "rejected" and any(c in it.PASSING_CODES or c.startswith("LEASE_") for c in s.codes)
+        )
+
     def exit_now(
         self,
         p: OptionPlan,
@@ -606,6 +619,19 @@ class IntentBook:
                 p.exit_unsent = [x for x in p.exit_unsent if x in p.exit_ids[:-1]]
                 never_posted = True
                 continue
+            if self._earlier_day(last) and (s.state in ("unknown", "working", "partially_filled") or self._is_held(s)):
+                # an exit of an earlier day is not posted again: a new one, of today, takes its place. What the old one may
+                # still sell is no second sale: the gateway follows a sell of the trade that works before it sends another,
+                # and only what the account holds is asked for. It is read on, with every earlier exit (`_credit_earlier`)
+                if self._credit_earlier(p, last, held_qty):
+                    return True
+                if self._is_held(s):
+                    replaced = last
+                else:  # not found is not had, as there; nor is what one that has not ended may have sold since
+                    self.in_part.add(p.trade_id)
+                    if held_qty == 0:
+                        self.unreadable.add(p.trade_id)
+                break
             if s.state == "unknown":
                 ack = self._resend(p, last)  # never "not placed" on a 404 (C1): the same exit, unchanged and re-signed
                 if ack is not None and ack.refused and not ack.passing:
@@ -620,9 +646,7 @@ class IntentBook:
             last_forced = (p.sent_docs.get(last) or {}).get("kind") == "flatten"
             # held: accepted with nothing sent yet, or refused for a passing reason. The gateway runs it again only when
             # the same exit is posted again (T1), so the engine does that, unchanged and never wider
-            if s.state == "pending" or (
-                s.state == "rejected" and any(c in it.PASSING_CODES or c.startswith("LEASE_") for c in s.codes)
-            ):
+            if self._is_held(s):
                 # a forced close takes the place of a held exit, once: the gateway can price and send a flatten where an
                 # exit has to wait, and from then on it never runs the old one. Two sells of one trade are never out
                 if forced and not last_forced:
