@@ -18,6 +18,7 @@ import datetime as dt
 import json
 import os
 import statistics
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -142,7 +143,8 @@ class Runner:
     last_ref: dict[str, float] = field(default_factory=dict)
     paged_exit: set[str] = field(default_factory=set)
     verified: bool = False
-    flat_wait_from: dt.datetime | None = None  # when the flat check first met an old read and began to ask again
+    steady: Callable[[], float] = time.monotonic  # seconds that passed: no setting of the wall clock moves it
+    flat_wait_ends: float | None = None  # on `steady`: until when the flat check asks again when it met an old read
     flat: bool | None = None  # what the flat check read; None until one has completed
     sending: str = ""
     paged_critical: bool = False
@@ -1305,13 +1307,15 @@ class Runner:
 
     def flat_wait_left(self, now: dt.datetime) -> dt.timedelta:
         """How much longer the flat check may ask again. The wait begins once a session: its first moment is journaled,
-        so a restart goes on with the same one."""
-        if self.flat_wait_from is None:
-            self.flat_wait_from = self.journal.first_at("verify_flat_wait", self.day, NEW_YORK)
-        if self.flat_wait_from is None:
-            self.flat_wait_from = now
-            self.write("verify_flat_wait")
-        return self.flat_wait_from + FLAT_WAIT - now
+        so a restart goes on with the same one: only then is the wall clock read, once, and never for more than the whole
+        wait. All else is measured on `steady`."""
+        if self.flat_wait_ends is None:
+            began = self.journal.first_at("verify_flat_wait", self.day, NEW_YORK)
+            left = FLAT_WAIT if began is None else min(began + FLAT_WAIT - now, FLAT_WAIT)
+            self.flat_wait_ends = self.steady() + left.total_seconds()
+            if began is None:
+                self.write("verify_flat_wait")
+        return dt.timedelta(seconds=self.flat_wait_ends - self.steady())
 
     def verify(self, now: dt.datetime, ended: bool = False, may_wait: bool = False) -> None:
         """The flat check (#717): the account's own word, from the gateway's reconcile answer, never the plans alone. A

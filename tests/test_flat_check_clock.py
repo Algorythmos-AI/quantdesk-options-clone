@@ -29,6 +29,7 @@ def test_the_wait_is_60_s_when_the_wall_clock_steps(
     def tick() -> None:
         if job.clock.t > CHECK and not stepped:
             job.clock.step(step_s)
+            job.gw.now = job.clock.t  # one host: the order service's clock is set with it
             stepped.append(step_s)
 
     monkeypatch.setattr(job, "tick", tick)

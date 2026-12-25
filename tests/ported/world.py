@@ -467,6 +467,7 @@ class World:
             Journal(self.jpath, now=lambda: m.now),
             self.state,
             desk=kw.pop("desk", DESK),
+            steady=lambda: m.now.timestamp(),
             **kw,
         )
         if scripted_names:

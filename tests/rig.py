@@ -68,6 +68,7 @@ class Rig:
             self.journal,
             tmp / "state",
             pm_final=True,
+            steady=self.clock.steady,
         )
         self.r.names["SPY"] = Name("SPY", [], {}, day)
         self.day = day
