@@ -148,6 +148,7 @@ class Runner:
     last_bid: dict[str, float] = field(default_factory=dict)
     last_ref: dict[str, float] = field(default_factory=dict)
     paged_exit: set[str] = field(default_factory=set)
+    cooled: set[str] = field(default_factory=set)  # closed trades whose loss was looked at for the name's cooldown
     verified: bool = False
     steady: Callable[[], float] = time.monotonic  # seconds that passed: no setting of the wall clock moves it
     flat_wait_ends: float | None = None  # on `steady`: until when the flat check asks again when it met an old read
@@ -1175,6 +1176,7 @@ class Runner:
         except GatewayError as e:
             self.write("manage_fault", trade_id=p.trade_id, error=str(e)[:80])
         finally:
+            self.cool_down(p)
             if p.trade_id in self.book.unreadable:  # after the exit, which goes first
                 self.trade_page(
                     "record-unreadable",
@@ -1346,7 +1348,10 @@ class Runner:
         self.exit_held.discard(p.trade_id)
         ref = bid if bid is not None else self.last_ref.get(p.trade_id) or (self.mark_seen.get(p.symbol) or (None,))[0]
         blind = bid is None or reason == "blind"  # no bid, or one older than `feeds.blind_exit_s`: the wider collar
-        done = self.book.exit_now(p, reason, ref, self.held_qty(p), self.expiry_day(p.symbol), blind=blind)
+        try:
+            done = self.book.exit_now(p, reason, ref, self.held_qty(p), self.expiry_day(p.symbol), blind=blind)
+        finally:  # it may have closed the trade and then failed to save it
+            self.cool_down(p)
         tries = len(p.exit_ids)
         if done:
             self.finish(p)
@@ -1365,7 +1370,19 @@ class Runner:
             )
             self.write("page", key=f"exit-failed-{p.trade_id}", title=title)
 
+    def cool_down(self, p: OptionPlan) -> None:
+        """A loss closes its name to entries for a while (the streak is read from the plans). Set once, when the trade has
+        closed, before anything that can fail: neither a page nor a full disk may leave the name open."""
+        if p.state != "closed" or p.trade_id in self.cooled:
+            return
+        self.cooled.add(p.trade_id)
+        if (p.pnl(self.fee) or 0.0) < 0 and p.root in self.names:
+            self.names[p.root].cooldown_until = self.now() + dt.timedelta(
+                minutes=float(self.cfg["day"]["name_cooldown_after_loss_min"])
+            )
+
     def finish(self, p: OptionPlan) -> None:
+        self.cool_down(p)
         if book(p, self.journaled, self.write, self.fee):  # first: the pages below point at this record
             p.recorded = True
             self.store.save(p)
@@ -1377,10 +1394,6 @@ class Runner:
                 4,
             )
         self.exit_page(p)
-        if p.state == "closed" and (p.pnl(self.fee) or 0.0) < 0 and p.root in self.names:
-            self.names[p.root].cooldown_until = self.now() + dt.timedelta(
-                minutes=float(self.cfg["day"]["name_cooldown_after_loss_min"])
-            )
 
     def read_proves(self, read_at: dt.datetime | None, answered: dt.datetime, now: dt.datetime) -> bool | None:
         """Whether a broker read of `read_at` can prove the account flat in an answer of `answered` (both on the gateway's
