@@ -62,6 +62,9 @@ Refusal codes the engine may see (logged, none is a disarm): `ENTITLEMENT_LOST`,
   and in `not-booked` at the session's end, and counts at its stop in the `day` of `session_end`. No
   answer at all (a failed request, an error status, an answer that is no record) for an entry or a protect is the same thing, except at
   the arm, which is tried again; for an exit that went out it waits for the next poll, without that page.
+- An error that no one expected, at one trade, is journaled (`manage_error`) and paged once a trade (`trade-error-<trade>`): the next
+  trades and the flat check still run in that poll, which then counts as failed. A reconcile read that breaks in any way at 15:20
+  is not clean: the check is written as not flat and paged in that poll.
 - Named limit: one position row whose name does not read as a contract makes the whole state unreadable, also beside a good row
   of the contract held, so the exits of that poll wait. The gateway does not send such a row.
 - Named limit: bars of one symbol that cannot be read (no list under its name) make market-data's whole bars answer a failed read,

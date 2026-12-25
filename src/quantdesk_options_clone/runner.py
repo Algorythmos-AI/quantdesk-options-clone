@@ -1377,6 +1377,7 @@ class Runner:
         account: set[str] | None
         clean: bool | None = None
         proofs: list[bool | None] = [None, None]  # of the positions read and of the reconcile verdict
+        errors: list[Exception] = []
         try:
             asked = self.now()
             self.acct = self.gateway.account()
@@ -1389,6 +1390,11 @@ class Runner:
             proofs[1] = self.read_proves(verdict.as_of, self.acct.as_of + since, asked + since)
         except GatewayError:
             account = None  # unread is unknown, never "flat"
+        except Exception as e:  # nor is an answer that breaks the read: not flat, and its page goes out in this poll
+            if ended:
+                raise  # the session job pages that the check itself failed
+            account = None
+            errors.append(e)
         unplanned = sorted(account - own) if account is not None else []
         looks_flat = not own and account is not None and not unplanned and clean is True
         proven = all(proofs)
@@ -1409,7 +1415,6 @@ class Runner:
             positions_read_proven=proofs[0] is True,
             reconcile_read_proven=proofs[1] is True,
         )
-        errors: list[Exception] = []
         try:
             self.not_flat_page(now, len(own), len(unplanned), flat, ended)  # first: no flatten's error may take it away
         except Exception as e:
