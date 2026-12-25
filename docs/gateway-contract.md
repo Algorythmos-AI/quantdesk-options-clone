@@ -16,7 +16,7 @@ a later second than the last.
 | 400, 409, 413, 422 | a refusal: its codes are logged. A re-post gets the same refusal, so the engine does not re-post an entry. |
 | 422 `BROKER_UNREADABLE`, `EXIT_FAILED`, `LEASE_*` on an exit, flatten or protect | passing: the identical intent is re-posted (re-signed) and the gateway runs it again. |
 | 401 `REPLAYED` or `UNAUTHENTICATED` | never final: re-post, signed at a later second. |
-| 503 `OUTCOME_UNKNOWN` (an entry) or `UPSTREAM_UNAVAILABLE` | unknown outcome, and no new entry is made until it is known. The same entry is re-posted (200 `duplicate` once it works; 422 if it never took) only inside its own time to live and only while a new entry would be allowed: the gateway runs an entry it never got as a new one, however old. After that the engine only reads it, sends no cancel for it, and pages once. A record that shows up ends the wait: a fill is taken into the plan and closed like any other. |
+| 503 `OUTCOME_UNKNOWN` (an entry) or `UPSTREAM_UNAVAILABLE` | unknown outcome, and no new entry is made until it is known. The same entry is re-posted (200 `duplicate` once it works; 422 if it never took) only inside its own time to live and only while a new entry would be allowed: the gateway runs an entry it never got as a new one, however old. After that the engine only reads it, sends no cancel for it, and pages once. A record that shows up ends the wait: a fill is taken into the plan and closed like any other. With no record (404) it ends in a later session at the earliest, when the gateway refuses its id (`INTENT_NOT_TODAY`), once two answers of the state in a row show none of the contract. |
 
 Refused before send (the day's order count, `intents.REFUSED_BEFORE_SEND`): the engine does not count toward
 `max_orders_per_day` an intent refused with only these codes, so the gateway must return them only on paths where
@@ -71,7 +71,8 @@ Refusal codes the engine may see (logged, none is a disarm): `ENTITLEMENT_LOST`,
   an exit before the last one (it ended, or a forced close took its place, and the gateway never runs it again) holds back no
   close: when it cannot be had, or gives no price for what it sold, the next exit goes out for what the account holds, and with
   none held the trade waits for that record. A held exit is not posted again, nor replaced, for a trade that waits, and on one
-  short list it is posted again but not replaced. That a forced close took the place of a held exit is saved with that close, in
+  short list it is posted again but not replaced. An exit of an earlier session is never posted again (the gateway takes an id on
+  its own day only): not found, held or still working, it gives way to one new exit of today, for what the account holds. That a forced close took the place of a held exit is saved with that close, in
   one write. While the account, read in the same poll, holds none of the contract, nothing is
   sent and nothing is booked for such a trade: it is over, and how it ended is in the record. The first record that can be
   read books it. Until then it stays open in the books (no new entry), is named in the page of the flat check at 15:20 and in

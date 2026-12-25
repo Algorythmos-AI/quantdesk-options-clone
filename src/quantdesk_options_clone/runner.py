@@ -1282,7 +1282,15 @@ class Runner:
         at = acct.positions_read_at
         for p in self.plans:
             held = self.held_qty(p)
-            if p.state not in ("open", "exiting") or held is None or held >= p.own_qty:
+            # an entry of an earlier session ends on the same two lists (`sync_entry`)
+            own = (
+                1
+                if p.state == "entering" and p.date != self.session
+                else p.own_qty
+                if p.state in ("open", "exiting")
+                else 0
+            )
+            if held is None or held >= own:
                 self.short.pop(p.trade_id, None)
                 continue
             seen = self.short.get(p.trade_id, [])
@@ -1318,9 +1326,10 @@ class Runner:
     def entry_deadline(self, p: OptionPlan) -> dt.datetime:
         h, m = (int(x) for x in p.signal_bar.split(":"))
         ttl = int(self.cfg["order"]["entry_ttl_bars"]) * int(self.cfg["bars"]["minutes"])
-        return dt.datetime.combine(self.day, dt.time(h, m), NEW_YORK) + dt.timedelta(minutes=ttl)
+        return dt.datetime.combine(dt.date.fromisoformat(p.date), dt.time(h, m), NEW_YORK) + dt.timedelta(minutes=ttl)
 
     def on_fill(self, p: OptionPlan) -> None:
+        self.short.pop(p.trade_id, None)  # lists from before the fill say nothing about what it holds now
         slip = None if not p.quoted_ask or p.fill is None else round((p.fill - p.quoted_ask) / p.quoted_ask * 100, 2)
         self.write(
             "filled",

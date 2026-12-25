@@ -299,7 +299,8 @@ class IntentBook:
 
     def sync_entry(self, p: OptionPlan) -> None:
         """Resolve an entry by its id: filled, still working, or ended without a fill. Unknown stays pending (C1), and what
-        ends it is the order service's own record of it, whenever that shows up: a fill is taken into the plan then."""
+        ends it is the order service's own record of it, whenever that shows up: a fill is taken into the plan then. Without
+        one it ends in a later session at the earliest, once it can open nothing any more (below)."""
         if p.state != "entering":
             return
         s = self._read_part(p, p.entry_id, None)
@@ -313,6 +314,12 @@ class IntentBook:
             # gateway answers its outcome and never sends the entry twice. But one that the gateway never got is a new entry
             # to it, so it is posted only while it would still be allowed, and is only read from then on. No entry goes out
             # while the plan cannot be saved, so it is saved once more first, and a failure ends the poll's work on it.
+            if self._earlier_day(p.entry_id) and not s.answer and self.held(p) == 0 and self.short_twice(p):
+                # the gateway has no record of it, refuses its id from now on, and two reads of the account in a row show
+                # none of the contract: it bought nothing and never will
+                p.state = "cancelled"
+                self.note(p, "entry-never-arrived")
+                return
             if not self._may_repost(p):
                 return
             self.store.save(p)
@@ -333,7 +340,7 @@ class IntentBook:
 
     def _may_repost(self, p: OptionPlan) -> bool:
         """Whether posting the entry again could open no trade that a new entry could not open now."""
-        return self.now() < self._entry_ends(p) and self.refused_now(p) is None
+        return not self._earlier_day(p.entry_id) and self.now() < self._entry_ends(p) and self.refused_now(p) is None
 
     def refused_by_check(self, p: OptionPlan) -> str | None:
         """`check_entry` of the plan's own entry, as if it had not been made: neither its open outcome nor its place in the
