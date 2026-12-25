@@ -59,7 +59,7 @@ def test_bars_that_are_no_bars_are_a_data_error(bad: str) -> None:
 
 @pytest.mark.parametrize("pages", [[None, []], [[], None], ["list", []], [[], "list"]])
 def test_bars_that_change_their_shape_between_two_pages_are_a_data_error(pages: list[Any]) -> None:
-    bodies = [{"bars": [1] if p == "list" else {"SPY": p}, "quality": VOUCHED} for p in pages]
+    bodies: list[dict[str, Any]] = [{"bars": [1] if p == "list" else {"SPY": p}, "quality": VOUCHED} for p in pages]
     bodies[0]["next_page_token"] = "2"
 
     def answer(r: httpx.Request) -> httpx.Response:
@@ -162,16 +162,20 @@ def _raise(*_a: Any) -> Any:
 
 
 @pytest.mark.parametrize("read", ["calendar", "halt", "minutes_checked", "premarket"])
-def test_a_fault_no_one_expected_in_a_read_does_not_hold_back_the_forced_close(tmp_path: Path, read: str) -> None:
+def test_a_fault_no_one_expected_in_a_read_does_not_hold_back_the_forced_close(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, read: str
+) -> None:
     """The poll still fails after it, so the session job journals it, counts it and pages at the third, as before."""
     g, p = _healthy(tmp_path)
     g.clock.t = DUE - dt.timedelta(seconds=10)
     real = g.data.minutes_checked
     if read == "premarket":
         g.r.pm_final = False
-        g.data.minutes_checked = lambda s, a, b: (_raise if a < sc.at("09:30") else real)(s, a, b)  # type: ignore[method-assign]
+        monkeypatch.setattr(
+            g.data, "minutes_checked", lambda s, a, b: (_raise if a < sc.at("09:30") else real)(s, a, b)
+        )
     else:
-        setattr(g.data, read, _raise)
+        monkeypatch.setattr(g.data, read, _raise)
     with pytest.raises(ZeroDivisionError):
         _poll(g)
     assert g.gw.kinds() == ["flatten"] and p.exit_reason == "flatten"

@@ -176,25 +176,27 @@ class HttpMarketData:
         except httpx.HTTPError:
             return None
 
-    def _paged(self, path: str, params: dict[str, str], key: str, pages: list[Any] | None = None) -> Any:
-        out: Any = None
+    def _paged(
+        self, path: str, params: dict[str, str], key: str, pages: list[Any] | None = None
+    ) -> dict[str, list[Any]]:
+        """The lists under `key`, by symbol, of every page. Anything else there is a DataError: a symbol's rows that are no
+        list, or rows without their symbols. An absent, null or empty `key` holds nothing."""
+        out: dict[str, list[Any]] = {}
         for _ in range(MAX_PAGES):
             got = self._get(path, params)
             if pages is not None:
                 pages.append(got)
             part = got.get(key) if isinstance(got, dict) else None
             if isinstance(part, dict):
-                out = out or {}
                 for k, v in part.items():
-                    if isinstance(v, list):
-                        out.setdefault(k, []).extend(v)
-                    else:
-                        out[k] = v
-            elif isinstance(part, list):
-                out = (out or []) + part
+                    if not isinstance(v, list):
+                        raise DataError(f"{key} answer unreadable")
+                    out.setdefault(k, []).extend(v)
+            elif part:
+                raise DataError(f"{key} answer unreadable")
             token = got.get("next_page_token") if isinstance(got, dict) else None
             if not token:
-                return out if out is not None else {}
+                return out
             params = {**params, "page_token": str(token)}
         raise DataError("too-many-pages")
 
@@ -205,7 +207,7 @@ class HttpMarketData:
         if adj:
             p["adjustment"] = adj
         pages: list[Any] = []
-        rows = dict(self._paged("/bars", p, "bars", pages))
+        rows = self._paged("/bars", p, "bars", pages)
         return rows, bars_quality(pages, symbols)
 
     def _bars(
@@ -296,14 +298,15 @@ class HttpMarketData:
             cal = Calendar(
                 got["days"], dt.date.fromisoformat(str(got["start"])), dt.date.fromisoformat(str(got["end"]))
             )
-            broker_time = _when(got["broker_time"])
-        except (KeyError, TypeError, ValueError) as e:
+            at = _when(got["broker_time"])
+            broker_time = at.astimezone(ET) if at is not None else None
+        except (KeyError, TypeError, ValueError, OverflowError) as e:  # OverflowError: no such time in New York
             raise DataError("calendar answer unreadable") from e
         except Exception as e:  # CalendarError and ClockError are fail-closed errors of core: one cause for the caller
             raise DataError("calendar refused") from e
         if broker_time is None:
             raise DataError("calendar has no broker time")
-        return cal, broker_time.astimezone(ET)
+        return cal, broker_time
 
 
 # ---------------------------------------------------------------- the pipeline jobs' view

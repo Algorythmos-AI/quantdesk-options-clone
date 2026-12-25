@@ -486,6 +486,9 @@ class Runner:
         except DataError:
             self.transient_off["clock-skew"] = "clock not comparable"
             return
+        except Exception:  # not a fault this read knows: the poll fails, and the clocks stay not compared
+            self.transient_off["clock-skew"] = "clock not comparable"
+            raise
         self.transient_off.pop("clock-skew", None)
 
     def finish_arm(self) -> None:
@@ -866,7 +869,10 @@ class Runner:
         marks = self.read_account(now)
         if marks is None:
             return
-        self.observe_skew()
+        faults: list[
+            Exception
+        ] = []  # what no one expected of a market-data read: no trade waits for it (`market_read`)
+        self.market_read(faults, self.observe_skew)
         if self.journal.failed:
             self.off["journal"] = "journal write failed"  # H4: entries stop until the journal is back; exits go on
         for p in [p for p in self.plans if p.active]:
@@ -877,9 +883,10 @@ class Runner:
         for sym, px in marks.items():
             if self.mark_seen.get(sym, (None, now))[0] != px:
                 self.mark_seen[sym] = (px, min(now, read_at.get(sym, now)))  # never younger than the broker read
-        self.read_halts()
-        self.finalise_premarket(now)
-        bars, tapes, stalled, bars_ok = self.read_tape(now)
+        self.market_read(faults, self.read_halts)
+        self.market_read(faults, lambda: self.finalise_premarket(now))
+        tape = self.market_read(faults, lambda: self.read_tape(now))
+        bars, tapes, stalled, bars_ok = tape if tape is not None else self.no_tape()
         for p in [p for p in self.plans if p.active]:
             self.manage(p, now, bars, tapes, stalled, bars_ok)
         day_pnl, week_pnl, from_peak = self.pnl_view()
@@ -901,6 +908,8 @@ class Runner:
             held = [p for p in self.plans if p.state in ("open", "exiting")]
             if held:
                 self.critical(f"{pg.count(len(held))} position still open at {pg.hhmm(self.ck.critical)}")
+        if faults:
+            raise faults[0]  # the poll failed: the session job journals it, counts it and pages at the third; no entry
         if self.ck.first_entry <= now <= self.ck.last_entry:
             if self.pm_final:
                 self.look_for_entries(now, bars, tapes, stalled, bars_ok)
@@ -913,6 +922,15 @@ class Runner:
                     "The 04:00 to 09:30 range could not be read. No entries until it is.",
                     4,
                 )
+
+    def market_read[T](self, faults: list[Exception], read: Callable[[], T]) -> T | None:
+        """One of the poll's reads that come before its trades are managed. Its own errors it handles itself; any other is
+        kept in `faults` for the end of the poll, so that no answer of market-data can hold back the forced close."""
+        try:
+            return read()
+        except Exception as e:
+            faults.append(e)
+            return None
 
     def read_halts(self) -> None:
         """The halt state of every name traded or held, once per poll. A name whose state cannot be read is unknown:
@@ -993,7 +1011,7 @@ class Runner:
         (`bars_ok`; a root whose bars it did not vouch for is false, never assumed clean). The deciders treat a root with
         `bars_ok` false exactly as a stalled one: no entry on it, an open position on it exits `stock-feed-stalled`."""
         # An open plan's root is read even when the root is no longer one of today's names, so it is managed as before.
-        roots = sorted(set(self.names) | {"SPY"} | {p.root for p in self.plans if p.active})
+        roots = self.tape_roots()
         bars: dict[str, list[regime.Bar]] = {}
         tapes: dict[str, regime.Tape] = {}
         stalled: set[str] = set()
@@ -1002,7 +1020,7 @@ class Runner:
         try:
             rows, quality = self.data.minutes_checked(roots, self.ck.open, now)
         except DataError:
-            return bars, tapes, set(roots), dict.fromkeys(roots, False)
+            return self.no_tape()
         bars_ok = {root: quality.ok.get(root, False) for root in roots}
         self.note_bars_quality(bars_ok, quality)
         b = self.cfg["bars"]
@@ -1026,6 +1044,14 @@ class Runner:
             if t is not None:
                 tapes[root] = t
         return bars, tapes, stalled, bars_ok
+
+    def tape_roots(self) -> list[str]:
+        return sorted(set(self.names) | {"SPY"} | {p.root for p in self.plans if p.active})
+
+    def no_tape(self) -> tuple[dict[str, list[regime.Bar]], dict[str, regime.Tape], set[str], dict[str, bool]]:
+        """`read_tape` of a poll whose bars could not be read: every root stalled, none vouched for."""
+        roots = self.tape_roots()
+        return {}, {}, set(roots), dict.fromkeys(roots, False)
 
     def note_bars_quality(self, bars_ok: Mapping[str, bool], quality: BarsQuality) -> None:
         """Journal, when it changes, the roots whose bars market-data did not vouch for (their codes) and its notes (codes
