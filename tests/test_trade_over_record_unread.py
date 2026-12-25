@@ -229,3 +229,27 @@ def test_a_pager_that_fails_on_that_last_page_does_not_stop_the_session_end(
     rows = job.run()
     (lost,) = [r for r in rows if r["event"] == "page_error"]
     assert lost["key"] == "not-booked" and rows[-1]["event"] == "session_end"
+
+
+def test_guard_a_lot_taken_by_hand_after_the_record_was_good_again_is_booked_as_that(tmp_path: Path) -> None:
+    """A record that could not be read once does not keep the trade waiting for ever."""
+    g, p = _healthy(tmp_path)
+    record = Record(g.gw, p.entry_id, {**OVER, "state": "open", "legs": []}, legs=None)
+    _go(g, 1, 1.6)
+    assert len(_pages(g)) == 1 and p.state == "open"
+    record.mended()
+    g.gw.positions = []
+    _go(g, 1)
+    assert p.state == "unresolved"
+
+
+def test_an_exit_that_sold_nothing_and_an_account_without_the_lot_wait_too(tmp_path: Path) -> None:
+    """Only the codes of the exit's record are damaged, and its legs say that it sold nothing: what did is not known yet."""
+    g, p = _healthy(tmp_path)
+    _go(g, 1)
+    ended = {"kind": "exit", "state": "canceled", "broker_status": "canceled", "filled_qty": 0}
+    Record(g.gw, p.entry_id, {**OVER, "state": "exiting", "legs": []})
+    Record(g.gw, p.exit_ids[0], {**OVER, "kind": "exit", "state": "done", "legs": [ended], "codes": "x"})
+    g.gw.positions = []
+    _go(g, 12)
+    _waits(g, p, ["exit"])
