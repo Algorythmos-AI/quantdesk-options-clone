@@ -157,6 +157,7 @@ class Runner:
     flat: bool | None = None  # what the flat check read; None until one has completed
     sending: str = ""
     paged_critical: bool = False
+    short_since: dict[str, float] = field(default_factory=dict)  # trades on one short list, and since when (`steady`)
     short: dict[str, list[dt.datetime]] = field(
         default_factory=dict
     )  # by trade (`ask_account`): its short reads' times
@@ -1246,6 +1247,17 @@ class Runner:
                     4,
                 )
 
+            since = self.short_since.get(p.trade_id)
+            stuck = since is not None and self.steady() - since >= EXIT_STUCK_S
+            if stuck and p.active and p.trade_id not in self.paged_exit:
+                self.trade_page(
+                    "short-list",
+                    p,
+                    "Options clone: whether one trade is still held is not known",
+                    "The order service lists fewer contracts than the engine bought, and for some minutes no later read of the broker has said so again. No new exit is sent and nothing is booked until one does. Look at the account; the plan file names the trade.",
+                    4,
+                )
+
         if lost is not None:  # the exit rules have had their turn: the poll counts as failed, and makes no entry
             raise lost
 
@@ -1305,7 +1317,14 @@ class Runner:
             seen = self.short.get(p.trade_id, [])
             if counts and at is not None and (not seen or at > seen[-1]):
                 self.short[p.trade_id] = [*seen, at][-2:]
+        waiting = {t.trade_id for t in self.plans if self.one_short_list(t)}
+        self.short_since = {t: self.short_since.get(t, self.steady()) for t in waiting}
         return acct
+
+    def one_short_list(self, p: OptionPlan) -> bool:
+        """Whether the account lists fewer contracts than the engine's and no second list, read later, has said so."""
+        held = self.held_qty(p)
+        return p.state in ("open", "exiting") and held is not None and held < p.own_qty and not self.short_twice(p)
 
     def short_twice(self, p: OptionPlan) -> bool:
         return len(self.short.get(p.trade_id, [])) == 2

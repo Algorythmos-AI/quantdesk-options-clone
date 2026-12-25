@@ -33,6 +33,10 @@ decision field fails a replay whatever it is called (QD-DEC-0001 rule 2): a deci
   that ended unfilled is replaced for what is left, one collar wider; a stuck one is paged after 5 minutes.
 - (superseded) An exit that has not filled after 30 s was sent again at the current bid (a new intent id), instead of cancel-and-confirm
   by the engine: the gateway cancels the resting stop and any earlier exit.
+- An entry whose outcome is not known is posted again only inside its time to live and while a new one would be allowed; then
+  it is only read, no new entry is made, and one page goes out. A late fill is taken over. An intent of an earlier session is
+  never posted again: such an exit gives way to one of today.
+- One damaged plan file blocks new entries and pages, and every other trade goes on.
 - Nothing exits into a halt: while the name is halted the exit is held and the resting stop stays (`exit_held_halt`).
 
 ### `blocking_quote_check`
