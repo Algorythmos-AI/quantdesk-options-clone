@@ -197,7 +197,22 @@ class FaultedNight(joined.Night):
             self.b.marks[occ] = Decimal(price(self.clock()))
 
         mark()
-        self.clock.on_sleep.append(mark)
+        self.at_every_step(mark)
+
+    def quotes_aged(self, start: dt.datetime, seconds: float) -> None:
+        """From `start` on every option quote is `seconds` old. The market itself goes on trading at its bid."""
+
+        def ages() -> None:
+            if self.clock() >= start:
+                self.script.quote_age_s = seconds
+
+        self.at_every_step(ages)
+
+    def at_every_step(self, act: Callable[[], None]) -> None:
+        """Each time the night's clock moves: while a program waits, and between the polls."""
+        self.clock.on_sleep.append(act)
+        real = self.match
+        self.match = lambda: (act(), real())[1]  # type: ignore[method-assign,func-returns-value]
 
     def contract_expires(self, day: dt.date) -> str:
         """The script's contracts expire on `day` and not on the session's own day. Returns the signal's contract."""

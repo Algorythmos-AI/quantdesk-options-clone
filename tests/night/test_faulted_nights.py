@@ -19,6 +19,7 @@ from typing import Any
 
 import pytest
 
+from quantdesk_options_clone import review
 from tests.night import joined
 
 try:
@@ -300,4 +301,108 @@ def test_a_lost_option_quote_beside_a_mark_that_stands_still_sells_inside_the_ou
     n, fault = _quote_lost(tmp_path, record_property, moves=False)
     ((reason, _),) = n.exits()
     assert reason == "blind" and len(n.sells_between(fault.start, fault.end)) == 1
+    _clean_end(n)
+
+
+# ---------------------------------------------------------------- the option quote is a second too old
+QUOTE_AGE_S = 6.0  # `feeds.quote_max_age_s` is 5: one second past it, so the bid no longer stands alone
+
+
+def _aged_quote(
+    tmp: Path,
+    record_property: Prop,
+    mark: Callable[[FaultedNight, dt.datetime], str],
+    bid: Callable[[FaultedNight, dt.datetime], float] = lambda n, t: 1.38,
+    age_s: float = QUOTE_AGE_S,
+) -> tuple[FaultedNight, dict[str, Any]]:
+    """From 10:27, with the trade open, every quote is `age_s` old and still true: the market trades at its bid."""
+
+    def prepare(n: FaultedNight) -> None:
+        n.quotes_aged(n.at("10:27"), age_s)
+        n.script.bid_paths[OCC] = lambda t: bid(n, t)
+        n.broker_marks(OCC, lambda t: mark(n, t))
+
+    n = _night(tmp, prepare)
+    _record(n, record_property)
+    if n.state_at(n.at("10:27") - dt.timedelta(seconds=1)) != (1, 1, 1):
+        pytest.fail("no open position with a resting stop when the quotes grew old")
+    assert n.r is not None
+    if {a for at, a in n.r.quote_ages if at >= n.at("10:27", 10)} != {age_s}:
+        pytest.fail("the bot did not read quotes of that age")
+    if not n.cfg["feeds"]["quote_max_age_s"] < QUOTE_AGE_S < n.cfg["feeds"]["blind_exit_s"]:
+        pytest.fail("the quote's age no longer lies between the two limits")
+    (closed,) = n.bot_rows("trade_closed")
+    exits = [x for x in n.seen.placed if x["side"] == "sell" and x["type"] == "limit"]
+    latched = n.bot_rows("latched")
+    measured = {
+        "sells": [(x["at"][11:19], x.get("limit")) for x in exits],
+        "bid_then": [n.script.bid_paths[OCC](dt.datetime.fromisoformat(x["at"])) for x in exits],
+        "fills": [(f.side, str(f.price)) for f in n.b.fill_log],
+        "exits": n.exits(),
+        "latched": latched,
+        "trade_closed": closed,
+        "bot_pages": n.pages.keys(),
+        "execution_pages": list(n.rig.pages),
+        "end_of_day": n.eod,
+        "bot_flat": n.r.flat,
+        "latch_in_force_at_the_end": n.r.latches.active(n.day),
+        "review": review.build(n.journal.path, n.day),
+        "mark_last_seen": [px for px, _ in n.r.mark_seen.values()],
+    }
+    print("MEASURED", json.dumps(measured, default=str))
+    record_property("measured", json.dumps(measured, default=str))
+    return n, measured
+
+
+@pytest.mark.parametrize("mark", ["1.38", "1.00", "0.30"])
+def test_a_quote_6s_old_beside_a_low_mark(tmp_path: Path, record_property: Prop, mark: str) -> None:
+    """The rule as it is, recorded: beside a quote that is not fresh the lower of its bid and the broker's mark counts.
+    The bid is 1.38 all along; the mark falls at 10:28. At 1.38 it changes nothing (the ground). At 1.00 it is under
+    the premium stop: the limit is priced on the mark, far under the bid. At 0.30 it is also a day's loss: the close is
+    a forced one, which the order service prices on its own quote, and the bot's day latch trips on a loss that the
+    trade did not make and stays on after it."""
+    n, m = _aged_quote(tmp_path, record_property, lambda n, t: mark if t >= n.at("10:28") else "1.38")
+    reason, sells, latch = {
+        "1.38": ("time", [("10:31:10", 1.3)], None),
+        "1.00": ("premium", [("10:28:00", 0.95)], None),
+        "0.30": ("day-loss", [("10:28:00", 1.35)], "day"),
+    }[mark]
+    assert [r for r, _ in m["exits"]] == [reason]
+    assert m["sells"] == sells and m["fills"][-1] == ("sell", "1.38")
+    assert m["latch_in_force_at_the_end"] == latch
+    assert [x["kind"] for x in m["latched"]] == ([latch] if latch else [])
+    if latch:
+        assert m["latched"][0]["day"] <= -100 < -3 < m["trade_closed"]["pnl"]
+    _clean_end(n)
+
+
+def _rising(n: FaultedNight, t: dt.datetime) -> float:
+    """Five cents each half minute from 10:27, for ten minutes."""
+    return round(1.38 + 0.05 * min(max((t - n.at("10:27")).total_seconds() // 30, 0), 20), 2)
+
+
+@pytest.mark.parametrize(
+    ("mark", "age_s", "reason", "sold"),
+    [
+        ("1.38", 2.0, "target", ("10:34:30", "2.13")),  # the ground: fresh quotes, the same mark
+        ("1.38", QUOTE_AGE_S, "time", ("10:31:10", "1.78")),
+        ("1.46", QUOTE_AGE_S, "target", ("10:37:00", "2.38")),
+    ],
+)
+def test_a_quote_6s_old_beside_a_mark_that_stands_still_while_the_bid_rises(
+    tmp_path: Path, record_property: Prop, mark: str, age_s: float, reason: str, sold: tuple[str, str]
+) -> None:
+    """The rule as it is, recorded: the mark is an old last trade and does not change from the fill to 10:37. Under the
+    entry (1.40) the time rule sells a trade whose bid is above it. Over the entry the trade is held, and its target is
+    not seen until the mark moves."""
+    n, m = _aged_quote(
+        tmp_path,
+        record_property,
+        lambda n, t: mark if t < n.at("10:37") else str(_rising(n, t)),
+        _rising,
+        age_s,
+    )
+    assert [r for r, _ in m["exits"]] == [reason]
+    assert (m["sells"][0][0], m["fills"][-1][1]) == sold and len(m["sells"]) == 1
+    assert m["latched"] == []
     _clean_end(n)
