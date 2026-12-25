@@ -80,6 +80,8 @@ class IntentBook:
         self.held: Callable[[OptionPlan], int | None] = lambda _p: (
             None
         )  # what the account holds of it: the runner's word
+        # whether two reads of the account in a row, each a new one, list fewer than the engine's: the runner's word too
+        self.short_twice: Callable[[OptionPlan], bool] = lambda _p: True
         self.unknown: set[str] = set()  # intents whose send outcome is unknown: resolved by id before anything else
 
     # ---- plumbing ----------------------------------------------------------------------------
@@ -111,6 +113,11 @@ class IntentBook:
         be read whole. How it ended is in that record: until one can be read nothing is sent and nothing is booked, for the
         lot was not taken by hand, and its loss must not go missing."""
         return held_qty == 0 and p.trade_id in self.in_part
+
+    def _one_short_read(self, p: OptionPlan, held_qty: int | None) -> bool:
+        """Whether the account lists fewer contracts than the engine's, and no second read of it has said so yet. One short
+        list is no proof (a broker's list can miss a row for a moment): nothing is sent and nothing is booked on it."""
+        return held_qty is not None and held_qty < p.own_qty and not self.short_twice(p)
 
     def _read_part(
         self,
@@ -375,7 +382,7 @@ class IntentBook:
                 or (ps.state == "rejected" and any(c in it.STOP_ALREADY_THERE for c in ps.codes))
             ):
                 return None  # the re-sent stop is resting (or on its way, or already stands): not missing
-        if p.state != "open" or self.waits(p, held_qty):
+        if p.state != "open" or self.waits(p, held_qty) or self._one_short_read(p, held_qty):
             return None
         since_protect = (now - _t(p.protect_sent_at)).total_seconds() if p.protect_sent_at else None
         if since_protect is not None and since_protect <= PROTECT_GRACE_S:
@@ -516,7 +523,12 @@ class IntentBook:
             return True
         if self.waits(p, held_qty):
             return False
-        if held_qty is not None and held_qty < p.own_qty:
+        qty = p.own_qty
+        if held_qty is not None and 0 < held_qty < qty and p.trade_id in self.in_part:
+            qty = held_qty  # the record that cannot be read may say who sold the rest: what is held still goes out
+        elif self._one_short_read(p, held_qty):
+            return False
+        elif held_qty is not None and held_qty < qty:
             p.state = "unresolved"
             self.note(p, "lot-taken-by-hand", {"account": held_qty, "own": p.own_qty})
             return True
@@ -528,7 +540,7 @@ class IntentBook:
             session=self.session,
             root=p.root,
             occ=p.symbol,
-            qty=p.own_qty,
+            qty=qty,
             reference=ref,
             collar_pct=self._collar(blind, len(p.exit_ids)),
             why=reason,

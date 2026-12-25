@@ -55,7 +55,12 @@ Refusal codes the engine may see (logged, none is a disarm): `ENTITLEMENT_LOST`,
   a list, a quantity that is not a number, a lot that was sold without a price above 0) is a failed read of it. An entry's or a protect's record like that holds no exit
   back: what it still says is used, the exit goes out on its own rules (the gateway never sells more than it holds), and
   `record-unreadable` is paged once a trade, in the same poll. A record of the entry or of a stop that is not found (404) counts as one that
-  cannot be had when the account holds none of the contract: the trade waits, and no stop is sent. The record of an exit that went out is not guessed at: no new
+  cannot be had when the account holds none of the contract: the trade waits, and no stop is sent. A lot is booked as taken by hand
+  only when two answers of the state in a row, each with a later `positions_read_at` than the one before, list fewer contracts
+  than the engine's; on one such list nothing is sent and nothing is booked, and an answer without that time counts for
+  none (named limit: an older release never gives it, so there such a trade stays open and is paged at 15:20). With a record
+  that cannot be read and a part of the lot still held, the exit goes out for what is held. An exit the gateway refuses
+  with `NO_TRADE` needs only one such list: the refusal is the second word. The record of an exit that went out is not guessed at: no new
   exit is sent until it can be read, with the same page; but when it has ended and only its `codes` are damaged, its legs say what
   it sold, and the engine goes on from them. While the account, read in the same poll, holds none of the contract,
   nothing is sent and nothing is booked for such a trade: it is over, and how it ended is in the record. The first record that

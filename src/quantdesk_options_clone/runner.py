@@ -154,6 +154,9 @@ class Runner:
     flat: bool | None = None  # what the flat check read; None until one has completed
     sending: str = ""
     paged_critical: bool = False
+    short: dict[str, list[dt.datetime]] = field(
+        default_factory=dict
+    )  # by trade (`ask_account`): its short reads' times
     clean: bool | None = None  # the reconcile verdict of the last flat check; None: none was read
     names_source: str | None = None
     arm_failed: dict[str, Exception] = field(default_factory=dict)
@@ -181,6 +184,7 @@ class Runner:
         self.fee = float(self.cfg["costs"]["fee_per_contract_each_way"])
         self.book = IntentBook(self.gateway, self.store, self.lim, self.context, self.now, self.cfg, self.day)
         self.book.held = self.held_qty
+        self.book.short_twice = self.short_twice
         self.policy = str(self.cfg["names"].get("expiry", "same_day"))
         if self.policy not in EXPIRY_POLICIES:
             raise ValueError(f"names.expiry: {self.policy!r} is not one of {EXPIRY_POLICIES}")
@@ -466,7 +470,7 @@ class Runner:
         """Read the account from the gateway, resolve the loaded plans by id, and check the clock. False, with
         `off["gateway"]` set and the failure kept for `retry_arm`, when the gateway cannot be reached."""
         try:
-            self.acct = self.gateway.account()
+            self.acct = self.ask_account()
             self.book.reconcile_plans(self.plans)
             self.observe_skew(force=True)
         except (GatewayError, DataError) as e:
@@ -858,7 +862,7 @@ class Runner:
         the fault). A mark whose read time is more than FUTURE_QUOTE_S ahead of the moment the state was answered, on
         this host's clock, is no mark: the gateway cannot have read the broker after it answered."""
         try:
-            self.acct = self.gateway.account()
+            self.acct = self.ask_account()
             latest = self.now() + dt.timedelta(seconds=chain.FUTURE_QUOTE_S)
         except GatewayError:
             self.gateway_faults += 1
@@ -1194,6 +1198,29 @@ class Runner:
         except Exception as lost:  # nor does a pager hold back the next trade
             self.write("page_error", key="trade-error", error=f"{lost.__class__.__name__}: {str(lost)[:160]}")
 
+    def ask_account(self) -> AccountView:
+        """Read the account, and count for each open trade the reads in a row that list fewer contracts than the engine's.
+        Only a broker positions read later than the last one counted is another one: an answer made from the same kept list,
+        or one that gives no time, says nothing new. A read that fails ends the row."""
+        try:
+            self.acct = acct = self.gateway.account()
+        except Exception:
+            self.short.clear()
+            raise
+        at = acct.positions_read_at
+        for p in self.plans:
+            held = self.held_qty(p)
+            if p.state not in ("open", "exiting") or held is None or held >= p.own_qty:
+                self.short.pop(p.trade_id, None)
+                continue
+            seen = self.short.get(p.trade_id, [])
+            if at is not None and (not seen or at > seen[-1]):
+                self.short[p.trade_id] = [*seen, at][-2:]
+        return acct
+
+    def short_twice(self, p: OptionPlan) -> bool:
+        return len(self.short.get(p.trade_id, [])) == 2
+
     def held_qty(self, p: OptionPlan) -> int | None:
         """What the account holds of the plan's contract; None when it was not read."""
         return None if self.acct is None else sum(x.qty for x in self.acct.positions if x.symbol == p.symbol)
@@ -1402,7 +1429,7 @@ class Runner:
         errors: list[Exception] = []
         try:
             asked = self.now()
-            self.acct = self.gateway.account()
+            self.acct = self.ask_account()
             proofs[0] = self.read_proves(self.acct.positions_read_at, self.acct.as_of, asked)
             account = self.acct.held() | set(self.acct.unknown_positions)
             verdict = self.gateway.reconcile()  # the gateway's own reconcile verdict against the broker (#717)
