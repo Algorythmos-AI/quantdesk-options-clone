@@ -45,8 +45,14 @@ Refusal codes the engine may see (logged, none is a disarm): `ENTITLEMENT_LOST`,
   read it from the broker, never when it answered; a price without it is not used, nor one whose time is more than 2 s after
   the engine's own clock at the answer), and the reconcile verdict. A state the engine cannot read is one gateway fault for
   that poll, as a failed read is, and never anything else: `positions` that is not a list (no position is an empty list), a
-  position row that is not an object, a row that names no contract (`occ`; for a stock row, whose `occ` is null, `symbol`), a
-  `qty` that is not a finite whole number (text, a fraction and `true` are not one), a time or a number too large to read.
+  position row that is not an object, a row that names no contract (an `occ` that does not read as a contract's name, a space
+  on it included; a stock row, whose `occ` is null, goes by any `symbol` that is not blank), a `qty` that is not a finite whole
+  number (text, a fraction and `true` are not one), an `as_of` that is not a time with its offset, a `kill_state` that is not a
+  finite number. An unreadable `broker_mark` or `broker_mark_at` only means no mark, and an unreadable `positions_read_at` only
+  that the time is not known: the state is read.
+- Any answer of the gateway that is nested too deeply to decode is unreadable, as one that is not JSON; so is one of
+  market-data (a failed read there). An intent's record or a reconcile answer of the wrong shape (`codes` or `legs` that is not
+  a list, a quantity that is not a number) is a failed read of it.
 - `GET /v1/reconcile/options_clone`: the reconcile object; the 15:20 flat check needs `clean: true` and no position (#717),
   and in the state answer a `positions_read_at` (when the gateway last really read the broker's positions) at most 10 s before
   `as_of` and not from before the engine's last exit was sent. Absent (an older release), null or unreadable: not proven flat,

@@ -175,7 +175,9 @@ Not decision fields. Where QD-DEC-0001 registers the behaviour as a decision cha
     looked stamped ahead of the poll's clock and was refused by the 2 s rule of `blocking_quote_check`. It now counts as
     old as it was when its own read was asked, on the engine's clock: age 0 when it was made during that read; one stamped
     after the poll began but before its read began (an earlier read of the same poll was slow) keeps the age it had when
-    asked, and the ordinary 5 s rule judges it. One ahead of the clock read after the answer is refused as before. A quote
+    asked, and the ordinary 5 s rule judges it. One more than 2 s ahead of the clock read after the answer is refused as
+    before; one up to 2 s ahead of it is accepted, with age 0. Ages count from each read, so after slow polls late quotes can
+    turn `quotes-unfit` on (entries off for the session) where before they were recorded as 0 s old. A quote
     stamped no more than 2 s ahead of the poll's clock, or before it, is judged on the poll's clock as it always was.
     Every other age and every time gate keeps the poll's start, as on the paper desk, whose exit has no such 2 s rule.
 11. **Not ported**: the research arms and their virtual book (a shadow book may not ship), the dashboard documents, the
