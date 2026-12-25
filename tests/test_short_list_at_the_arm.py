@@ -9,7 +9,8 @@ import pytest
 
 from quantdesk_options_clone.plan import OptionPlan, PlanStore
 from tests.rig import Rig
-from tests.test_lot_taken_by_hand import _by_hand, _go, _held, _lists, _rests
+from tests.test_exit_document import _go
+from tests.test_lot_taken_by_hand import _by_hand, _held, _lists, _rests
 
 
 def _start(tmp: Path, empty: set[int], down: bool) -> tuple[Rig, OptionPlan]:

@@ -466,8 +466,8 @@ class Runner:
     def connect_at_arm(self) -> bool:
         """Read the account from the gateway, resolve the loaded plans by id, and check the clock. False, with
         `off["gateway"]` set and the failure kept for `retry_arm`, when the gateway cannot be reached."""
-        try:
-            self.acct = self.ask_account()
+        try:  # a later try reads the account in the same poll as `read_account`: the two count as one
+            self.acct = self.ask_account(counts=self.arm_tries < 2)
             self.book.reconcile_plans(self.plans)
             self.observe_skew(force=True)
         except (GatewayError, DataError) as e:
@@ -1218,7 +1218,8 @@ class Runner:
         """Read the account, and count for each open trade the reads in a row that list fewer contracts than the engine's.
         Only a broker positions read later than the last one counted is another one: an answer made from the same kept list,
         or one that gives no time, says nothing new. A read that fails ends the row. `counts`: False for the flat check's own
-        read, which comes in the same poll as another: it may end a row, and is never one of the two."""
+        read and for that of a later try of the arm, which come in the same poll as another: such a read may end a row, and
+        is never one of the two."""
         try:
             self.acct = acct = self.gateway.account()
         except Exception:
