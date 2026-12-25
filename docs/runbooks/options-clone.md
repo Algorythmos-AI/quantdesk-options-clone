@@ -4,12 +4,18 @@
   `entries_off` in the state folder turns entries off by hand (touch it); remove it to allow them again.
 - **Not flat / FLATTEN REQUIRED**: the account holds something at 15:20 or 15:25. Close it by hand in the Alpaca app; the
   gateway's flatten (kill 3) is the owner's. The engine never opens anything after that time.
-- **Disk full** (page `trade-error-<trade>`, and `manage_error` lines with an `OSError`): free space at once. The engine saves
-  the plan before it sends, so an exit whose save failed is not sent in that poll; a later poll posts it though it could not
-  be saved, on purpose, always under one id, and the order service works one sell of a trade at a time. That happens only in
-  a poll that has no bid for the contract: with one, the poll's work on the trade ends when it cannot save the bid, and no
-  exit goes out until the disk takes writes again. Until then the stop at the broker is the protection. An engine that
-  restarts does not know of an exit it could not save: if that one sold, the lot is booked as taken by hand.
+- **Disk full** (page `trade-error-<trade>`, and `manage_error` lines with an `OSError`): free space at once. Exits
+  go on, with a bid for the contract or without one, by the same rules. The best and the worst bid and the breakeven mark are
+  kept in memory and saved at the next poll that can. The engine saves an exit before it sends it, so one whose save failed
+  is not sent in that poll; a later poll posts it though it could not be saved, on purpose (as a rule the third poll from the
+  one that decided it), always under one id, and the order service works one sell of a trade at a time. Until then the stop at
+  the broker is the protection. A stop that is missing there is not sent again while the disk is full: the trade is closed
+  instead, once its tries are used up. No entry goes out while a save fails, nor is one whose outcome is unknown posted again.
+  An entry that could never be saved was never sent; it stays `entering` and keeps entries off for the rest of the session.
+- **Restart while the disk is full**: free space first. What was only in memory is lost, and the trade goes on from its last
+  saved plan: a breakeven mark that could not be saved is gone, so its stop level is the first one again (`premium_stop_pct`
+  under the fill) until a bid reaches `breakeven_after_pct` once more. The stop at the broker and every other exit are as
+  before. The engine does not know of an exit it could not save: if that one sold, the lot is booked as taken by hand.
 - **Chain broken**: the journal or the gateway's ledger fails verification. Entries stay off for the day; the owner looks
   at the break before the next arming.
 - **Latch**: `reset-latch day|week|drawdown "<reason>"` after the close, owner only; refused while a session runs.

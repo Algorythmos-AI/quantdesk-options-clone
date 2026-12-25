@@ -62,7 +62,7 @@ Refusal codes the engine may see (logged, none is a disarm): `ENTITLEMENT_LOST`,
   before, list fewer contracts than the engine's; on one such list nothing is sent and nothing is booked, and an answer
   without that time counts for none (named limit: an older release never gives it, so there such a trade stays open and is
   paged at 15:20; the order service that gives it is released before this engine). The arm's read counts as one of the two;
-  the flat check's own read, in the same poll as another, does not. A short list whose read time stands still holds the exit
+  the flat check's own read and that of a later try of the arm, each in the same poll as another, do not. A short list whose read time stands still holds the exit
   back without limit: nothing but the pages of 15:20 and 15:25 says so. With a record that cannot be read and a part of the
   lot still held, the exit goes out for what is held. An exit the gateway refuses with `NO_TRADE` needs only one such list,
   on purpose: the refusal is the second word. The record of an exit that went out is not guessed at: no new exit is sent

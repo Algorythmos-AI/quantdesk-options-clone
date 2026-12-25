@@ -103,8 +103,8 @@ def test_guard_an_exit_that_could_not_be_saved_goes_out_all_the_same(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """On purpose, and the one exception to "saved before it is sent". The poll whose save of the exit failed sends nothing. A later
-    one reads the exit by its id, is told that it is not known, and posts it, though the disk still takes no write. (With no quote:
-    with one, the poll ends at its own save of the bid.)"""
+    one reads the exit by its id, is told that it is not known, and posts it, though the disk still takes no write. (With no quote;
+    with one: `test_full_disk_with_a_bid`.)"""
     g, p = _healthy(tmp_path)
     g.r.store.save(p)
 
