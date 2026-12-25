@@ -33,10 +33,14 @@ def _right(name: str, v: Any) -> bool:
     if t.startswith("bool"):
         return isinstance(v, bool)
     if t.startswith("int"):
-        return type(v) is int and abs(v) < 10**9
+        return type(v) is int and 0 <= v < 1_000_000
     if t.startswith("float"):
         return type(v) in (int, float) and abs(v) < 1e300
-    return (t.startswith("list") and v == []) or (t.startswith("dict") and v == {})
+    return (
+        (t.startswith("list") and v == [])
+        or (t.startswith("dict") and v == {})
+        or (t == "dict[str, int]" and v == {"x": 1})
+    )
 
 
 def _rig(tmp: Path, name: str, v: Any, state: str) -> tuple[Rig, str]:

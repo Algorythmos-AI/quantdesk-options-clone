@@ -10,11 +10,17 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import math
 import os
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
-from typing import Any
+from types import UnionType
+from typing import Any, get_args, get_origin, get_type_hints
+
+from quantdesk_core import ids
+
+from quantdesk_options_clone import chain
 
 ACTIVE = ("entering", "open", "exiting")
 DONE = ("closed", "cancelled", "rejected", "unresolved")
@@ -90,6 +96,48 @@ class OptionPlan:
         return None if p is None or not self.fill else round(p / (self.fill * 100 + fee_each_way), 4)
 
 
+def _is(v: Any, t: Any) -> bool:
+    """Whether a value read from JSON is of a field's own type. A whole number is a price too, and `true` is no number."""
+    if isinstance(t, UnionType):
+        return any(_is(v, x) for x in get_args(t))
+    if get_origin(t) is list:
+        return isinstance(v, list) and all(_is(x, get_args(t)[0]) for x in v)
+    if get_origin(t) is dict:
+        return isinstance(v, dict) and all(_is(x, get_args(t)[1]) for x in v.values())
+    if t is Any:
+        return True
+    if t is float:
+        return isinstance(v, int | float) and not isinstance(v, bool) and math.isfinite(float(v))
+    if t is int:
+        return isinstance(v, int) and not isinstance(v, bool) and 0 <= v < 1_000_000  # each is a count
+    return isinstance(v, t)
+
+
+def _check(p: OptionPlan) -> None:
+    """ValueError (OverflowError for a number too large) unless every field holds a value the engine could have written: one
+    that does not would fail far from here, in work done for every trade at once."""
+    for name, t in get_type_hints(OptionPlan).items():
+        if not _is(getattr(p, name), t):
+            raise ValueError(f"{name} is not of its type")
+    dt.date.fromisoformat(p.date)
+    dt.time.fromisoformat(p.signal_bar)
+    times = [p.entry_sent_at, p.filled_at, p.protect_sent_at, p.unprotected_since]
+    times += [p.exit_sent_at, p.exit_posted_at, p.exit_at]
+    for n in p.notes:
+        if len(n) < 2 or not isinstance(n[0], str) or not n[0]:
+            raise ValueError("a note has no time")
+        times.append(n[0])
+    if any(x and dt.datetime.fromisoformat(x).utcoffset() is None for x in times):
+        raise ValueError("a time without an offset")
+    if p.state not in ("new", *ACTIVE, *DONE) or chain.parse_occ(p.symbol) is None:
+        raise ValueError("not a plan")
+    if p.entry_id:
+        try:
+            ids.parse_intent_id(p.entry_id)
+        except ids.IdError as e:
+            raise ValueError("an id that is not one") from e
+
+
 class PlanStore:
     """One JSON file per trade under `root`, written atomically and fsynced."""
 
@@ -118,7 +166,13 @@ class PlanStore:
         for f in sorted(self.root.glob("plan_*.json")) if self.root.exists() else []:
             try:
                 p = self._load(f)
-            except (OSError, ValueError, TypeError, RecursionError):  # RecursionError: nested too deeply to decode
+            except (
+                OSError,
+                ValueError,
+                TypeError,
+                OverflowError,
+                RecursionError,
+            ):  # RecursionError: nested too deeply to decode
                 self.damaged.append(f.name)
                 continue
             out.append(p)
@@ -130,15 +184,8 @@ class PlanStore:
             raise ValueError("not a plan")
         known = {x.name for x in fields(OptionPlan)}
         p = OptionPlan(**{k: v for k, v in raw.items() if k in known})
-        dt.date.fromisoformat(p.date)
-        lists = (p.exit_pending_codes, p.exit_ids, p.exit_unsent, p.exit_settled, p.notes)
-        if (
-            self.path(p.trade_id).name != f.name  # it would be saved over another trade's file
-            or p.state not in ("new", *ACTIVE, *DONE)
-            or not isinstance(p.own_qty, int)
-            or not all(isinstance(x, list) for x in lists)
-            or not all(isinstance(x, dict) for x in (p.exit_credits, p.sent_docs))
-        ):
+        _check(p)
+        if self.path(p.trade_id).name != f.name:  # it would be saved over another trade's file
             raise ValueError("not a plan")
         if "exit_credits" not in raw:
             if p.exit_credited_id:
