@@ -886,7 +886,7 @@ class Runner:
             return
         faults: list[
             Exception
-        ] = []  # what no one expected of a market-data read: no trade waits for it (`market_read`)
+        ] = []  # what no one expected of a market-data read (`market_read`) or at one trade: no other trade waits for it
         self.market_read(faults, self.observe_skew)
         if self.journal.failed:
             self.off["journal"] = "journal write failed"  # H4: entries stop until the journal is back; exits go on
@@ -903,7 +903,11 @@ class Runner:
         tape = self.market_read(faults, lambda: self.read_tape(now))
         bars, tapes, stalled, bars_ok = tape if tape is not None else self.no_tape()
         for p in [p for p in self.plans if p.active]:
-            self.manage(p, now, bars, tapes, stalled, bars_ok)
+            try:
+                self.manage(p, now, bars, tapes, stalled, bars_ok)
+            except Exception as e:  # its own and no other trade's; the poll still counts as failed, below
+                faults.append(e)
+                self.trade_error(p, e)
         day_pnl, week_pnl, from_peak = self.pnl_view()
         latched = self.latches.check(self.day, now, self.lim, day_pnl, week_pnl, from_peak)
         if latched and "latch" not in self.off:
@@ -1158,6 +1162,20 @@ class Runner:
                     "The order service's record of an order of one trade cannot be read. The trade's exits still go out, unless it is the record of an exit already sent, or the account holds none of the contract. The plan file names the trade.",
                     4,
                 )
+
+    def trade_error(self, p: OptionPlan, e: Exception) -> None:
+        """An error that no one expected, at one trade: journaled at every poll that has it, paged once a trade."""
+        self.write("manage_error", trade_id=p.trade_id, error=f"{e.__class__.__name__}: {str(e)[:160]}")
+        try:
+            self.trade_page(
+                "trade-error",
+                p,
+                "Options clone: an error at one trade",
+                "An error that no one expected stopped the engine's work on one trade in this poll, so its exits may not go out. It is tried again at every poll, and the other trades go on. No entry is made in such a poll. The plan file names the trade; see the options clone runbook.",
+                5,
+            )
+        except Exception as lost:  # nor does a pager hold back the next trade
+            self.write("page_error", key="trade-error", error=f"{lost.__class__.__name__}: {str(lost)[:160]}")
 
     def held_qty(self, p: OptionPlan) -> int | None:
         """What the account holds of the plan's contract; None when it was not read."""
