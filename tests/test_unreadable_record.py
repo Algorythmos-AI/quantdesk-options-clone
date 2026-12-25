@@ -168,8 +168,8 @@ def test_an_exit_whose_own_record_cannot_be_read_is_not_replaced_and_is_paged(tm
     assert g.gw.kinds() == ["exit"] and p.state == "exiting" and len(_pages(g)) == 1 and len(_faults(g)) == 4
 
 
-def test_guard_a_record_read_that_fails_still_waits_for_the_next_poll(tmp_path: Path) -> None:
-    """No answer is not an answer that cannot be read: this is unchanged."""
+def test_a_record_read_that_fails_holds_no_exit_back_either(tmp_path: Path) -> None:
+    """No answer is as good as one that cannot be read, while the account shows the lot."""
     g, p = _healthy(tmp_path)
 
     def down(_intent: str) -> it.IntentStatus:
@@ -178,7 +178,7 @@ def test_guard_a_record_read_that_fails_still_waits_for_the_next_poll(tmp_path: 
     setattr(g.gw, "status", down)
     g.quote(1.0, age_s=-9)
     _poll(g)
-    assert g.gw.sent == [] and p.state == "open" and len(_faults(g)) == 1 and _pages(g) == []
+    assert g.gw.kinds() == ["exit"] and p.state == "exiting" and _faults(g) == [] and len(_pages(g)) == 1
 
 
 def test_guard_a_record_that_can_be_read_is_no_page(tmp_path: Path) -> None:

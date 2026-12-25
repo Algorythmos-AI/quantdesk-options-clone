@@ -173,6 +173,7 @@ class Runner:
         self.latches = Latches(self.state / "latches")
         self.fee = float(self.cfg["costs"]["fee_per_contract_each_way"])
         self.book = IntentBook(self.gateway, self.store, self.lim, self.context, self.now, self.cfg, self.day)
+        self.book.held = self.held_qty
         self.policy = str(self.cfg["names"].get("expiry", "same_day"))
         if self.policy not in EXPIRY_POLICIES:
             raise ValueError(f"names.expiry: {self.policy!r} is not one of {EXPIRY_POLICIES}")
@@ -450,7 +451,7 @@ class Runner:
         `off["gateway"]` set and the failure kept for `retry_arm`, when the gateway cannot be reached."""
         try:
             self.acct = self.gateway.account()
-            self.book.reconcile_plans(self.plans, self.held_qty)
+            self.book.reconcile_plans(self.plans)
             self.observe_skew(force=True)
         except (GatewayError, DataError) as e:
             self.off["gateway"] = "gateway unreachable at arm"

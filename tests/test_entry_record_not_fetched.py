@@ -55,7 +55,9 @@ def test_the_exit_goes_out_and_the_record_is_paged_in_that_poll(
     assert g.gw.kinds() == (["flatten"] if due else ["exit"]) and len(_pages(g)) == 1
     assert g.gw.sent[-1]["qty"] == 1 == sum(x.qty for x in g.gw.positions)
     _poll(g)
-    assert len(_pages(g)) == 1 and len(g.gw.sent) == 1
+    assert (
+        len(_pages(g)) == 1 and len({d["intent_id"] for d in g.gw.sent}) == 1
+    )  # the same exit at most, never a second
 
 
 @pytest.mark.parametrize("answer", list(NO_RECORD))
