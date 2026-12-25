@@ -265,10 +265,18 @@ def test_market_data_down_for_90s_with_a_position_open_is_recorded(
     _record(n, record_property)
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="T3: one lost quote read sells a healthy trade")
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="T3: the stock bars fail in the same outage, and that rule sells (stock-feed-stalled)",
+)
 def test_market_data_down_for_90s_does_not_sell_a_healthy_trade(md_down: joined.Night, clean: joined.Night) -> None:
     """Ninety seconds without market-data is inside the runner's own blind limit (`feeds.blind_exit_s`, 120 s), and
-    the stop rests at the broker throughout: the trade should be held and close as it does on the clean night."""
+    the stop rests at the broker throughout: the trade should be held and close as it does on the clean night.
+
+    The broker's mark stands in for the lost quote once execution publishes it. The trade is still sold in the same
+    poll, as `stock-feed-stalled`: the outage fails the stock bars too, and that rule is as registered. The quote alone is
+    `test_faulted_nights.py::test_a_lost_option_quote_for_90s_does_not_sell_a_healthy_trade`."""
     n = md_down
     (fault,) = n.faults.rows
     _healthy_until_the_fault(n, clean, fault)
@@ -296,7 +304,7 @@ def test_a_6s_broker_read_in_one_poll_with_a_position_open_is_recorded(
     _record(n, record_property)
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="B1: a slow broker read holds execution's lock")
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="B1: the lock is still held in the slow read")
 def test_a_slow_broker_read_does_not_hold_the_gateway_lock(slow_broker: joined.Night, clean: joined.Night) -> None:
     """While the broker read waits, the gateway lock should be free, so the engine's own reads are answered. Read
     from execution's real lock by another thread during the read, not from the rig's model of it."""
@@ -308,7 +316,6 @@ def test_a_slow_broker_read_does_not_hold_the_gateway_lock(slow_broker: joined.N
     assert n.seen.lock_held_in_slow_read == [False]
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="M3: a slow poll drops a fresh quote")
 def test_a_slow_poll_does_not_sell_a_healthy_trade(slow_broker: joined.Night, clean: joined.Night) -> None:
     """The runner read its clock, then waited 6 s for execution; the quote it read after that was two seconds old, so
     it was stamped ahead of the clock the runner had read, and market-data never failed. The trade should be held and
