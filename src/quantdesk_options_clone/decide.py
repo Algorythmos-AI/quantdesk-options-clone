@@ -324,7 +324,8 @@ def refusal(
             code = "chain-unavailable"
         elif choice.miss is not None:
             code = str(choice.miss["reason"])
-            why = {k: v for k, v in choice.miss.items() if k not in ("reason", "expiry", "modelled", "delta")}
+            # the miss's numbers; its `codes` stay in `contract_miss` alone: `why.codes` is the `off` gate's list
+            why = {k: v for k, v in choice.miss.items() if k not in ("reason", "expiry", "modelled", "delta", "codes")}
             if code == "delta-below-floor":
                 why["delta"] = choice.miss.get("delta")
         else:
