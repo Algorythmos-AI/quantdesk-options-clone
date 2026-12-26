@@ -65,6 +65,18 @@ jobs:
             file: tests/night/test_second_close.py
             select: inside_its_own_exits_post
             tests: 12
+          - job: D1
+            file: tests/night/test_unread_stop.py
+            select: asked_again and target
+            tests: 7
+          - job: D2
+            file: tests/night/test_unread_stop.py
+            select: asked_again and breakeven
+            tests: 7
+          - job: D3
+            file: tests/night/test_unread_stop.py
+            select: asked_again and flatten
+            tests: 7
     defaults:
       run:
         working-directory: bot
@@ -108,6 +120,7 @@ jobs:
       - name: Put the new tests beside the bot's own (nothing else changes)
         run: |
           cp ../try/tests/night/test_fill_faults.py ../try/tests/night/test_second_close.py tests/night/
+          cp ../try/tests/night/test_unread_stop.py tests/night/
           test -z "$(git status --porcelain --untracked-files=no)"
       - name: The nights
         env:
