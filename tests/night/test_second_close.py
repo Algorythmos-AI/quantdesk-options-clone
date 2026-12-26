@@ -31,7 +31,8 @@ import httpx
 import pytest
 
 from quantdesk_options_clone import intents as it
-from tests.night.test_fill_faults import OCC, FillNight, Prop, _show
+from tests.night.test_fill_faults import FillNight, Prop, _show
+from tests.night.test_offline_night import OCC
 
 IN_POST = {"ends_in_post": 0, "ends_in_post_try_lost": 1, "ends_in_post_read_lost": 3}  # requests without an answer
 
@@ -89,7 +90,7 @@ class CloseNight(FillNight):
         positions = self.b.positions
 
         def late() -> list[Any]:
-            rows = positions()
+            rows: list[Any] = positions()
             if self.sold_at is None or not self._late():
                 return rows
             self.rows_late += 1
@@ -163,7 +164,7 @@ class CloseNight(FillNight):
                 self.exit_calls.append((self._t(self.clock()), reason))
                 leave(p, reason, *a)
 
-            self.r.exit = told  # type: ignore[method-assign]
+            self.r.exit = told  # type: ignore[method-assign,assignment]
 
     def bot_step(self) -> None:
         if self.who not in IN_POST and self._sell_fills() and self.who == "by_hand":

@@ -23,6 +23,7 @@ from typing import Any
 import pytest
 
 from quantdesk_options_clone.journal import Journal
+from quantdesk_options_clone.regime import NEW_YORK
 from tests.night import joined
 
 try:
@@ -66,10 +67,10 @@ class FillNight(FaultedNight, _From):
             self.posts.append((self._t(self.clock()), str(doc["kind"]), ack.status, ack.flat))
             return ack
 
-        self.gateway.submit = submit  # type: ignore[method-assign]
+        self.gateway.submit = submit  # type: ignore[method-assign,assignment]
 
     def _t(self, t: dt.datetime | None) -> str:
-        return "" if t is None else t.astimezone(joined.NEW_YORK).strftime("%H:%M:%S")
+        return "" if t is None else t.astimezone(NEW_YORK).strftime("%H:%M:%S")
 
     # ---- the broker
     def _stream(self) -> None:
@@ -115,7 +116,9 @@ class FillNight(FaultedNight, _From):
             o = place(req)
             if self.answered or req.side != "sell" or req.type != "limit":
                 return o
-            self.b.fill(o.id, str(self.script.quote(req.symbol)[0]), lots)
+            quote = self.script.quote(req.symbol)
+            assert quote is not None
+            self.b.fill(o.id, str(quote[0]), lots)
             self.answered.append((self._t(self.clock()), req.qty, lots or req.qty))
             return self.b.view(self.b.rec(o.id))
 
