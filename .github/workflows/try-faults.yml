@@ -1,0 +1,124 @@
+# The bot's nights with the joined order service. Throwaway: never to be merged.
+name: try-faults
+on:
+  pull_request:
+permissions:
+  contents: read
+env:
+  # The one place that names the pair under test, each with its full 40 characters (the checkout does not find a short id).
+  # Both must be pushed. The bot's nights run from the bot's own commit, whatever this pull request's branch holds.
+  BOT_COMMIT: 28cddd1c7cc7a3aa779cfee96b72e882e35107be
+  EXECUTION_COMMIT: 84c185e102f9bb560b7e37897eae0b6a0066b10e
+concurrency:
+  group: try-faults-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  night:
+    name: night ${{ matrix.job }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - job: A1
+            file: tests/night/test_fill_faults.py
+            select: test_a_the and target
+            tests: 4
+          - job: A2
+            file: tests/night/test_fill_faults.py
+            select: test_a_the and breakeven
+            tests: 4
+          - job: A3
+            file: tests/night/test_fill_faults.py
+            select: test_a_the and time
+            tests: 4
+          - job: A4
+            file: tests/night/test_fill_faults.py
+            select: test_a_control
+            tests: 2
+          - job: B1
+            file: tests/night/test_fill_faults.py
+            select: test_b and clean_run
+            tests: 4
+          - job: B2
+            file: tests/night/test_fill_faults.py
+            select: test_b and restarts
+            tests: 4
+          - job: C1
+            file: tests/night/test_second_close.py
+            select: bot- or bot_day_loss
+            tests: 12
+          - job: C2
+            file: tests/night/test_second_close.py
+            select: bot_no_price or by_hand
+            tests: 12
+    defaults:
+      run:
+        working-directory: bot
+    steps:
+      - name: The bot at the commit named above
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ env.BOT_COMMIT }}
+          path: bot
+          persist-credentials: false
+      - name: The order service at the commit named above
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: Algorythmos-AI/quantdesk-execution
+          ref: ${{ env.EXECUTION_COMMIT }}
+          path: quantdesk-execution
+          persist-credentials: false
+      - name: This pull request's own branch, for the test files that the bot's commit does not have
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: try
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+      - name: Install both programs' hash-locked requirements, core and research at their pinned commits, the order service editable
+        run: |
+          uv venv --python 3.12 ../.venv
+          export VIRTUAL_ENV="$(realpath ../.venv)"
+          uv pip install --require-hashes -r requirements-dev.txt
+          uv pip install --require-hashes -r ../quantdesk-execution/requirements.txt
+          uv pip install --no-deps -r requirements-core.txt
+          uv pip install --no-deps -r requirements-dev-extra.txt
+          uv pip install --no-deps -e ../quantdesk-execution
+      - name: What runs
+        run: |
+          echo "bot             $(git rev-parse HEAD)"
+          echo "order service   $(git -C ../quantdesk-execution rev-parse HEAD)"
+          test "$(git rev-parse HEAD)" = "$BOT_COMMIT"
+          test "$(git -C ../quantdesk-execution rev-parse HEAD)" = "$EXECUTION_COMMIT"
+          cmp core.pin ../quantdesk-execution/core.pin
+          ../.venv/bin/python -c "import quantdesk_execution as x; print(x.__file__)"
+      - name: Put the new tests beside the bot's own (nothing else changes)
+        run: |
+          cp ../try/tests/night/test_fill_faults.py ../try/tests/night/test_second_close.py tests/night/
+          test -z "$(git status --porcelain --untracked-files=no)"
+      - name: The nights
+        env:
+          FILE: ${{ matrix.file }}
+          SELECT: ${{ matrix.select }}
+        run: ../.venv/bin/python -m pytest -rA --durations=0 -o junit_family=xunit1 --junitxml=../night.xml "$FILE" -k "$SELECT"
+      - name: No test skipped, and the expected number ran
+        if: always()
+        env:
+          EXPECTED: ${{ matrix.tests }}
+        run: |
+          ../.venv/bin/python - <<'PY'
+          import os
+          import sys
+          import xml.etree.ElementTree as ET
+
+          # an expected failure (xfail) is written as `skipped` too, with a type of its own: it ran, and it is counted
+          cases = list(ET.parse("../night.xml").iter("testcase"))
+          marks = [(c, s) for c in cases for s in c.findall("skipped")]
+          xfailed = [c.get("name") for c, s in marks if s.get("type") == "pytest.xfail"]
+          skipped = [c.get("name") for c, s in marks if s.get("type") != "pytest.xfail"]
+          bad = [c.get("name") for c in cases if c.find("failure") is not None or c.find("error") is not None]
+          expected = int(os.environ["EXPECTED"])
+          print(f"tests {len(cases)}, expected {expected}; failed {bad}; skipped {skipped}; expected failures {xfailed}")
+          sys.exit(1 if skipped or len(cases) != expected else 0)
+          PY
