@@ -20,10 +20,20 @@ from tests import scenario as sc
 
 class Clock:
     def __init__(self, t: dt.datetime) -> None:
-        self.t = t
+        self.t = self.start = t
+        self.stepped = 0.0
 
     def __call__(self) -> dt.datetime:
         return self.t
+
+    def steady(self) -> float:
+        """The seconds that passed: what a monotonic clock says, whatever `step` did to the time of day."""
+        return (self.t - self.start).total_seconds() - self.stepped
+
+    def step(self, seconds: float) -> None:
+        """The time of day is set; no time passes."""
+        self.t += dt.timedelta(seconds=seconds)
+        self.stepped += seconds
 
     def advance(self, seconds: float) -> None:
         self.t += dt.timedelta(seconds=seconds)
@@ -58,6 +68,7 @@ class Rig:
             self.journal,
             tmp / "state",
             pm_final=True,
+            steady=self.clock.steady,
         )
         self.r.names["SPY"] = Name("SPY", [], {}, day)
         self.day = day
