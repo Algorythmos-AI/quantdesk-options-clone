@@ -28,15 +28,30 @@ decision field fails a replay whatever it is called (QD-DEC-0001 rule 2): a deci
   operational exit, the day-loss exit) are `flatten` intents.
 - A resend widens the collar (3%, 6%, 9% ... to 50%; 10%, 20% ... for a blind exit), so an exit priced on a stale reference still
   becomes marketable; the gateway may also reprice a `flatten` against the NBBO within that collar.
-- An exit is read by its own id and never replaced while it works or while the gateway is carrying it (`flat: false`); one
+- An exit is read by its own id and never replaced while it works. One the gateway could not send yet (`flat: false`, or a
+  passing refusal) is posted again unchanged at every poll; only a forced close takes its place, once and no wider. One
   that ended unfilled is replaced for what is left, one collar wider; a stuck one is paged after 5 minutes.
 - (superseded) An exit that has not filled after 30 s was sent again at the current bid (a new intent id), instead of cancel-and-confirm
   by the engine: the gateway cancels the resting stop and any earlier exit.
+- An entry whose outcome is not known is posted again only inside its time to live and while a new one would be allowed; then
+  it is only read, no new entry is made, and one page goes out. A late fill is taken over. An intent of an earlier session is
+  never posted again: such an exit gives way to one of today.
+- One damaged plan file blocks new entries and pages, and every other trade goes on.
 - Nothing exits into a halt: while the name is halted the exit is held and the resting stop stays (`exit_held_halt`).
 
 ### `blocking_quote_check`
 - An entry needs market-data's `usable: true` on the option quote; absent or false refuses it (`quote-not-usable`). It is the
   only "may enter" word the engine reads.
+- A `quote-not-usable` refusal says why in the signal's `contract_miss`, for the reader of the decision log only (nothing
+  here is weighed, and the reason stays the one word): `codes`, market-data's quality codes for that quote as received
+  (every one, in its order; null when none could be read), and `age_s`, the quote's age in seconds on the engine's clock
+  when it decided (not rounded; null with no readable time). The codes are written there only, never in `why`, whose
+  `codes` are the `off` gate's. Two places write it. At the chain it is the contract nearest the stock, with the chain's
+  `quality_failures` codes; a halt is then its own gate (`halt` in `failed`). At the last look before an entry it is the
+  chosen contract, with the codes of its own `/option/quote` answer, its age at the clock read after that answer, and
+  `halted`, because that answer's `usable` covers the halt state too: `false` only when market-data says the name is
+  trading and no market-wide halt is on, `true` when it says anything else, null when it does not say or could not be
+  read. A stale code beside a `halted` that is not `false` is not a refusal for the quote's age alone.
 - `feeds.quote_stale_flat_s: 60` is replaced by the blocking `feeds.quote_max_age_s: 5` (the config refuses more than 5):
   an option quote older than 5 s is not an entry candidate (`stale-quote`) and not a bid for an exit.
 - A quote stamped ahead of the clock by more than 2 s is never fresh (#725; decision change `future_dated_quote`); the paper desk's bid read counted its negative
@@ -117,8 +132,11 @@ Not decision fields. Where QD-DEC-0001 registers the behaviour as a decision cha
    fill or a close and its page, or a fill or close the restart's reconcile found. Such a page says it is late, gives the
    time of the fill or close (HH:MM ET), and goes under the original's key, so the api's once-per-day rule suppresses it
    if the original did go out. Older than this change: a close the reconcile at arm finds gets no `lot-taken-by-hand`
-   page when unresolved and no name cooldown from `finish`, and a prior day's plan the reconcile closes is booked at the
-   next session.
+   page when unresolved and no name cooldown from `finish`. A prior day's plan the reconcile closes is booked and paged at
+   that arm, once: an exit page is owed for each `trade_closed` row of today that has no exit page row.
+5c. **A lot taken by hand** is booked as that only on two short lists of positions in a row, each a new read of the
+   broker; the paper desk does it on one (`docs/gateway-contract.md`). The order service lists its own booked fills, so it
+   was a sale of ours that this engine has no record of: its price is not known, and entries are off for that day.
 5a. **Clock skew**: `feeds.max_skew_s` (2) was configured and never read. Local clock against the broker's (market-data
    `/calendar`); over it, or unreadable, entries are off until it is back inside (checked every 30 s, never a latch).
 5b. **A restart neither tops up nor brings a name back**: a restart (this session's `names` record is already in the
@@ -148,17 +166,51 @@ Not decision fields. Where QD-DEC-0001 registers the behaviour as a decision cha
    protect refused with `LEASE_*` is re-posted unchanged. Execution runs such a re-post again for `LEASE_EXPIRED`,
    `LEASE_NOT_HELD`, `LEASE_MISSING` and `LEASE_STORE_UNREACHABLE` only: after `LEASE_FENCED` (another writer holds the
    account) each re-post is refused again, which is harmless but does no work.
-8. **The flat check** reads the gateway's `/reconcile` (see `docs/gateway-contract.md`).
+8. **The flat check** reads the gateway's `/reconcile` (see `docs/gateway-contract.md`), and says flat only on a broker
+   positions read that is recent and later than the engine's last exit, a re-post included; an old read alone is asked again for up to 60 s.
    Every session that ends runs it once: in the poll at the verify time while a trade is open, otherwise after the loop
    and before `session_end`, where it only reads, writes `verify_flat` and pages, and sends no intent. `session_end`
    carries what it read as `flat_at_check` (at the time of the check, so `false` for a trade that closed a minute
    later; `null` when no check completed, with a `verify_flat_error` line).
+8a. **A lot whose entry has no readable record is not taken over (named limit).** When an entry filled and its record at the
+   order service answers with an error, cannot be read, is not found or gives no price, the engine does not take the lot over
+   from the account's list alone. What happens: the stop that went out with the entry rests at the broker, the order service
+   closes the lot itself at the end of the session, `entry-unknown-<trade>` goes out about 30 s after the entry's end, and
+   `not-flat` at 15:20 and FLATTEN REQUIRED at 15:25 while the account lists it. What does not: none of the engine's own
+   exits, the daily loss limit included, runs for that lot, and no new entry is made. The record, once it can be read, ends
+   the limit: the trade is taken over with its true price, closed as any other and booked once. Nothing is asked of the owner
+   at night. Exits without an entry price need rules that are not decided. Held by `tests/test_entry_record_never_read.py`.
+8b. **An entry is never posted at or after its deadline.** The clock is read again after the last look at the quote and after
+   the save, and the time to live of that first post is never more than what is left; on a disk that is slow at every save the
+   document is made at most three times and then not sent (`guard-deadline-passed`, journal `entry_not_sent`). A post again
+   of the same intent carries its first time to live, which the order service counts anew if it never got the first one: so
+   none goes out in the last 30 s, and one just before that can work past the deadline.
 9. **Data and focus** come from market-data and quantdesk-api; no request names a feed; the pipeline jobs record the stamp
    market-data gave. One chain read per finished bar (the paper desk re-read it for each signal).
 10. **Entry stop level** (decision change `entry_stop_level`) is 25% under the entry limit (the fill is not known when the intent is sent); the software stop rule
     still uses 25% under the fill. The two differ by at most the 2% entry buffer, or one grid tick when the buffer
     reaches no grid price (item 15). The stop goes out to the cent and the gateway rests it rounded up
     onto the grid (1.12 rests at 1.15).
+10a. **The position mark was missing until execution published it.** The paper desk reads the broker's mark of each
+    position every poll and goes by it when a quote read brings no price (the "no mark for 120 s" of `collared_exit`).
+    The engine kept that rule, but its account view carried no mark, so one failed quote read sold `blind` at once. It
+    now reads `broker_mark` from the engine state. Absent or null still means no mark: with no quote and no mark ever seen
+    the exit is blind at once, as before. As there, a mark ages from its last change. Unlike there, it is never taken as
+    younger than the gateway's read of it from the broker (`broker_mark_at`): the paper desk reads the broker itself, the engine
+    may be served an old read. Nor is one used whose read time is more than 2 s after the engine's clock at the state's
+    answer. A mark can be null, or not usable, here for some polls; the last one then stands as an unchanged mark and
+    ages. A new trade never goes by the mark of an earlier trade in the same contract. With a stale quote and a mark, the
+    price is the lower of the two and the age the newer (#758); a quote is stale after 5 s here (`feeds.quote_max_age_s`),
+    after 60 s on the paper desk (`quote_stale_flat_s`), so this rule applies sooner here.
+10b. **A quote made while a slow poll ran is not stamped ahead of the clock.** After a slow gateway answer a live quote
+    looked stamped ahead of the poll's clock and was refused by the 2 s rule of `blocking_quote_check`. It now counts as
+    old as it was when its own read was asked, on the engine's clock: age 0 when it was made during that read; one stamped
+    after the poll began but before its read began (an earlier read of the same poll was slow) keeps the age it had when
+    asked, and the ordinary 5 s rule judges it. One more than 2 s ahead of the clock read after the answer is refused as
+    before; one up to 2 s ahead of it is accepted, with age 0. Ages count from each read, so after slow polls late quotes can
+    turn `quotes-unfit` on (entries off for the session) where before they were recorded as 0 s old. A quote
+    stamped no more than 2 s ahead of the poll's clock, or before it, is judged on the poll's clock as it always was.
+    Every other age and every time gate keeps the poll's start, as on the paper desk, whose exit has no such 2 s rule.
 11. **Not ported**: the research arms and their virtual book (a shadow book may not ship), the dashboard documents, the
     paper/orders/role switches, the options-level check (the gateway's), the dry run. `scripts/gen_bs_vectors.py`, the
     long-option helpers and the paper desk's review statistics are not ported; `review.py` is new and only counts.

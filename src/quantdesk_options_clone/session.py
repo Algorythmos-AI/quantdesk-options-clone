@@ -85,7 +85,7 @@ def premarket_range(rows: Sequence[Mapping[str, Any]], session: dt.date) -> tupl
         try:
             at = dt.datetime.fromisoformat(str(r.get("t")).replace("Z", "+00:00")).astimezone(NEW_YORK)
             h, low = float(r["h"]), float(r["l"])
-        except (TypeError, ValueError, KeyError, AttributeError):
+        except (TypeError, ValueError, OverflowError, KeyError, AttributeError):
             continue
         if start <= at < end and math.isfinite(h) and math.isfinite(low) and h > 0 and low > 0:
             hs.append(h)

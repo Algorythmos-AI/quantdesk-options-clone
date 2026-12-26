@@ -5,7 +5,8 @@ Every entry intent passes `check_entry` first; a refusal raises EntryRefused and
 never block an exit (an exit intent does not pass here). The gateway applies its own, dollar-denominated limits on
 top: this module only keeps the strategy's own counts.
 
-Latches are files, written and fsynced before anything else happens, so a crash can never forget one. The day latch
+Latches are files, written and fsynced before anything else happens, so a crash can never forget one. One the disk does
+not take holds in memory and is written as soon as it can be; only a restart before that forgets it. The day latch
 ends with the session; the week latch with the week; the drawdown latch only when the owner removes it.
 """
 
@@ -72,6 +73,7 @@ class Context:
     orders_today: int = 0
     open_positions: int = 0
     unknown_outstanding: bool = False  # an intent whose outcome is not yet known
+    entering: set[str] = field(default_factory=set)  # the trades that is said of, when the runner named them
     account_holds: set[str] = field(default_factory=set)  # every option symbol the account holds
     entries_off_file: bool = False
     latched: str | None = None
@@ -131,6 +133,8 @@ class Latches:
 
     def __init__(self, root: Path) -> None:
         self.root = root
+        self.owed: dict[str, tuple[str, str, dt.datetime]] = {}  # reached and not on disk yet: key, reason, time
+        self.unsaved: OSError | None = None  # why the last `save` left one owed
 
     def _path(self, kind: str) -> Path:
         if kind not in KINDS:
@@ -152,16 +156,35 @@ class Latches:
         finally:
             os.close(dfd)
 
+    def reach(self, kind: str, key: str, reason: str, at: dt.datetime) -> None:
+        """A limit was reached: the latch is in force from here on, whether or not the disk takes it."""
+        self.owed.setdefault(kind, (key, reason, at))  # the first time it was reached stands
+        self.save()
+
+    def save(self) -> None:
+        """Write every latch still owed, as of the time it was reached. Never raises for the disk: see `unsaved`."""
+        self.unsaved = None
+        for kind, what in list(self.owed.items()):
+            try:
+                self.trip(kind, *what)
+            except OSError as e:
+                self.unsaved = e
+            else:
+                del self.owed[kind]
+
     def active(self, day: dt.date) -> str | None:
         """The latch in force on `day`, or None. A latch file that cannot be read counts as in force."""
         for kind in ("drawdown", "week", "day"):
             p = self._path(kind)
-            if not p.exists():
+            if kind in self.owed:
+                key = self.owed[kind][0]
+            elif not p.exists():
                 continue
-            try:
-                key = str(json.loads(p.read_text())["key"])
-            except (OSError, ValueError, KeyError, TypeError):
-                return f"{kind} (unreadable latch file)"
+            else:
+                try:
+                    key = str(json.loads(p.read_text())["key"])
+                except (OSError, ValueError, KeyError, TypeError):
+                    return f"{kind} (unreadable latch file)"
             if (
                 kind == "drawdown"
                 or (kind == "week" and key == week_key(day))
@@ -175,9 +198,9 @@ class Latches:
     ) -> str | None:
         """Trip whichever latch the numbers reach (losses are negative) and return the one in force."""
         if from_peak <= -lim.drawdown_latch and self.active(day) != "drawdown":
-            self.trip("drawdown", "since " + day.isoformat(), f"{from_peak:.2f} from the high-water mark", now)
+            self.reach("drawdown", "since " + day.isoformat(), f"{from_peak:.2f} from the high-water mark", now)
         if week_pnl <= -lim.week_loss_latch and self.active(day) not in ("drawdown", "week"):
-            self.trip("week", week_key(day), f"week {week_pnl:.2f}", now)
+            self.reach("week", week_key(day), f"week {week_pnl:.2f}", now)
         if day_pnl <= -lim.day_loss_latch and self.active(day) is None:
-            self.trip("day", day.isoformat(), f"day {day_pnl:.2f}", now)
+            self.reach("day", day.isoformat(), f"day {day_pnl:.2f}", now)
         return self.active(day)

@@ -18,6 +18,7 @@ import datetime as dt
 import json
 import os
 import statistics
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -31,13 +32,13 @@ from quantdesk_options_clone import chain, clone_names, decide, regime, session,
 from quantdesk_options_clone import levels as lv
 from quantdesk_options_clone.apiclient import Api
 from quantdesk_options_clone.halt import HaltState
-from quantdesk_options_clone.intent_book import IntentBook
+from quantdesk_options_clone.intent_book import DEADLINE_PASSED, IntentBook
 from quantdesk_options_clone.intents import AccountView, Gateway, GatewayError
 from quantdesk_options_clone.intraday import daily_raw
 from quantdesk_options_clone.journal import Journal
 from quantdesk_options_clone.limits import KINDS as LATCH_KINDS
 from quantdesk_options_clone.limits import Context, Latches, Limits, week_key
-from quantdesk_options_clone.marketdata import BarsQuality, DataError, MarketData
+from quantdesk_options_clone.marketdata import BarsQuality, DataError, MarketData, look_miss
 from quantdesk_options_clone.plan import OptionPlan, PlanStore, book
 from quantdesk_options_clone.regime import NEW_YORK
 
@@ -56,6 +57,10 @@ NAME_SOURCES: Final = ("focus", "focus+top-up", "fallback", "fallback+top-up")  
 # A gateway or levels failure at arm is tried again this often until this long before `day.first_entry`, then paged.
 ARM_RETRY_EVERY: Final = dt.timedelta(seconds=60)
 ARM_RETRY_STOP_BEFORE: Final = dt.timedelta(minutes=2)
+# The flat check: how old the gateway's broker positions read may be when it answers. It polls the broker every 2 s
+# (execution's `POLL_STREAM_UP_S` and `POLL_STREAM_DOWN_S`) and calls its own view stale after 10 s (`STALE_VIEW_S`).
+POSITIONS_READ_MAX_S: Final = 10.0
+FLAT_WAIT: Final = dt.timedelta(seconds=60)  # how long the flat check asks again while an old read is all that is wrong
 EXIT_STUCK_S: Final = 300.0  # an exit that has not filled after this long is paged, never replaced while it works
 SKEW_EVERY: Final = dt.timedelta(seconds=30)
 EXIT_REASONS_DEFERRED_BY_HALT: Final = frozenset(
@@ -75,6 +80,12 @@ def trade_key(trade_id: str) -> str:
     symbol. Unique per trade, so per day."""
     day, sep, n = trade_id.rpartition("-O-")
     return f"{day}-trade-{n}" if sep else trade_id
+
+
+def trade_number(p: OptionPlan) -> int | None:
+    """The `n` of `<date>-O-<n>`, for a page that names the trade in its text."""
+    n = p.trade_id.rpartition("-O-")[2]
+    return int(n) if n.isdecimal() else None
 
 
 LATE: Final = " Sent late, after a restart."  # a caught-up page says so: its time is the event's, not the page's
@@ -131,15 +142,26 @@ class Runner:
     off: dict[str, str] = field(default_factory=dict)  # why entries are off for the rest of the session
     quote_ages: list[tuple[dt.datetime, float]] = field(default_factory=list)
     mark_seen: dict[str, tuple[float, dt.datetime]] = field(default_factory=dict)
+    mark_trade: dict[str, str] = field(default_factory=dict)  # the trade `mark_seen` was read for, by symbol
     gateway_faults: int = 0
     gateway_down_since: dt.datetime | None = None
     last_bid: dict[str, float] = field(default_factory=dict)
     last_ref: dict[str, float] = field(default_factory=dict)
     paged_exit: set[str] = field(default_factory=set)
+    paged_by_hand: set[str] = field(default_factory=set)
+    cooled: set[str] = field(default_factory=set)  # closed trades whose loss was looked at for the name's cooldown
+    unsaved: set[str] = field(default_factory=set)  # trades whose last save failed (`IntentBook.try_save`, `settle`)
     verified: bool = False
+    steady: Callable[[], float] = time.monotonic  # seconds that passed: no setting of the wall clock moves it
+    flat_wait_ends: float | None = None  # on `steady`: until when the flat check asks again when it met an old read
     flat: bool | None = None  # what the flat check read; None until one has completed
     sending: str = ""
     paged_critical: bool = False
+    short_since: dict[str, float] = field(default_factory=dict)  # trades on one short list, and since when (`steady`)
+    short: dict[str, list[dt.datetime]] = field(
+        default_factory=dict
+    )  # by trade (`ask_account`): its short reads' times
+    sure: bool = False  # the last flat check read a clean verdict, and it and the list of positions were proven recent
     names_source: str | None = None
     arm_failed: dict[str, Exception] = field(default_factory=dict)
     arm_tries: int = 0
@@ -165,6 +187,10 @@ class Runner:
         self.latches = Latches(self.state / "latches")
         self.fee = float(self.cfg["costs"]["fee_per_contract_each_way"])
         self.book = IntentBook(self.gateway, self.store, self.lim, self.context, self.now, self.cfg, self.day)
+        self.book.held = self.held_qty
+        self.book.unsaved = self.unsaved
+        self.book.short_twice = self.short_twice
+        self.book.refused_now = self.entry_refused_now
         self.policy = str(self.cfg["names"].get("expiry", "same_day"))
         if self.policy not in EXPIRY_POLICIES:
             raise ValueError(f"names.expiry: {self.policy!r} is not one of {EXPIRY_POLICIES}")
@@ -261,10 +287,12 @@ class Runner:
         """After arm, and again once a gateway that was down at arm is back: today's entry and exit pages that were never
         raised (the engine stopped between a fill or a close and its page, or the fill or close was found by the restart's
         reconcile, which never pages), each once. A page whose journal row exists is never raised again, so a second
-        restart sends nothing. A journal that cannot be read sends nothing. Never raises; a fault in one plan is logged
-        under its trade id and the next plan is still caught up."""
+        restart sends nothing. For a trade of an earlier day the journal decides: one whose `trade_closed` row was written
+        today and that has no exit page row gets that page. A journal that cannot be read sends nothing. Never raises; a
+        fault in one plan is logged under its trade id and the next plan is still caught up."""
         try:
             keys = self.journal.page_keys()
+            rows = self.journal.booked_trades(self.day, NEW_YORK)
         except Exception as e:  # a catch-up must never cost the session its arm or a poll
             self.write("page_catch_up_fault", error=e.__class__.__name__)
             return
@@ -272,15 +300,17 @@ class Runner:
             self.write("page_catch_up", skipped="journal unreadable")
             return
         self.raised |= keys
-        for p in self.today():
+        for p in self.plans:
+            today = p.date == self.session
             try:
-                if p.fill is not None:
+                if p.fill is not None and today:
                     self.entry_page(p, late=True)
                 if p.state in ("closed", "unresolved"):
-                    if not p.recorded and book(p, self.journaled, self.write, self.fee):  # as `finish`: record first
-                        p.recorded = True
-                        self.store.save(p)
-                    if p.recorded:
+                    booked = p.recorded or p.trade_id in self.unsaved  # the arm saw its row and could not save that
+                    if not booked and self.record(p):  # as `finish`: record first
+                        rows.add(p.trade_id)  # written now: one with a row already was marked recorded at the arm
+                        booked = True
+                    if booked and (today or p.trade_id in rows):
                         self.exit_page(p, late=True)
             except Exception as e:
                 self.write("page_catch_up_fault", trade_id=p.trade_id, error=e.__class__.__name__)
@@ -309,6 +339,36 @@ class Runner:
 
     def flatten_for(self, p: OptionPlan) -> dt.datetime:
         return decide.flatten_at(self.ck, self.expiry_day(p.symbol))
+
+    def day_at_end(self) -> float:
+        """Today's dollars for the session's last line: `pnl_view`'s, but a trade that could not be booked (`waits`) counts at
+        its stop, or at its last bid when that was lower."""
+        day = self.pnl_view()[0]
+        for p in self.plans:
+            if self.waits(p) and p.fill is not None:
+                bid = self.last_bid.get(p.trade_id)
+                stop = p.stop_price or p.fill * (1 - float(self.cfg["exits"]["premium_stop_pct"]) / 100)
+                day += ((stop if bid is None else min(bid, stop)) - p.fill) * 100 - self.fee
+                day -= 0.0 if bid is None else (bid - p.fill) * 100 - self.fee  # what `pnl_view` counted it at
+        return day
+
+    def results_unknown(self) -> tuple[list[str], bool]:
+        """The trades whose result this day is not known, and whether `day_at_end` leaves one of them out: it counts a trade
+        that could not be booked at its stop, and an open one at its last bid."""
+        names, uncounted = [], False
+        for p in self.plans:
+            counted = p.fill is not None and (self.waits(p) or p.trade_id in self.last_bid)
+            if p.active:
+                unknown = self.waits(p) or not counted
+            else:
+                priced = p.pnl(self.fee) is not None
+                unknown = p.state == "unresolved" and (p.date == self.session or self.taken_today(p))
+                unknown = unknown or (p.state == "closed" and p.date == self.session and not priced)
+                counted = False
+            if unknown:
+                names.append(p.trade_id)
+                uncounted = uncounted or not counted
+        return names, uncounted
 
     def pnl_view(self) -> tuple[float, float, float]:
         """(today's dollars incl. the open trade's mark, this week's, the distance from the high-water mark)."""
@@ -358,12 +418,34 @@ class Runner:
             orders_today=sum(p.seq - p.held_back for p in today),
             open_positions=sum(p.state in ("open", "exiting") for p in self.plans),
             unknown_outstanding=any(p.state == "entering" and p.trade_id != self.sending for p in self.plans),
+            entering={p.trade_id for p in self.plans if p.state == "entering"},
             account_holds=set(self.account_holds),
             entries_off_file=self.entries_off_file(),
             latched=self.latches.active(self.day),
             entries_off="; ".join(sorted(set(off.values()))) or None,
             market_open=self.ck.open <= self.now() < self.ck.close,
             last_entry=self.last_entry_for_names(),
+        )
+
+    def entry_refused_now(self, p: OptionPlan) -> str | None:
+        """Why an entry like the plan's would be refused if it were made now, or None: the entry check without the plan
+        itself, and the pauses after losses, which an entry already decided on has not met."""
+        streak, last_loss = self.losing_streak()
+        if streak >= int(self.cfg["day"]["done_after_losses"]):
+            return "losses"
+        if self.loss_paused(streak, last_loss, self.now()):
+            return "loss-pause"
+        nm = self.names.get(p.root)
+        if nm is not None and nm.cooldown_until is not None and self.now() < nm.cooldown_until:
+            return "cooldown"
+        return self.book.refused_by_check(p)
+
+    def loss_paused(self, streak: int, last_loss: dt.datetime | None, now: dt.datetime) -> bool:
+        d = self.cfg["day"]
+        return (
+            streak >= int(d["loss_pause_after"])
+            and last_loss is not None
+            and now < last_loss + dt.timedelta(minutes=float(d["loss_pause_min"]))
         )
 
     def last_entry_for_names(self) -> dt.datetime:
@@ -384,15 +466,25 @@ class Runner:
             )
         try:
             self.plans = self.store.load_all()
-        except (OSError, ValueError, TypeError) as e:
+        except OSError as e:  # the folder itself
             self.off["plans"] = "plans unreadable"
             self.page("plans-unreadable", "Options clone: plan files unreadable", pg.exc_name(e), 5)
             return False
+        if self.store.damaged:  # the trades that can be read go on: each still gets its exits
+            self.off["plans"] = "plans unreadable"
+            self.page(
+                "plans-unreadable",
+                "Options clone: plan files unreadable",
+                f"Plan files that cannot be read: {pg.count(len(self.store.damaged))}. Entries are off. Every other trade is managed and closed as usual, but one in such a file is not: see the options clone runbook.",
+                5,
+            )
         self.journaled = self.journal.booked_trades()
+        with contextlib.suppress(Exception):  # `settle` raises none of them again, however the arm goes
+            self.raised |= self.journal.page_keys() or set()
         for p in self.plans:
-            if not p.recorded and book(p, self.journaled, self.write, self.fee):
-                p.recorded = True
-                self.store.save(p)
+            self.note_result_unknown(p)
+            if not p.recorded:
+                self.record(p)
         if self.exits_only:
             self.off["exits-only"] = self.exits_only
         if any(
@@ -428,8 +520,8 @@ class Runner:
     def connect_at_arm(self) -> bool:
         """Read the account from the gateway, resolve the loaded plans by id, and check the clock. False, with
         `off["gateway"]` set and the failure kept for `retry_arm`, when the gateway cannot be reached."""
-        try:
-            self.acct = self.gateway.account()
+        try:  # a later try reads the account in the same poll as `read_account`: the two count as one
+            self.acct = self.ask_account(counts=self.arm_tries < 2)
             self.book.reconcile_plans(self.plans)
             self.observe_skew(force=True)
         except (GatewayError, DataError) as e:
@@ -480,6 +572,9 @@ class Runner:
         except DataError:
             self.transient_off["clock-skew"] = "clock not comparable"
             return
+        except Exception:  # not a fault this read knows: the poll fails, and the clocks stay not compared
+            self.transient_off["clock-skew"] = "clock not comparable"
+            raise
         self.transient_off.pop("clock-skew", None)
 
     def finish_arm(self) -> None:
@@ -814,9 +909,12 @@ class Runner:
 
     # ---- one poll ----------------------------------------------------------------------------
     def read_account(self, now: dt.datetime) -> dict[str, float] | None:
-        """The account from the gateway. None when it cannot be read (the poll then only counts the fault)."""
+        """The account from the gateway, as its position marks. None when it cannot be read (the poll then only counts
+        the fault). A mark whose read time is more than FUTURE_QUOTE_S ahead of the moment the state was answered, on
+        this host's clock, is no mark: the gateway cannot have read the broker after it answered."""
         try:
-            self.acct = self.gateway.account()
+            self.acct = self.ask_account()
+            latest = self.now() + dt.timedelta(seconds=chain.FUTURE_QUOTE_S)
         except GatewayError:
             self.gateway_faults += 1
             self.gateway_down_since = self.gateway_down_since or now
@@ -847,26 +945,50 @@ class Runner:
             self.transient_off.pop("not-armed", None)
         else:
             self.transient_off["not-armed"] = "gateway not armed"
-        return self.acct.marks()
+        read_at = self.acct.marks_read_at()
+        return {sym: px for sym, px in self.acct.marks().items() if sym not in read_at or read_at[sym] <= latest}
 
     def step(self) -> None:
         now = self.now()
+        self.latches.save()  # one the disk did not take when its limit was reached
         self.check_pages()  # a lost critical page turns entries off before anything else is read
         self.retry_arm(now)  # first: it must run while the gateway is still down
         marks = self.read_account(now)
         if marks is None:
             return
-        self.observe_skew()
+        faults: list[
+            Exception
+        ] = []  # what no one expected of a market-data read (`market_read`) or at one trade: no other trade waits for it
+        self.market_read(faults, self.observe_skew)
         if self.journal.failed:
             self.off["journal"] = "journal write failed"  # H4: entries stop until the journal is back; exits go on
+        for p in [p for p in self.plans if p.active]:
+            if self.mark_trade.get(p.symbol) != p.trade_id:  # a new trade never goes by an earlier trade's mark
+                self.mark_seen.pop(p.symbol, None)
+                self.mark_trade[p.symbol] = p.trade_id
+        read_at = self.acct.marks_read_at() if self.acct is not None else {}
         for sym, px in marks.items():
             if self.mark_seen.get(sym, (None, now))[0] != px:
-                self.mark_seen[sym] = (px, now)
-        self.read_halts()
-        self.finalise_premarket(now)
-        bars, tapes, stalled, bars_ok = self.read_tape(now)
-        for p in [p for p in self.plans if p.active]:
-            self.manage(p, now, bars, tapes, stalled, bars_ok)
+                self.mark_seen[sym] = (px, min(now, read_at.get(sym, now)))  # never younger than the broker read
+        self.market_read(faults, self.read_halts)
+        self.market_read(faults, lambda: self.finalise_premarket(now))
+        tape = self.market_read(faults, lambda: self.read_tape(now))
+        bars, tapes, stalled, bars_ok = tape if tape is not None else self.no_tape()
+        failed: set[str] = set()
+        for work in ([p for p in self.plans if p.active], self.plans):  # all are managed first, then all are settled
+            for p in work:
+                try:
+                    if work is self.plans:
+                        self.settle(p)
+                    else:
+                        self.manage(p, now, bars, tapes, stalled, bars_ok)
+                except Exception as e:  # its own and no other trade's; the poll still counts as failed, below
+                    if isinstance(e, OSError):
+                        self.unsaved.add(p.trade_id)
+                    if p.trade_id not in failed:
+                        failed.add(p.trade_id)
+                        faults.append(e)
+                        self.trade_error(p, e)
         day_pnl, week_pnl, from_peak = self.pnl_view()
         latched = self.latches.check(self.day, now, self.lim, day_pnl, week_pnl, from_peak)
         if latched and "latch" not in self.off:
@@ -880,12 +1002,23 @@ class Runner:
                 f"The {pg.word(latched, LATCH_KINDS, 'loss')} loss latch is on; no new entries.",
                 4,
             )
+        if self.latches.unsaved is not None:
+            faults.append(self.latches.unsaved)  # in force all the same, and the poll goes on
         if now >= self.ck.verify_flat and not self.verified:
-            self.verify(now)
+            self.verify(now, may_wait=True)
         if now >= self.ck.critical:
-            held = [p for p in self.plans if p.state in ("open", "exiting")]
+            # not one the account no longer holds: there is nothing to close by hand (`not_flat_page` names it)
+            sure = self.account_sure()
+            held = [
+                p
+                for p in self.plans
+                if (p.state in ("open", "exiting") and not (sure and self.waits(p)))
+                or (p.state == "entering" and self.held_qty(p))  # it filled, and only its record does not say so
+            ]
             if held:
                 self.critical(f"{pg.count(len(held))} position still open at {pg.hhmm(self.ck.critical)}")
+        if faults:
+            raise faults[0]  # the poll failed: the session job journals it, counts it and pages at the third; no entry
         if self.ck.first_entry <= now <= self.ck.last_entry:
             if self.pm_final:
                 self.look_for_entries(now, bars, tapes, stalled, bars_ok)
@@ -898,6 +1031,15 @@ class Runner:
                     "The 04:00 to 09:30 range could not be read. No entries until it is.",
                     4,
                 )
+
+    def market_read[T](self, faults: list[Exception], read: Callable[[], T]) -> T | None:
+        """One of the poll's reads that come before its trades are managed. Its own errors it handles itself; any other is
+        kept in `faults` for the end of the poll, so that no answer of market-data can hold back the forced close."""
+        try:
+            return read()
+        except Exception as e:
+            faults.append(e)
+            return None
 
     def read_halts(self) -> None:
         """The halt state of every name traded or held, once per poll. A name whose state cannot be read is unknown:
@@ -978,7 +1120,7 @@ class Runner:
         (`bars_ok`; a root whose bars it did not vouch for is false, never assumed clean). The deciders treat a root with
         `bars_ok` false exactly as a stalled one: no entry on it, an open position on it exits `stock-feed-stalled`."""
         # An open plan's root is read even when the root is no longer one of today's names, so it is managed as before.
-        roots = sorted(set(self.names) | {"SPY"} | {p.root for p in self.plans if p.active})
+        roots = self.tape_roots()
         bars: dict[str, list[regime.Bar]] = {}
         tapes: dict[str, regime.Tape] = {}
         stalled: set[str] = set()
@@ -987,7 +1129,7 @@ class Runner:
         try:
             rows, quality = self.data.minutes_checked(roots, self.ck.open, now)
         except DataError:
-            return bars, tapes, set(roots), dict.fromkeys(roots, False)
+            return self.no_tape()
         bars_ok = {root: quality.ok.get(root, False) for root in roots}
         self.note_bars_quality(bars_ok, quality)
         b = self.cfg["bars"]
@@ -1012,6 +1154,14 @@ class Runner:
                 tapes[root] = t
         return bars, tapes, stalled, bars_ok
 
+    def tape_roots(self) -> list[str]:
+        return sorted(set(self.names) | {"SPY"} | {p.root for p in self.plans if p.active})
+
+    def no_tape(self) -> tuple[dict[str, list[regime.Bar]], dict[str, regime.Tape], set[str], dict[str, bool]]:
+        """`read_tape` of a poll whose bars could not be read: every root stalled, none vouched for."""
+        roots = self.tape_roots()
+        return {}, {}, set(roots), dict.fromkeys(roots, False)
+
     def note_bars_quality(self, bars_ok: Mapping[str, bool], quality: BarsQuality) -> None:
         """Journal, when it changes, the roots whose bars market-data did not vouch for (their codes) and its notes (codes
         only)."""
@@ -1032,27 +1182,52 @@ class Runner:
         stalled: set[str],
         bars_ok: Mapping[str, bool] | None = None,
     ) -> None:
+        lost: OSError | None = None
         try:
             if p.state == "entering":
-                self.book.sync_entry(p)
-                if p.state == "entering" and now >= self.entry_deadline(p) + dt.timedelta(seconds=30):
-                    if self.book.entry_overrun(p):
-                        self.page(
-                            "entry-overrun",
-                            "Options clone: an entry is still working",
-                            "Past its time to live; entries stay off until it ends.",
+                try:
+                    over = now >= self.entry_deadline(p) + dt.timedelta(seconds=30)
+                    try:
+                        self.book.sync_entry(p)
+                        if p.state == "entering" and over and self.book.entry_overrun(p):
+                            over = False  # its end is known: it still works, and is withdrawn
+                            self.page(
+                                "entry-overrun",
+                                "Options clone: an entry is still working",
+                                "Past its time to live; entries stay off until it ends.",
+                                4,
+                            )
+                    except GatewayError as e:  # a record that cannot be had is no answer either
+                        self.write("manage_fault", trade_id=p.trade_id, error=str(e)[:80])
+                    if p.state == "entering" and over:
+                        self.trade_page(
+                            "entry-unknown",
+                            p,
+                            "Options clone: how an entry ended is not known",
+                            "The order service has no answer about an entry past its time to live. It is not sent again, only read, and no new entry is made until its record shows up. If it filled after all, the trade is taken over and closed like any other once the record can be read; until then its stop at the broker holds it. The plan file names it.",
                             4,
                         )
+                except OSError as e:  # what it found stands, and what follows from it is done once, here
+                    lost = e
                 if p.state == "open":
                     self.on_fill(p)
                 elif p.state in ("cancelled", "rejected"):
                     self.write("entry_unfilled", trade_id=p.trade_id, state=p.state)
+                if lost is not None:
+                    raise lost
                 return
-            failed = self.book.sync_open(p, self.position_protected(p))
+            try:
+                failed = self.book.sync_open(p, self.position_protected(p), self.held_qty(p))
+            except OSError as e:  # a save about the stop or a close it found: the exit rules come first
+                failed, lost = None, e
             if p.state == "closed":
                 self.finish(p)
                 return
             if p.fill is None:
+                return
+            if self.waits(p):
+                if p.exit_ids:  # its own exit may have sold it: that record says so
+                    self.exit(p, p.exit_reason or "retry", now, None)
                 return
             bid, age = self.bid(p, now)
             if bid is not None:
@@ -1065,7 +1240,7 @@ class Runner:
                 ):
                     p.breakeven = True
                     self.write("breakeven", trade_id=p.trade_id)
-                self.store.save(p)
+                lost = self.book.try_save(p) or lost
             if failed:
                 self.raw_fire(
                     f"{KEY_PREFIX}protect-failed-{trade_key(p.trade_id)}",
@@ -1088,6 +1263,114 @@ class Runner:
                 self.exit(p, reason or p.exit_reason or "retry", now, bid)
         except GatewayError as e:
             self.write("manage_fault", trade_id=p.trade_id, error=str(e)[:80])
+            if p.state == "exiting":  # an exit was sent, and whether it filled cannot be read
+                self.exit_stuck(p, now)
+        finally:
+            self.cool_down(p)
+            if p.trade_id in self.book.unreadable:  # after the exit, which goes first
+                self.trade_page(
+                    "record-unreadable",
+                    p,
+                    "Options clone: an order record cannot be read",
+                    "The order service's record of an order of one trade cannot be read. The trade's exits still go out, unless it is the record of an exit already sent, or the account holds none of the contract. The plan file names the trade.",
+                    4,
+                )
+
+            since = self.short_since.get(p.trade_id)
+            stuck = since is not None and self.steady() - since >= EXIT_STUCK_S
+            if stuck and p.active and p.trade_id not in self.paged_exit:
+                self.trade_page(
+                    "short-list",
+                    p,
+                    "Options clone: whether one trade is still held is not known",
+                    "The order service lists fewer contracts than the engine bought, and for some minutes no later read of the broker has said so again. No new exit is sent and nothing is booked until one does. Look at the account; the plan file names the trade.",
+                    4,
+                )
+
+        if lost is not None:  # the exit rules have had their turn: the poll counts as failed, and makes no entry
+            raise lost
+
+    def settle(self, p: OptionPlan) -> None:
+        """What a poll still owes a trade once every trade has been managed. One that closed while its plan could not be
+        saved, or while the journal took no record, gets its record and its exit page, each once; one of an earlier day
+        that has its record gets no page here (`catch_up_pages` decides that). A plan whose last save failed is saved
+        again, and the poll counts as failed while it cannot be. An entry's is not: `sync_entry` saves it before a post,
+        and a plan on disk with a document that was never posted would read, after a restart, as one that may have been."""
+        over = p.state in ("closed", "unresolved") and not p.recorded
+        if over and (p.date == self.session or p.trade_id not in self.journaled):
+            self.finish(p)
+        if p.trade_id in self.unsaved and p.state != "entering":
+            lost = self.book.try_save(p)
+            if lost is not None:
+                raise lost
+
+    def trade_error(self, p: OptionPlan, e: Exception) -> None:
+        """An error that no one expected, at one trade: journaled at every poll that has it, paged once a trade."""
+        self.write("manage_error", trade_id=p.trade_id, error=f"{e.__class__.__name__}: {str(e)[:160]}")
+        try:
+            self.trade_page(
+                "trade-error",
+                p,
+                "Options clone: an error at one trade",
+                "An error that no one expected stopped the engine's work on one trade in this poll, so its exits may not go out. It is tried again at every poll, and the other trades go on. No entry is made in such a poll. The plan file names the trade; see the options clone runbook.",
+                5,
+            )
+        except Exception as lost:  # nor does a pager hold back the next trade
+            self.write("page_error", key="trade-error", error=f"{lost.__class__.__name__}: {str(lost)[:160]}")
+
+    def ask_account(self, counts: bool = True) -> AccountView:
+        """Read the account, and count for each open trade the reads in a row that list fewer contracts than the engine's.
+        Only a broker positions read later than the last one counted is another one: an answer made from the same kept list,
+        or one that gives no time, says nothing new. A read that fails ends the row. `counts`: False for the flat check's own
+        read and for that of a later try of the arm, which come in the same poll as another: such a read may end a row, and
+        is never one of the two."""
+        try:
+            self.acct = acct = self.gateway.account()
+        except Exception:
+            self.short.clear()
+            raise
+        at = acct.positions_read_at
+        for p in self.plans:
+            held = self.held_qty(p)
+            # an entry of an earlier session ends on the same two lists (`sync_entry`)
+            own = (
+                1
+                if p.state == "entering" and p.date != self.session
+                else p.own_qty
+                if p.state in ("open", "exiting")
+                else 0
+            )
+            if held is None or held >= own:
+                self.short.pop(p.trade_id, None)
+                continue
+            seen = self.short.get(p.trade_id, [])
+            if counts and at is not None and (not seen or at > seen[-1]):
+                self.short[p.trade_id] = [*seen, at][-2:]
+        waiting = {t.trade_id for t in self.plans if self.one_short_list(t)}
+        self.short_since = {t: self.short_since.get(t, self.steady()) for t in waiting}
+        return acct
+
+    def one_short_list(self, p: OptionPlan) -> bool:
+        """Whether the account lists fewer contracts than the engine's and no second list, read later, has said so."""
+        held = self.held_qty(p)
+        return p.state in ("open", "exiting") and held is not None and held < p.own_qty and not self.short_twice(p)
+
+    def short_twice(self, p: OptionPlan) -> bool:
+        return len(self.short.get(p.trade_id, [])) == 2
+
+    def held_qty(self, p: OptionPlan) -> int | None:
+        """What the account holds of the plan's contract; None when it was not read."""
+        return None if self.acct is None else sum(x.qty for x in self.acct.positions if x.symbol == p.symbol)
+
+    def waits(self, p: OptionPlan) -> bool:
+        """An open trade that is over by the account's word, and whose record cannot be read whole (`IntentBook.waits`)."""
+        return p.state in ("open", "exiting") and self.book.waits(p, self.held_qty(p))
+
+    def account_sure(self) -> bool:
+        """Whether the reconcile was clean at the flat check, with both its reads of the broker proven recent
+        (`read_proves`), and is clean in the account read last: an order service that is not sure of its account, or that
+        looked at it long ago, may miss a row of it, and a trade that seems over may still be held."""
+        return self.sure and self.acct is not None and self.acct.ok
 
     def position_protected(self, p: OptionPlan) -> bool | None:
         """`protected_at_broker` of the engine's own position in the contract; None when the account was not read or
@@ -1100,9 +1383,10 @@ class Runner:
     def entry_deadline(self, p: OptionPlan) -> dt.datetime:
         h, m = (int(x) for x in p.signal_bar.split(":"))
         ttl = int(self.cfg["order"]["entry_ttl_bars"]) * int(self.cfg["bars"]["minutes"])
-        return dt.datetime.combine(self.day, dt.time(h, m), NEW_YORK) + dt.timedelta(minutes=ttl)
+        return dt.datetime.combine(dt.date.fromisoformat(p.date), dt.time(h, m), NEW_YORK) + dt.timedelta(minutes=ttl)
 
     def on_fill(self, p: OptionPlan) -> None:
+        self.short.pop(p.trade_id, None)  # lists from before the fill say nothing about what it holds now
         slip = None if not p.quoted_ask or p.fill is None else round((p.fill - p.quoted_ask) / p.quoted_ask * 100, 2)
         self.write(
             "filled",
@@ -1124,12 +1408,15 @@ class Runner:
         """The price a seller gets now, and its age in seconds: the live quote's bid when fresh (not older than
         `feeds.quote_max_age_s`, not stamped ahead of the clock: #725), else the lower of the latest quote's bid and the
         gateway's position mark, aged by the newer of the two. The age is what decides `blind` (`feeds.blind_exit_s`), so
-        a quote a few seconds past fresh never closes a trade."""
+        a quote a few seconds past fresh never closes a trade. `now` is the poll's start; a quote made while a slow poll
+        ran is not stamped ahead of the clock: it is as old as it was when this read was asked
+        (`chain.stamped_during`)."""
+        asked = self.now()  # this read's own start: an earlier read of the poll may have been slow
         try:
             raw = self.data.quotes([p.symbol])
         except DataError:
             raw = {}
-        q = next(iter(chain.parse_snapshots(raw)), None)
+        q = next(iter(chain.stamped_during(chain.parse_snapshots(raw), now, asked, self.now())), None)
         age = q.age_s(now) if q is not None else None
         if q is not None and q.bid is not None and age is not None:
             self.quote_ages.append((now, age))
@@ -1197,20 +1484,24 @@ class Runner:
             return
         self.exit_held.discard(p.trade_id)
         ref = bid if bid is not None else self.last_ref.get(p.trade_id) or (self.mark_seen.get(p.symbol) or (None,))[0]
-        held = None
-        if self.acct is not None:
-            held = sum(x.qty for x in self.acct.positions if x.symbol == p.symbol)
         blind = bid is None or reason == "blind"  # no bid, or one older than `feeds.blind_exit_s`: the wider collar
-        done = self.book.exit_now(p, reason, ref, held, self.expiry_day(p.symbol), blind=blind)
-        tries = len(p.exit_ids)
+        try:
+            done = self.book.exit_now(p, reason, ref, self.held_qty(p), self.expiry_day(p.symbol), blind=blind)
+        finally:  # it may have closed the trade and then failed to save it
+            self.cool_down(p)
         if done:
             self.finish(p)
             return
+        self.exit_stuck(p, now)
+
+    def exit_stuck(self, p: OptionPlan, now: dt.datetime) -> None:
+        """The page of an exit that does not end, once a trade: refused, held, or with a record that cannot be read."""
+        tries = len(p.exit_ids)
         waited = (now - dt.datetime.fromisoformat(p.exit_sent_at)).total_seconds() if p.exit_sent_at else 0.0
         unrecorded = len(p.exit_pending_codes)  # re-posts the gateway refused without a record: a configuration fault
         if p.trade_id not in self.paged_exit and (tries >= 3 or waited >= EXIT_STUCK_S or unrecorded >= 3):
             self.paged_exit.add(p.trade_id)
-            self.book.note(p, "exit-failed-paged")
+            self.book.tell(p, "exit-failed-paged")
             title = "Options clone: an exit has not filled"
             self.raw_fire(  # per trade (its id, never the contract): two stuck exits page twice
                 f"{KEY_PREFIX}exit-failed-{trade_key(p.trade_id)}",
@@ -1220,44 +1511,128 @@ class Runner:
             )
             self.write("page", key=f"exit-failed-{p.trade_id}", title=title)
 
-    def finish(self, p: OptionPlan) -> None:
-        if book(p, self.journaled, self.write, self.fee):  # first: the pages below point at this record
-            p.recorded = True
-            self.store.save(p)
-        if p.state == "unresolved":
-            self.page(
-                "lot-taken-by-hand",
-                "Options clone: a lot was sold by hand",
-                "The account holds less of one name than the engine bought. Booked as unresolved; the journal's trade_closed record and its plan file name it.",
-                4,
-            )
-        self.exit_page(p)
-        if p.state == "closed" and (p.pnl(self.fee) or 0.0) < 0 and p.root in self.names:
+    def cool_down(self, p: OptionPlan) -> None:
+        """A loss closes its name to entries for a while (the streak is read from the plans). Set once, when the trade has
+        closed, before anything that can fail: neither a page nor a full disk may leave the name open."""
+        if p.state != "closed" or p.trade_id in self.cooled:
+            return
+        self.cooled.add(p.trade_id)
+        if (p.pnl(self.fee) or 0.0) < 0 and p.root in self.names:
             self.names[p.root].cooldown_until = self.now() + dt.timedelta(
                 minutes=float(self.cfg["day"]["name_cooldown_after_loss_min"])
             )
 
-    def verify(self, now: dt.datetime, ended: bool = False) -> None:
+    def record(self, p: OptionPlan) -> bool:
+        """Put a finished trade on the journal, once; True once it is there. Its plan says so only when the disk took it."""
+        if not book(p, self.journaled, self.write, self.fee):
+            return False
+        p.recorded = True
+        p.recorded = self.book.try_save(p) is None
+        return True
+
+    def finish(self, p: OptionPlan) -> None:
+        """The record of a trade that is over and its pages, each once: `settle` comes back until the record is saved."""
+        self.record(p)  # first: the pages below point at it
+        self.note_result_unknown(p)
+        if p.state == "unresolved" and p.trade_id not in self.paged_by_hand:
+            self.paged_by_hand.add(p.trade_id)
+            self.page(
+                "lot-taken-by-hand",
+                "Options clone: a sale by an exit this engine has no record of",
+                "The order service holds less of one name than the engine bought, and no order the engine knows of sold it. Booked as unresolved, without a price: the day's result is not known, so entries are off for the rest of the day. The journal's trade_closed record and its plan file name it.",
+                5,
+            )
+        self.exit_page(p)
+
+    def note_result_unknown(self, p: OptionPlan) -> None:
+        """No new entry on the day a lot was found sold by an exit that no record of the engine's knows: a loss in it would be
+        missing from every limit. Read from the plan, so a restart on that day says the same."""
+        if p.state == "unresolved" and self.taken_today(p):
+            self.off["result-unknown"] = "a trade's result is not known"
+
+    def taken_today(self, p: OptionPlan) -> bool:
+        return any(
+            n[1] == "lot-taken-by-hand" and dt.datetime.fromisoformat(n[0]).astimezone(NEW_YORK).date() == self.day
+            for n in p.notes
+        )
+
+    def read_proves(self, read_at: dt.datetime | None, answered: dt.datetime, now: dt.datetime) -> bool | None:
+        """Whether a broker read of `read_at` can prove the account flat in an answer of `answered` (both on the gateway's
+        clock; `now` is the same moment on this one). True: at most POSITIONS_READ_MAX_S old and not from before the
+        engine's last exit was sent, or sent again. False: older than either, so a later answer may do. None: no time is given, or one
+        later than the answer. Only the age crosses to this clock, so a difference between the two never makes a read
+        look later than the exit."""
+        if read_at is None or read_at > answered:
+            return None
+        age = answered - read_at
+        # the plans hold both times, so also after a restart
+        sent = [dt.datetime.fromisoformat(t) for p in self.plans for t in (p.exit_sent_at, p.exit_posted_at) if t]
+        return age <= dt.timedelta(seconds=POSITIONS_READ_MAX_S) and all(now - age >= t for t in sent)
+
+    def flat_wait_left(self, now: dt.datetime) -> dt.timedelta:
+        """How much longer the flat check may ask again. The wait begins once a session: its first moment is journaled,
+        so a restart goes on with the same one: only then is the wall clock read, once, and never for more than the whole
+        wait. All else is measured on `steady`."""
+        if self.flat_wait_ends is None:
+            began = self.journal.first_at("verify_flat_wait", self.day, NEW_YORK)
+            left = FLAT_WAIT if began is None else min(began + FLAT_WAIT - now, FLAT_WAIT)
+            self.flat_wait_ends = self.steady() + left.total_seconds()
+            if began is None:
+                self.write("verify_flat_wait")
+        return dt.timedelta(seconds=self.flat_wait_ends - self.steady())
+
+    def verify(self, now: dt.datetime, ended: bool = False, may_wait: bool = False) -> None:
         """The flat check (#717): the account's own word, from the gateway's reconcile answer, never the plans alone. A
         plan that could not be loaded, or a fill no plan saw, must never read as flat; an account that cannot be read is
-        not flat. On an expiry day anything still held is sent as a do-not-exercise flatten (H8).
+        not flat, and neither is one whose broker positions read or reconcile verdict is old, undated or from before the
+        last exit (`read_proves`). The page goes out first. Then, on an expiry day, each trade still held is sent as a
+        do-not-exercise flatten (H8). The first error of all these is raised at the end.
 
         `ended`: the session job's check after its loop, for a session that ended before a poll ran this one. It only
-        reads, writes its line and pages: no intent goes out once the loop that would follow it is over."""
+        reads, writes its line and pages: no intent goes out once the loop that would follow it is over.
+
+        `may_wait`: when the age of the positions read or of the verdict (or one from before the last exit) is all between the
+        account and flat, decide nothing yet, for at most FLAT_WAIT: `flat` stays None and the caller asks again. One slow
+        broker read is then no page. Everything else decides at once."""
         self.verified = True
         own = {p.symbol for p in self.plans if p.state in ("open", "exiting", "entering")}
         held = own & self.account_holds
         account: set[str] | None
         clean: bool | None = None
+        proofs: list[bool | None] = [None, None]  # of the positions read and of the reconcile verdict
+        errors: list[Exception] = []
         try:
-            self.acct = self.gateway.account()
+            asked = self.now()
+            self.acct = self.ask_account(counts=False)
+            proofs[0] = self.read_proves(self.acct.positions_read_at, self.acct.as_of, asked)
             account = self.acct.held() | set(self.acct.unknown_positions)
-            clean = self.gateway.reconcile().clean  # the gateway's own reconcile verdict against the broker (#717)
+            verdict = self.gateway.reconcile()  # the gateway's own reconcile verdict against the broker (#717)
+            clean = verdict.clean
+            # That answer does not say when it was given: it was the state's own time plus, at most, what passed here since.
+            since = max(self.now() - asked, dt.timedelta(0))
+            proofs[1] = self.read_proves(verdict.as_of, self.acct.as_of + since, asked + since)
         except GatewayError:
             account = None  # unread is unknown, never "flat"
+        except Exception as e:  # nor is an answer that breaks the read: not flat, and its page goes out in this poll
+            if ended:
+                raise  # the session job pages that the check itself failed
+            account = None
+            errors.append(e)
+        self.sure = account is not None and clean is True and all(proofs)
         unplanned = sorted(account - own) if account is not None else []
-        flat = not own and account is not None and not unplanned and clean is True
+        # entries past their time of which this read lists nothing: how they ended is not known, and there is no lot
+        lost = {p.symbol for p in self.plans if p.state == "entering" and now >= self.entry_deadline(p)}
+        lost -= {p.symbol for p in self.plans if p.state in ("open", "exiting")} | (account or set())
+        looks_flat = own <= lost and account is not None and not unplanned and clean is True
+        proven = all(proofs)
+        only_old = looks_flat and not proven and None not in proofs
+        if may_wait and only_old and self.flat_wait_left(now) > dt.timedelta(0):
+            self.verified = False
+            return
+        flat = looks_flat and proven and not own
         self.flat = flat
+        if not self.sure:
+            lost = set()  # nothing shows that there is no lot
         self.write(
             "verify_flat",
             flat=flat,
@@ -1266,18 +1641,77 @@ class Runner:
             unplanned=len(unplanned),
             account_read=account is not None,
             reconcile_clean=clean,
+            positions_read_proven=proofs[0] is True,
+            reconcile_read_proven=proofs[1] is True,
         )
+        try:
+            # first: no flatten's error may take it away
+            self.not_flat_page(now, len(own - lost), len(unplanned), looks_flat and proven, ended)
+            if lost:
+                self.entry_lost_page(len(lost))
+        except Exception as e:
+            errors.append(e)
         for p in self.plans:
             if not ended and p.state in ("open", "exiting") and self.expiry_day(p.symbol):
-                self.exit(p, "flatten", now, self.last_bid.get(p.trade_id))  # a do-not-exercise flatten intent (H8)
+                try:
+                    self.exit(p, "flatten", now, self.last_bid.get(p.trade_id))  # a do-not-exercise flatten (H8)
+                except Exception as e:  # the next trade still gets its own
+                    errors.append(e)
+        if errors:
+            raise errors[0]  # the caller journals it, as any error of the poll
+
+    def entry_lost_page(self, n: int) -> None:
+        """In place of the flat check's page, and it does not ring: there is nothing to close."""
+        self.page(
+            "entry-outcome",
+            "Options clone: entry outcome unknown",
+            f"Entries without an answer from the order service: {pg.count(n)}. The account was just read and holds nothing from them. Nothing is to be done now; no new entry is made until the record shows up.",
+            3,
+        )
+
+    def not_flat_page(self, now: dt.datetime, own: int, unplanned: int, flat: bool, ended: bool) -> None:
+        """The flat check's page: `own` trades of the engine still open, or an account not shown to be flat."""
         if own:
             then = "the session has ended, see the options clone runbook" if ended else "retrying"
-            self.page("not-flat", "Options clone: not flat", f"{pg.count(len(own))} open at {pg.hhmm(now)}; {then}.", 5)
+            gone = self.not_booked()
+            what = (
+                "The account no longer holds"
+                if self.account_sure()
+                else "The account is not shown to be right and does not list"
+            )
+            named = (
+                f" {what} {pg.count(len(gone))} of them, with an order record that cannot be read; the first is trade {pg.count(trade_number(gone[0]))} of {pg.day(gone[0].date)}."
+                if gone
+                else ""
+            )
+            self.page(
+                "not-flat", "Options clone: not flat", f"{pg.count(own)} open at {pg.hhmm(now)}; {then}.{named}", 5
+            )
         elif not flat:
             self.page(
                 "not-flat-unplanned",
                 "Options clone: not flat, positions no plan holds",
-                f"Positions in the account at {pg.hhmm(now)} that no loaded plan holds: {pg.count(len(unplanned))}, or the account could not be read. See the options clone runbook.",
+                f"Positions in the account at {pg.hhmm(now)} that no loaded plan holds: {pg.count(unplanned)}, or the account could not be read, or was last read from the broker too long ago. See the options clone runbook.",
+                5,
+            )
+
+    def not_booked(self) -> list[OptionPlan]:
+        """The trades that wait for a record (`waits`)."""
+        return [p for p in self.plans if self.waits(p)]
+
+    def not_booked_page(self) -> None:
+        """At the session's end: a trade that is over and could not be booked is never silently no loss."""
+        what = (
+            "The account no longer holds"
+            if self.account_sure()
+            else "The account is not shown to be right and does not list"
+        )
+        for p in self.not_booked():
+            self.trade_page(
+                "not-booked",
+                p,
+                "Options clone: a trade has ended and is not booked",
+                f"{what} trade {pg.count(trade_number(p))} of {pg.day(p.date)}, and an order record of it cannot be read. It stays open in the books, and no entry is made, until it can. Its result is not known; the day's figure counts its stop. See the options clone runbook.",
                 5,
             )
 
@@ -1319,11 +1753,7 @@ class Runner:
         dcfg = self.cfg["day"]
         if streak >= int(dcfg["done_after_losses"]):
             self.off.setdefault("losses", f"{streak} losses in a row")
-        paused = (
-            streak >= int(dcfg["loss_pause_after"])
-            and last_loss is not None
-            and now < last_loss + dt.timedelta(minutes=float(dcfg["loss_pause_min"]))
-        )
+        paused = self.loss_paused(streak, last_loss, now)
         late = now.astimezone(NEW_YORK).strftime("%H:%M") >= str(self.cfg["contract"]["late_from"])
         self.entries(now, bars, tapes, stalled, streak, last_loss, paused, late, bars_ok)
 
@@ -1408,8 +1838,11 @@ class Runner:
             _, sigs = decide.find_signals(two, tape, nm.marks, self.cfg)
             quotes: list[chain.Quote] | None = None
             if tape is not None and sigs:
+                asked = self.now()  # this name's own read: the read of a name before it may have been slow
                 try:
-                    quotes = chain.with_model(chain.parse_snapshots(self.data.chain(root, expiry)), tape.close, now)
+                    raw = self.data.chain(root, expiry)
+                    read = chain.stamped_during(chain.parse_snapshots(raw), now, asked, self.now())  # as in `bid`
+                    quotes = chain.with_model(read, tape.close, now)
                 except DataError:
                     quotes = None
             dec = decide.decide_bar(
@@ -1454,11 +1887,12 @@ class Runner:
         q = choice.quote
         assert q is not None and q.ask is not None and tape is not None
         try:  # market-data's `usable` on the contract's own quote is the only "may enter" word (halt state included)
-            usable = self.data.usable(q.contract.symbol)
+            look = self.data.last_look(q.contract.symbol)
         except DataError:
-            usable = False
-        if not usable:
+            look = None
+        if look is None or not look.usable:
             out.one.update({"reason": "quote-not-usable", "failed": ["contract"], "why": {}})
+            out.one["contract_miss"] = look_miss(look, max(now, self.now()))  # logged: its codes, age and halt
             rec["action"] = "entry-refused"
             return
         age = q.age_s(now)
@@ -1490,6 +1924,20 @@ class Runner:
             self.book.enter(p, self.entry_deadline(p), now)
         finally:
             self.sending = ""
+        late = self.book.refused is not None and self.book.refused["code"] == DEADLINE_PASSED
+        if late:
+            self.write("entry_not_sent", trade_id=p.trade_id, code=DEADLINE_PASSED)
+        else:
+            self.write_entry_sent(p, q.bid, age)
+        if p.state == "rejected" and self.book.refused is not None:  # the guard or the gateway said no
+            why = dict(self.book.refused)
+            by, code = why.pop("by"), why.pop("code")
+            out.one.update({"reason": code if by == "gateway" else f"guard-{code}", "failed": [by], "why": why})
+            rec["action"] = "entry-refused"
+        if p.state == "open":
+            self.on_fill(p)
+
+    def write_entry_sent(self, p: OptionPlan, bid: float | None, age: float | None) -> None:
         self.write(
             "entry_sent",
             trade_id=p.trade_id,
@@ -1500,18 +1948,11 @@ class Runner:
             limit=p.limit,
             stop=p.stop_price,
             quoted_ask=p.quoted_ask,
-            quoted_bid=q.bid,
+            quoted_bid=bid,
             quote_age_s=age,
             state=p.state,
             intent=p.entry_id,
         )
-        if p.state == "rejected" and self.book.refused is not None:  # the guard or the gateway said no
-            why = dict(self.book.refused)
-            by, code = why.pop("by"), why.pop("code")
-            out.one.update({"reason": code if by == "gateway" else f"guard-{code}", "failed": [by], "why": why})
-            rec["action"] = "entry-refused"
-        if p.state == "open":
-            self.on_fill(p)
 
     # ---- the session -------------------------------------------------------------------------
     def done(self) -> bool:

@@ -25,7 +25,7 @@ from quantdesk_options_clone.clone_names import read_desk
 from quantdesk_options_clone.halt import HaltState
 from quantdesk_options_clone.journal import Journal
 from quantdesk_options_clone.limits import Limits
-from quantdesk_options_clone.marketdata import BarsQuality, DataError
+from quantdesk_options_clone.marketdata import BarsQuality, DataError, LastLook
 from quantdesk_options_clone.regime import NEW_YORK
 from quantdesk_options_clone.runner import Name, Runner
 from quantdesk_options_clone.setups import Mark
@@ -184,6 +184,9 @@ class Market:
 
     def usable(self, occ):
         return True
+
+    def last_look(self, occ):
+        return LastLook(True)
 
     def calendar(self):
         return self.cal, self.now
@@ -386,6 +389,7 @@ class PaperGateway:
         ]
         return {
             "as_of": self.m.now.isoformat(),
+            "positions_read_at": self.m.now.isoformat(),
             "engine": "options_clone",
             "armed": self.armed,
             "kill_state": self.kill_state,
@@ -415,7 +419,7 @@ class PaperGateway:
         if self.account_fn is not None:
             self.account_fn()
         b = self.reconcile_body()
-        return it.Reconcile(b["clean"], tuple(b["codes"]))
+        return it.Reconcile(b["clean"], tuple(b["codes"]), dt.datetime.fromisoformat(b["as_of"]))
 
     def heartbeat(self):
         return True
@@ -466,6 +470,7 @@ class World:
             Journal(self.jpath, now=lambda: m.now),
             self.state,
             desk=kw.pop("desk", DESK),
+            steady=lambda: m.now.timestamp(),
             **kw,
         )
         if scripted_names:

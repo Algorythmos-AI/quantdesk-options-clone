@@ -8,8 +8,10 @@ fallback, no guess). The shapes of the answers are in docs/market-data-contract.
   GET /bars?symbols=&timeframe=&start=&end=&adjustment=&page_token=   {"bars": {SYM: [{t,o,h,l,c,v,vw?}]},
       "quality": {"ok", "codes", "symbols": {SYM: {"ok", "codes"}}}, "notes": [CODE], "next_page_token"}
   GET /quote/{symbol}                                                  {"symbol", "bp", "ap", "t"}
-  GET /option/quote/{occ}                                              {"snapshots": {OCC: <snapshot>}}
-  GET /option/chain/{root}?expiry=YYYY-MM-DD                           {"snapshots": {OCC: <snapshot>}, "next_page_token"}
+  GET /option/quote/{occ}                                              {"snapshots": {OCC: <snapshot>}, "usable", "t",
+      "quality": {"ok", "codes"}, "halt": {"state", "market_wide": {"halted"}}}
+  GET /option/chain/{root}?expiry=YYYY-MM-DD                           {"snapshots": {OCC: <snapshot>},
+      "quality_failures": {OCC: [CODE]}, "next_page_token"}
   GET /option/contracts/{root}?expiry=&last=                           {"open_interest": {OCC: n}}
   GET /halt/{symbol}                                                   {"symbol", "halted", "halted_at", "resumed_at"}
   GET /calendar                                                        {"as_of", "broker_time", "start", "end", "days": [...]}
@@ -29,6 +31,7 @@ import httpx
 from quantdesk_core.clock import ET, Calendar
 
 from quantdesk_options_clone import netcompat
+from quantdesk_options_clone.chain import quality_codes
 from quantdesk_options_clone.halt import HaltState
 
 ALLOWED_FEEDS: Final = ("sip", "opra")
@@ -99,6 +102,42 @@ def bars_quality(pages: Sequence[Any], symbols: Sequence[str]) -> BarsQuality:
     )
 
 
+@dataclass(frozen=True)
+class LastLook:
+    """market-data's answer on one contract's own quote, read once just before an entry. `usable` is the only word the
+    entry reads. The rest is what the same answer says of that quote, kept for the decision log and never weighed:
+    its quality codes (`chain.quality_codes`), the quote's own time, and whether the name is halted: False only when
+    the answer says it is trading and no market-wide halt is on, True when it says anything else, None when it does
+    not say."""
+
+    usable: bool
+    codes: tuple[str, ...] | None = None
+    quoted_at: dt.datetime | None = None
+    halted: bool | None = None
+
+
+def _halted(halt: Any) -> bool | None:
+    if not isinstance(halt, dict) or not isinstance(halt.get("state"), str):
+        return None
+    wide = halt.get("market_wide")
+    wide_halted = wide.get("halted") if isinstance(wide, dict) else None
+    if halt["state"] != "trading" or wide_halted is True:
+        return True
+    return False if wide_halted is False else None
+
+
+def look_miss(look: LastLook | None, now: dt.datetime) -> dict[str, Any]:
+    """The decision log's `contract_miss` of an entry the last look refused (`look` is None when market-data could not
+    be read): the codes as received, the quote's age at `now` on this clock, the halt as its own field. Logging only."""
+    age = None if look is None or look.quoted_at is None else (now - look.quoted_at).total_seconds()
+    return {
+        "reason": "quote-not-usable",
+        "codes": None if look is None or look.codes is None else list(look.codes),
+        "age_s": age,
+        "halted": None if look is None else look.halted,
+    }
+
+
 class MarketData(Protocol):
     def minutes(
         self, symbols: Sequence[str], start: dt.datetime, end: dt.datetime
@@ -117,6 +156,7 @@ class MarketData(Protocol):
     def contracts(self, root: str, expiry: dt.date, last: dt.date | None = None) -> dict[str, float]: ...
     def halt(self, symbol: str) -> HaltState: ...
     def usable(self, occ: str) -> bool: ...
+    def last_look(self, occ: str) -> LastLook: ...
     def calendar(self) -> tuple[Calendar, dt.datetime]: ...
 
 
@@ -167,7 +207,7 @@ class HttpMarketData:
             raise FeedRefused("feed-not-allowed")
         try:
             return r.json()
-        except ValueError as e:
+        except (ValueError, RecursionError) as e:  # RecursionError: nested too deeply to decode
             raise DataError("answer is not JSON") from e
 
     def _once(self, path: str, params: Mapping[str, str] | None) -> httpx.Response | None:
@@ -176,25 +216,27 @@ class HttpMarketData:
         except httpx.HTTPError:
             return None
 
-    def _paged(self, path: str, params: dict[str, str], key: str, pages: list[Any] | None = None) -> Any:
-        out: Any = None
+    def _paged(
+        self, path: str, params: dict[str, str], key: str, pages: list[Any] | None = None
+    ) -> dict[str, list[Any]]:
+        """The lists under `key`, by symbol, of every page. Anything else there is a DataError: a symbol's rows that are no
+        list, or rows without their symbols. An absent, null or empty `key` holds nothing."""
+        out: dict[str, list[Any]] = {}
         for _ in range(MAX_PAGES):
             got = self._get(path, params)
             if pages is not None:
                 pages.append(got)
             part = got.get(key) if isinstance(got, dict) else None
             if isinstance(part, dict):
-                out = out or {}
                 for k, v in part.items():
-                    if isinstance(v, list):
-                        out.setdefault(k, []).extend(v)
-                    else:
-                        out[k] = v
-            elif isinstance(part, list):
-                out = (out or []) + part
+                    if not isinstance(v, list):
+                        raise DataError(f"{key} answer unreadable")
+                    out.setdefault(k, []).extend(v)
+            elif part:
+                raise DataError(f"{key} answer unreadable")
             token = got.get("next_page_token") if isinstance(got, dict) else None
             if not token:
-                return out if out is not None else {}
+                return out
             params = {**params, "page_token": str(token)}
         raise DataError("too-many-pages")
 
@@ -205,7 +247,7 @@ class HttpMarketData:
         if adj:
             p["adjustment"] = adj
         pages: list[Any] = []
-        rows = dict(self._paged("/bars", p, "bars", pages))
+        rows = self._paged("/bars", p, "bars", pages)
         return rows, bars_quality(pages, symbols)
 
     def _bars(
@@ -232,9 +274,11 @@ class HttpMarketData:
         return self._bars_checked(symbols, "1Day", start, end, "split")
 
     def chain(self, root: str, expiry: dt.date) -> dict[str, Any]:
-        """The chain's snapshots, each marked `usable` unless market-data's quote checks failed it (`quality_failures`).
+        """The chain's snapshots, each marked `usable` unless market-data's quote checks failed it (`quality_failures`),
+        with the codes it failed it for as received under `quality_codes` (an empty list when it named none for the
+        contract, null when the answer holds no `quality_failures` object; for the decision log only, the flag decides).
         Not the entry flag: the contract's own `/option/quote` says `usable` (halt state included) and is read again just
-        before an entry (`usable`)."""
+        before an entry (`last_look`)."""
         out: dict[str, Any] = {}
         params: dict[str, str] = {"expiry": expiry.isoformat()}
         for _ in range(MAX_PAGES):
@@ -244,6 +288,7 @@ class HttpMarketData:
             for occ, snap in (snaps if isinstance(snaps, dict) else {}).items():
                 if isinstance(snap, dict):
                     out[occ] = {**snap, "usable": not (isinstance(failed, dict) and failed.get(occ))}
+                    out[occ]["quality_codes"] = failed.get(occ, []) if isinstance(failed, dict) else None
             token = got.get("next_page_token") if isinstance(got, dict) else None
             if not token:
                 return out
@@ -252,8 +297,26 @@ class HttpMarketData:
 
     def usable(self, occ: str) -> bool:
         """market-data's `usable` on one option quote: true only for a fit quote on a name that is trading."""
+        return self.last_look(occ).usable
+
+    def last_look(self, occ: str) -> LastLook:
+        """One read of the contract's own quote: `usable` (only the word true counts), and what the same answer says of
+        that quote for the decision log. A field that cannot be read is None, never a guess, and never an error: the
+        word alone decides."""
         got = self._get(f"/option/quote/{occ}")
-        return isinstance(got, dict) and got.get("usable") is True
+        if not isinstance(got, dict):
+            return LastLook(False)
+        quality = got.get("quality")
+        try:
+            quoted_at = _when(got.get("t"))
+        except DataError:
+            quoted_at = None
+        return LastLook(
+            got.get("usable") is True,
+            quality_codes(quality.get("codes") if isinstance(quality, dict) else None),
+            quoted_at,
+            _halted(got.get("halt")),
+        )
 
     def quotes(self, symbols: Sequence[str]) -> dict[str, Any]:
         out: dict[str, Any] = {}
@@ -296,14 +359,15 @@ class HttpMarketData:
             cal = Calendar(
                 got["days"], dt.date.fromisoformat(str(got["start"])), dt.date.fromisoformat(str(got["end"]))
             )
-            broker_time = _when(got["broker_time"])
-        except (KeyError, TypeError, ValueError) as e:
+            at = _when(got["broker_time"])
+            broker_time = at.astimezone(ET) if at is not None else None
+        except (KeyError, TypeError, ValueError, OverflowError) as e:  # OverflowError: no such time in New York
             raise DataError("calendar answer unreadable") from e
         except Exception as e:  # CalendarError and ClockError are fail-closed errors of core: one cause for the caller
             raise DataError("calendar refused") from e
         if broker_time is None:
             raise DataError("calendar has no broker time")
-        return cal, broker_time.astimezone(ET)
+        return cal, broker_time
 
 
 # ---------------------------------------------------------------- the pipeline jobs' view

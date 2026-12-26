@@ -50,7 +50,7 @@ class HttpApi:
             if r.status_code != 200:
                 return None
             return r.json()
-        except (httpx.HTTPError, ValueError):
+        except (httpx.HTTPError, ValueError, RecursionError):  # RecursionError: nested too deeply to decode
             return None
 
     def focus(self) -> tuple[Mapping[str, Any] | None, str | None]:

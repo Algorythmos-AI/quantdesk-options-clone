@@ -6,6 +6,7 @@ from __future__ import annotations
 import contextlib
 import datetime as dt
 import json
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -51,6 +52,10 @@ class Journal:
 
     def has_event(self, event: str, day: dt.date, tz: dt.tzinfo) -> bool:
         """True when a record of `event` was written on `day` (the record's time read in `tz`)."""
+        return self.first_at(event, day, tz) is not None
+
+    def first_at(self, event: str, day: dt.date, tz: dt.tzinfo) -> dt.datetime | None:
+        """When the first record of `event` on `day` was written (its time read in `tz`), or None."""
         try:
             with self.path.open() as fh:
                 for line in fh:
@@ -65,10 +70,10 @@ class Journal:
                     except ValueError:
                         continue
                     if at.tzinfo is not None and at.astimezone(tz).date() == day:
-                        return True
+                        return at.astimezone(tz)
         except FileNotFoundError:
             pass
-        return False
+        return None
 
     def page_keys(self) -> set[str] | None:
         """The keys of every `page` record: the pages this engine raised. None when the journal cannot be read, so a
@@ -87,7 +92,8 @@ class Journal:
             return None
         return out
 
-    def booked_trades(self) -> set[str]:
+    def booked_trades(self, day: dt.date | None = None, tz: dt.tzinfo | None = None) -> set[str]:
+        """The trades with a `trade_closed` record; with `day`, one written on that day (its time read in `tz`)."""
         out: set[str] = set()
         try:
             with self.path.open() as fh:
@@ -97,10 +103,20 @@ class Journal:
                     except ValueError:
                         continue
                     if r.get("event") == "trade_closed" and r.get("trade_id"):
+                        if day is not None and not _written_on(r, day, tz):
+                            continue
                         out.add(str(r["trade_id"]))
         except FileNotFoundError:
             pass
         return out
+
+
+def _written_on(r: Mapping[str, Any], day: dt.date, tz: dt.tzinfo | None) -> bool:
+    try:
+        at = dt.datetime.fromisoformat(str(r.get("ts")))
+    except ValueError:
+        return False
+    return at.tzinfo is not None and at.astimezone(tz).date() == day
 
 
 def _plain(x: Any) -> Any:

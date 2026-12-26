@@ -34,9 +34,9 @@ class Bar:
 def _when(t: Any) -> dt.datetime | None:
     try:
         at = dt.datetime.fromisoformat(str(t).replace("Z", "+00:00"))
-    except ValueError:
+        return at.astimezone(NEW_YORK) if at.tzinfo is not None else None
+    except (ValueError, OverflowError):  # OverflowError: a time that leaves the calendar in New York
         return None
-    return at.astimezone(NEW_YORK) if at.tzinfo is not None else None
 
 
 def _num(v: Any) -> float | None:
@@ -44,7 +44,7 @@ def _num(v: Any) -> float | None:
         return None
     try:
         f = float(v)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):  # OverflowError: a whole number too large for a float
         return None
     return f if math.isfinite(f) else None
 
