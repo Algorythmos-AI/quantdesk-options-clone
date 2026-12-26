@@ -8,19 +8,36 @@ stream tells the service. The broker's positions still list the lot for 2, 5 or 
 too. `bot_no_price`: the sell is told as filled without its price for as long as the positions are late. `by_hand`: at that instant the forced close that the bot would make, with an id of its own, is
 posted by the test. `bot_restarts`: the bot's process ends at 10:28:56 and the next one is up three seconds later, so its
 first poll of 10:29 knows the exit from its disk alone. `service_restarts`: the service ends at 10:28:56 for 20 s, the sell
-fills while nobody listens, and the next process takes the lease about 100 s later. The broker is lax (it takes a sell with nothing held) or strict (it refuses one)."""
+fills while nobody listens, and the next process takes the lease about 100 s later.
+
+`ends_in_post`: the bot's process ends inside its exit's post. The service has taken the exit and the bot never sees the
+answer. What the dying process still wrote is taken back, so the next one finds the disk of that instant. The sell fills
+while the bot is down, and the next process starts, and polls, after the flatten time and before the service's next poll.
+`ends_in_post_try_lost`: the first request of its first read of the exit's record gets no answer (the connection is cut,
+no time passes) and the client's own second try does. `ends_in_post_read_lost`: all three tries of that first read get
+none, and the read of its next poll does.
+
+The broker is lax (it takes a sell with nothing held) or strict (it refuses one)."""
 
 from __future__ import annotations
 
 import dataclasses
 import datetime as dt
+import json
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 
 from quantdesk_options_clone import intents as it
 from tests.night.test_fill_faults import OCC, FillNight, Prop, _show
+
+IN_POST = {"ends_in_post": 0, "ends_in_post_try_lost": 1, "ends_in_post_read_lost": 3}  # requests without an answer
+
+
+class BotEnded(BaseException):
+    """The bot's process ended here. Not an `Exception`: no handler in it may survive its own end."""
 
 
 class CloseNight(FillNight):
@@ -34,6 +51,37 @@ class CloseNight(FillNight):
         self.sold_at: dt.datetime | None = None
         self.hand: tuple[str, tuple[str, ...], Any] | None = None  # the answer to the close posted by hand
         self.rows_late = 0
+        self.unanswered = IN_POST.get(who, 0)
+        self.polling = False  # the service polls in this instant
+        self.taken: int | None = None  # the service's answer to the exit's post that the bot never saw
+        self._files: dict[Path, bytes] = {}  # the bot's disk at the instant its process ended
+        self.disk: list[dict[str, Any]] = []  # the plans on disk as the next process finds them
+        self.first_poll: dict[str, Any] = {}  # of the next process
+        self.exit_calls: list[tuple[str, str]] = []  # when and why the next process went to its one way out
+        self.polls_at_fill = 0
+        through = self.wire.handle_request
+
+        def wire(request: httpx.Request) -> httpx.Response:
+            path = request.url.path
+            if (
+                self.bot_up is not None
+                and self.unanswered
+                and self.disk
+                and path.endswith(self.disk[0]["exit_ids"][-1])
+            ):
+                self.unanswered -= 1
+                self.api_log.append((self.clock(), request.method, path, 0))
+                raise httpx.ReadError("connection reset", request=request)
+            answer = through(request)
+            if who in IN_POST and self.taken is None and request.method == "POST" and path.endswith("/intents"):
+                if json.loads(request.read())["kind"] == "exit":
+                    self.taken = answer.status_code
+                    self.posts.append((self._t(self.clock()), "exit", "taken, the answer lost", None))
+                    self._files = {f: f.read_bytes() for f in (self.tmp / "bot").rglob("*") if f.is_file()}
+                    raise BotEnded
+            return answer
+
+        self.wire.handle_request = wire  # type: ignore[method-assign]
         steps = [(self.at("10:27", 30), 1.80), (self.at("10:28", 50), 1.38)]
         self.script.bid_paths[OCC] = self._bid(steps)
         self.rig.sender.confirm_polls = 20  # as in production; the rig gives up after 4
@@ -86,15 +134,91 @@ class CloseNight(FillNight):
             self.polls_with_the_sell += 1
         return failed
 
-    def bot_step(self) -> None:
+    def _sell_fills(self) -> bool:
         works = [x for x in self._sells() if self.x.statuses.can_fill(x.status)]
-        if self.sold_at is None and works and self.clock() >= self.at("10:29"):
-            self.row = next(p for p in self.b.positions() if p.symbol == OCC)
-            self.sold_at = self.clock()
-            self.b.fill(works[0].id, str(works[0].limit), None)  # the stream's event goes to the service at once
-            if self.who == "by_hand":
-                self._post_by_hand()
-        super().bot_step()
+        if self.sold_at is not None or not works or self.clock() < self.at("10:29"):
+            return False
+        self.row = next(p for p in self.b.positions() if p.symbol == OCC)
+        self.sold_at, self.polls_at_fill = self.clock(), self.seen.gateway_polls
+        self.b.fill(works[0].id, str(works[0].limit), None)  # the stream's event goes to the service at once
+        return True
+
+    def instant(self, poll: bool) -> Exception | None:
+        self.polling = poll
+        return super().instant(poll)
+
+    def bot_starts(self) -> None:
+        again = self._bot_until is not None and self.clock() >= self._bot_until
+        if again and self.who in IN_POST:
+            if self.polling:  # not in an instant in which the service polls before the bot does
+                return
+            self._sell_fills()  # the bot is still down
+        if again:
+            self.disk = [json.loads(f.read_text()) for f in sorted((self.tmp / "bot" / "state").rglob("plan_*.json"))]
+        super().bot_starts()
+        if again and self.r is not None:
+            leave = self.r.exit
+
+            def told(p: Any, reason: str, *a: Any) -> None:
+                self.exit_calls.append((self._t(self.clock()), reason))
+                leave(p, reason, *a)
+
+            self.r.exit = told  # type: ignore[method-assign]
+
+    def bot_step(self) -> None:
+        if self.who not in IN_POST and self._sell_fills() and self.who == "by_hand":
+            self._post_by_hand()
+        if self.bot_up is not None and not self.first_poll:
+            assert self.r is not None
+            (p,) = self.r.plans
+            self.first_poll = {
+                "at": self.clock(),
+                "flatten_due": self.r.flatten_for(p),
+                "state": p.state,
+                "service_polls_since_the_fill": self.seen.gateway_polls - self.polls_at_fill,
+            }
+        try:
+            super().bot_step()
+        except BotEnded:
+            for f in [f for f in (self.tmp / "bot").rglob("*") if f.is_file() and f not in self._files]:
+                f.unlink()
+            for f, was in self._files.items():
+                f.write_bytes(was)
+            self.bot_died = self.clock()
+            self._bot_until = max(self.clock(), self.at("10:29"))
+            self.r = self.next_step = self.next_beat = None
+
+    def restarted_in_the_gap(self) -> None:
+        """The ground of a night in which the bot restarts: it was down between its exit's post and its first read of the
+        exit's record, and at its first poll a forced close was due while the service had not polled since the fill."""
+        assert self.bot_died is not None and self.bot_up is not None and self.sold_at is not None
+        (plan,) = self.disk
+        (exit_id,) = plan["exit_ids"]  # its id and its document were on disk before the post
+        reads = [
+            (at, status) for at, method, path, status in self.api_log if method == "GET" and path.endswith(exit_id)
+        ]
+        first = self.first_poll
+        print(f"  down: {self._t(self.bot_died)} to {self._t(self.bot_up)}; first poll {self._t(first['at'])}")
+        print(f"  flatten due: {self._t(first['flatten_due'])}; way out: {self.exit_calls}")
+        print(f"  reads of the exit's record: {[(self._t(at), status) for at, status in reads]}")
+        print(f"  notes on disk: {[x[1] for x in plan['notes']]}; service polls between: {first}")
+        ground = {
+            "on disk": plan["state"] == "exiting" and plan["sent_docs"][exit_id]["kind"] == "exit",
+            "never read before": bool(reads) and reads[0][0] >= first["at"] >= self.bot_up > self.bot_died,
+            "forced close due": first["at"] >= first["flatten_due"] and first["state"] == "exiting",
+            "asked for as such": bool(self.exit_calls) and self.exit_calls[0][1] == "flatten",
+            "before the service's poll": first["service_polls_since_the_fill"] == 0,
+        }
+        if self.who in IN_POST:
+            lost = IN_POST[self.who]
+            ground |= {
+                "taken, the answer never seen": self.taken in (200, 202)
+                and not {"exit-not-out-yet", "submit-unknown", "exit-refused"} & {x[1] for x in plan["notes"]},
+                "filled while down": self.bot_died < self.sold_at <= self.bot_up,
+                "reads lost, then answered": [status for _, status in reads][: lost + 1] == [0] * lost + [200],
+            }
+        if not all(ground.values()):
+            pytest.fail(f"not the gap that was meant: {[k for k, v in ground.items() if not v]}")
 
     def _post_by_hand(self) -> None:
         assert self.r is not None
@@ -128,8 +252,12 @@ def _one_sell(tmp_path: Path, record_property: Prop, who: str, lax: bool, late_s
     print(f"  sold at: {n._t(n.sold_at)}; old rows given: {n.rows_late}; by hand: {n.hand}")
     if n.sold_at is None or not n.polls_with_the_sell:
         pytest.fail("the sell did not rest over a poll of the service")
-    if (who == "bot_restarts") != (n.bot_up is not None) or (who == "service_restarts") != (len(n.lease_at) == 1):
+    if (who == "bot_restarts" or who in IN_POST) != (n.bot_up is not None) or (who == "service_restarts") != (
+        len(n.lease_at) == 1
+    ):
         pytest.fail("the restart did not happen as named")
+    if n.bot_up is not None:
+        n.restarted_in_the_gap()
     if who == "by_hand" and n.hand is None:
         pytest.fail("no forced close was posted")
     told_flatten = [x for x in n.posts if x[1] == "flatten"]
@@ -165,6 +293,15 @@ def test_c_the_same_with_two_contracts(
 
 
 @LAX
-@pytest.mark.parametrize("who", ["bot_restarts", "service_restarts"])
-def test_c_the_same_with_a_restart(tmp_path: Path, record_property: Prop, who: str, lax: bool) -> None:
-    _one_sell(tmp_path, record_property, who, lax, 30.0, 1)
+@pytest.mark.parametrize(("who", "late_s"), [("bot_restarts", 5.0), ("bot_restarts", 30.0), ("service_restarts", 30.0)])
+def test_c_the_same_with_a_restart(tmp_path: Path, record_property: Prop, who: str, lax: bool, late_s: float) -> None:
+    _one_sell(tmp_path, record_property, who, lax, late_s, 1)
+
+
+@pytest.mark.parametrize("late_s", [5.0, 30.0])
+@LAX
+@pytest.mark.parametrize("who", list(IN_POST))
+def test_c_the_bot_ends_inside_its_own_exits_post(
+    tmp_path: Path, record_property: Prop, who: str, lax: bool, late_s: float
+) -> None:
+    _one_sell(tmp_path, record_property, who, lax, late_s, 1)

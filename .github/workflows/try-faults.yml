@@ -60,7 +60,11 @@ jobs:
           - job: C4
             file: tests/night/test_second_close.py
             select: with_a_restart
-            tests: 4
+            tests: 6
+          - job: C5
+            file: tests/night/test_second_close.py
+            select: inside_its_own_exits_post
+            tests: 12
     defaults:
       run:
         working-directory: bot
