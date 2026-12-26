@@ -8,7 +8,7 @@ env:
   # The one place that names the pair under test, each with its full 40 characters (the checkout does not find a short id).
   # Both must be pushed. The bot's nights run from the bot's own commit, whatever this pull request's branch holds.
   BOT_COMMIT: 28cddd1c7cc7a3aa779cfee96b72e882e35107be
-  EXECUTION_COMMIT: 40022aa79d3e06c3dee46642b815e91b8954210b
+  EXECUTION_COMMIT: 0bf113d17d81f191774ac5bcdead3e4cf36094c7
 concurrency:
   group: try-faults-${{ github.ref }}
   cancel-in-progress: true
@@ -21,61 +21,21 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - job: A1
-            file: tests/night/test_fill_faults.py
-            select: test_a_the and target
-            tests: 4
-          - job: A2
-            file: tests/night/test_fill_faults.py
-            select: test_a_the and breakeven
-            tests: 4
-          - job: A3
-            file: tests/night/test_fill_faults.py
-            select: test_a_the and time
-            tests: 4
-          - job: A4
-            file: tests/night/test_fill_faults.py
-            select: test_a_control
-            tests: 2
-          - job: B1
-            file: tests/night/test_fill_faults.py
-            select: test_b and clean_run
-            tests: 4
-          - job: B2
-            file: tests/night/test_fill_faults.py
-            select: test_b and restarts
-            tests: 4
-          - job: C1
-            file: tests/night/test_second_close.py
-            select: own_exit and (bot- or bot_day_loss)
+          - job: E1
+            file: tests/night/test_late_lot.py
+            select: sold_once and target
             tests: 12
-          - job: C2
-            file: tests/night/test_second_close.py
-            select: own_exit and (bot_no_price or by_hand)
+          - job: E2
+            file: tests/night/test_late_lot.py
+            select: sold_once and breakeven
             tests: 12
-          - job: C3
-            file: tests/night/test_second_close.py
-            select: two_contracts
-            tests: 8
-          - job: C4
-            file: tests/night/test_second_close.py
-            select: with_a_restart
-            tests: 6
-          - job: C5
-            file: tests/night/test_second_close.py
-            select: inside_its_own_exits_post
+          - job: E3
+            file: tests/night/test_late_lot.py
+            select: sold_once and flatten
             tests: 12
-          - job: D1
-            file: tests/night/test_unread_stop.py
-            select: asked_again and target
-            tests: 7
-          - job: D2
-            file: tests/night/test_unread_stop.py
-            select: asked_again and breakeven
-            tests: 7
-          - job: D3
-            file: tests/night/test_unread_stop.py
-            select: asked_again and flatten
+          - job: E4
+            file: tests/night/test_late_lot.py
+            select: gives_up or never_shown
             tests: 7
     defaults:
       run:
@@ -120,7 +80,7 @@ jobs:
       - name: Put the new tests beside the bot's own (nothing else changes)
         run: |
           cp ../try/tests/night/test_fill_faults.py ../try/tests/night/test_second_close.py tests/night/
-          cp ../try/tests/night/test_unread_stop.py tests/night/
+          cp ../try/tests/night/test_unread_stop.py ../try/tests/night/test_late_lot.py tests/night/
           test -z "$(git status --porcelain --untracked-files=no)"
       - name: The nights
         env:
