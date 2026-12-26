@@ -8,7 +8,7 @@ env:
   # The one place that names the pair under test, each with its full 40 characters (the checkout does not find a short id).
   # Both must be pushed. The bot's nights run from the bot's own commit, whatever this pull request's branch holds.
   BOT_COMMIT: 28cddd1c7cc7a3aa779cfee96b72e882e35107be
-  EXECUTION_COMMIT: 0bf113d17d81f191774ac5bcdead3e4cf36094c7
+  EXECUTION_COMMIT: 33334f89a4476f5e1fd23700261624f18f32776a
 concurrency:
   group: try-whole-${{ github.ref }}
   cancel-in-progress: true
