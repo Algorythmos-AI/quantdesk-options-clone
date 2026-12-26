@@ -6,7 +6,9 @@ stream tells the service. The broker's positions still list the lot for 2, 5 or 
 
 `bot`: the bot is left alone. `bot_day_loss`: the bid is then so low that the day's loss stop calls for the forced close
 too. `bot_no_price`: the sell is told as filled without its price for as long as the positions are late. `by_hand`: at that instant the forced close that the bot would make, with an id of its own, is
-posted by the test. The broker is lax (it takes a sell with nothing held) or strict (it refuses one)."""
+posted by the test. `bot_restarts`: the bot's process ends at 10:28:56 and the next one is up three seconds later, so its
+first poll of 10:29 knows the exit from its disk alone. `service_restarts`: the service ends at 10:28:56 for 20 s, the sell
+fills while nobody listens, and the next process takes the lease about 100 s later. The broker is lax (it takes a sell with nothing held) or strict (it refuses one)."""
 
 from __future__ import annotations
 
@@ -22,8 +24,8 @@ from tests.night.test_fill_faults import OCC, FillNight, Prop, _show
 
 
 class CloseNight(FillNight):
-    def __init__(self, tmp: Path, late_s: float, lax: bool, who: str) -> None:
-        super().__init__(tmp)
+    def __init__(self, tmp: Path, late_s: float, lax: bool, who: str, contracts: int = 1) -> None:
+        super().__init__(tmp, contracts)
         if who != "bot_day_loss":
             self.cfg["day"]["flatten"] = "10:29"
         self.late_s, self.who = late_s, who
@@ -43,7 +45,9 @@ class CloseNight(FillNight):
             if self.sold_at is None or not self._late():
                 return rows
             self.rows_late += 1
-            return [p for p in rows if p.symbol != OCC] + [dataclasses.replace(self.row, qty=1, qty_available=1)]
+            return [p for p in rows if p.symbol != OCC] + [
+                dataclasses.replace(self.row, qty=self.contracts, qty_available=self.contracts)
+            ]
 
         self.b.positions = late
         view = self.b.view
@@ -55,6 +59,10 @@ class CloseNight(FillNight):
             return o
 
         self.b.view = seen
+        if who == "bot_restarts":
+            self.bot_dies_at(self.at("10:28", 56), 3.0)
+        if who == "service_restarts":
+            self.dies_at(self.at("10:28", 56), 20.0)
 
     def _late(self) -> bool:
         return self.sold_at is None or (self.clock() - self.sold_at).total_seconds() < self.late_s
@@ -96,7 +104,7 @@ class CloseNight(FillNight):
             session=self.day,
             root=p.root,
             occ=p.symbol,
-            qty=1,
+            qty=self.contracts,
             reference=1.38,
             collar_pct=3.0,
             why="flatten",
@@ -109,20 +117,19 @@ class CloseNight(FillNight):
         self.hand = (ack.status, tuple(ack.codes), ack.flat)
 
 
-@pytest.mark.parametrize("late_s", [2.0, 5.0, 30.0])
-@pytest.mark.parametrize("lax", [True, False], ids=["lax", "strict"])
-@pytest.mark.parametrize("who", ["bot", "bot_day_loss", "bot_no_price", "by_hand"])
-def test_c_a_forced_close_beside_the_bots_own_exit(
-    tmp_path: Path, record_property: Prop, who: str, lax: bool, late_s: float
-) -> None:
-    n = CloseNight(tmp_path, late_s, lax, who)
+def _one_sell(tmp_path: Path, record_property: Prop, who: str, lax: bool, late_s: float, contracts: int) -> None:
+    n = CloseNight(tmp_path, late_s, lax, who, contracts)
     n.whole()
-    told = _show(n, record_property, f"C {who} {'lax' if lax else 'strict'} positions {late_s:g} s late")
+    told = _show(
+        n, record_property, f"C {who} {'lax' if lax else 'strict'} {contracts} lot(s), positions {late_s:g} s late"
+    )
     placed = [(x["at"][11:19], x["type"], x["qty"]) for x in n.seen.placed if x["side"] == "sell"]
     print(f"  asked of the broker: {placed}\n  service polls with the sell working: {n.polls_with_the_sell}")
     print(f"  sold at: {n._t(n.sold_at)}; old rows given: {n.rows_late}; by hand: {n.hand}")
     if n.sold_at is None or not n.polls_with_the_sell:
         pytest.fail("the sell did not rest over a poll of the service")
+    if (who == "bot_restarts") != (n.bot_up is not None) or (who == "service_restarts") != (len(n.lease_at) == 1):
+        pytest.fail("the restart did not happen as named")
     if who == "by_hand" and n.hand is None:
         pytest.fail("no forced close was posted")
     told_flatten = [x for x in n.posts if x[1] == "flatten"]
@@ -133,3 +140,31 @@ def test_c_a_forced_close_beside_the_bots_own_exit(
     assert n.seen.violations == []
     assert [k for _, k, _, _ in n.posts].count("exit") == 1
     assert told["plans"][0][0] == "closed" and n.eod == 0
+    assert n.flat() and sum(int(f.qty) for f in n.b.fill_log if f.side == "sell") == contracts
+
+
+LAX = pytest.mark.parametrize("lax", [True, False], ids=["lax", "strict"])
+
+
+@pytest.mark.parametrize("late_s", [2.0, 5.0, 30.0])
+@LAX
+@pytest.mark.parametrize("who", ["bot", "bot_day_loss", "bot_no_price", "by_hand"])
+def test_c_a_forced_close_beside_the_bots_own_exit(
+    tmp_path: Path, record_property: Prop, who: str, lax: bool, late_s: float
+) -> None:
+    _one_sell(tmp_path, record_property, who, lax, late_s, 1)
+
+
+@pytest.mark.parametrize("late_s", [5.0, 30.0])
+@LAX
+@pytest.mark.parametrize("who", ["bot", "by_hand"])
+def test_c_the_same_with_two_contracts(
+    tmp_path: Path, record_property: Prop, who: str, lax: bool, late_s: float
+) -> None:
+    _one_sell(tmp_path, record_property, who, lax, late_s, 2)
+
+
+@LAX
+@pytest.mark.parametrize("who", ["bot_restarts", "service_restarts"])
+def test_c_the_same_with_a_restart(tmp_path: Path, record_property: Prop, who: str, lax: bool) -> None:
+    _one_sell(tmp_path, record_property, who, lax, 30.0, 1)

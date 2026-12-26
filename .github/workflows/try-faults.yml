@@ -47,12 +47,20 @@ jobs:
             tests: 4
           - job: C1
             file: tests/night/test_second_close.py
-            select: bot- or bot_day_loss
+            select: own_exit and (bot- or bot_day_loss)
             tests: 12
           - job: C2
             file: tests/night/test_second_close.py
-            select: bot_no_price or by_hand
+            select: own_exit and (bot_no_price or by_hand)
             tests: 12
+          - job: C3
+            file: tests/night/test_second_close.py
+            select: two_contracts
+            tests: 8
+          - job: C4
+            file: tests/night/test_second_close.py
+            select: with_a_restart
+            tests: 4
     defaults:
       run:
         working-directory: bot
