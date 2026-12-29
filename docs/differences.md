@@ -274,6 +274,16 @@ Not decision fields. Where QD-DEC-0001 registers the behaviour as a decision cha
     `names.top_up` name, even when a kept name now fails its checks, so a root dropped under `levels_bars_quality` stays
     out (the paper desk tops up again on a restart). A name the final pre-market read takes out after the open is removed
     from the saved file too, and a file left with no name keeps the session without one.
+18. **A third word for `names.expiry`: `after_last_day`** (not in use: the shipped word is `nearest`, under which the engine
+    asks, chooses, buys, sells and pages as before). Under it a name gets the first listed contract date within
+    `names.nearest_within_days` whose last trading day is after today, by core's calendar; today's contracts are not asked
+    for, and a date the calendar cannot answer for is passed over. A name without such a date is left out ("no expiry that
+    trades after today within 7 days"). Every entry, sent for the first time or again, is also refused when its contract
+    does not trade after today or when that cannot be told (guard `last-trading-day`). How a trade is sold does not change
+    under any word. The pipeline check judges the names by the same rule. Under this word only, two pages tell of a day
+    without a purchase (docs/runbooks/options-clone.md).
+    Under every word: `names.expiry` has no default any more, and a configuration without it is refused at the start; and
+    the plan of a refused entry keeps every code of the order service's answer, the first one first, not only that one.
 
 ## The owner's loss stops (owner decision, 2026-12-23; unregistered)
 

@@ -1,4 +1,4 @@
-# Ported from trading-lab-research@96b66c09 src/wt/options/pipeline_check.py; changes: package renamed, record ids removed
+# Ported from trading-lab-research@96b66c09 src/wt/options/pipeline_check.py; changes: package renamed, record ids removed; the third word of names.expiry
 """The pipeline check: radar, the options edition and its focus names, verified against the market's own data.
 
     python -m quantdesk_options_clone.pipeline_check pre-open      (job pipeline-check, 08:55 New York: after the focus refresh,
@@ -162,14 +162,25 @@ MIN_NAMES = 2  # names.min_names: the clone's top-up target. Shared with the clo
 # clone tops up with SPY and QQQ to MIN_NAMES, ); none still warns. Separate from MIN_NAMES on purpose.
 FOCUS_TRADEABLE_MIN = 1
 MAX_NAMES = 6  # names.max_names
-EXPIRY = "nearest"  # names.expiry: `same_day`, or `nearest` within WITHIN_DAYS calendar days
+EXPIRY = "nearest"  # names.expiry: `same_day`, or within WITHIN_DAYS calendar days `nearest` or `after_last_day`
 WITHIN_DAYS = 7  # names.nearest_within_days
+AFTER_LAST_DAY = "after_last_day"  # as `nearest`, without a contract that does not trade after the day itself
+
+
+def trades_after(expiry: str, target: str) -> bool:
+    """Whether a contract of `expiry` still trades after `target`, by the level table. A date it cannot judge does not."""
+    try:
+        return (expiry if lv.is_session(expiry) else lv.prev_session(expiry)) > target
+    except ValueError:
+        return False
 
 
 def tradeable(sym: str, target: str, expiries: Mapping[str, Sequence[str]], policy: str = EXPIRY) -> bool:
-    """Whether `sym` has an expiry the clone may trade on `target`: that day's, or under `nearest` any listed one
-    (`expiries` holds only those up to WITHIN_DAYS ahead)."""
+    """Whether `sym` has an expiry the clone may trade on `target`: that day's, under `nearest` any listed one, or under
+    `after_last_day` one that still trades after it (`expiries` holds only those up to WITHIN_DAYS ahead)."""
     listed = expiries.get(sym, ())
+    if policy == AFTER_LAST_DAY:
+        return any(trades_after(str(e), target) for e in listed)
     return target in listed if policy == "same_day" else any(str(e) >= target for e in listed)
 
 
@@ -241,6 +252,7 @@ def assess(
     unreachable: Sequence[str] = (),
     unlisted: Mapping[str, str] | None = None,
     cut: Sequence[str] = (),
+    policy: str = EXPIRY,
 ) -> list[Check]:
     """Every check for one run. Pure: the editions and the market data come in, the checks go out.
 
@@ -281,9 +293,10 @@ def assess(
         add(f"options.listing.{sym}", False, f"not verified: this name's option listing was not usable ({why})", "warn")
     # The names the clone may trade: as listed, and as if every unlisted name had a contract (the union of both, so
     # an unknown listing never turns a mismatch on a name the clone may trade into a mere warning).
-    tradeable_names = eligible(options, target, expiries)
+    tradeable_names = eligible(options, target, expiries, policy=policy)
     if unlisted:
-        tradeable_names |= eligible(options, target, {**expiries, **{s: [target] for s in unlisted}})
+        good = lv.next_session(target) if policy == AFTER_LAST_DAY else target  # a date the policy allows
+        tradeable_names |= eligible(options, target, {**expiries, **{s: [good] for s in unlisted}}, policy=policy)
 
     def sev(sym: str) -> str:
         return "fail" if sym in tradeable_names else "warn"
@@ -371,9 +384,15 @@ def assess(
         if slot == "pre-open":
             fresh, why = premarket_refresh(focus.get("premarket"), target)
             add("focus.premarket", fresh, why, "warn")  # a warning by design: see premarket_refresh
-        can = [str(i["symbol"]) for i in items if tradeable(str(i["symbol"]), target, expiries)]
+        can = [str(i["symbol"]) for i in items if tradeable(str(i["symbol"]), target, expiries, policy)]
         unknown = sum(1 for i in items if str(i["symbol"]) in unlisted)
-        what = f"expiring {target}" if EXPIRY == "same_day" else f"expiring within {WITHIN_DAYS} days of {target}"
+        what = (
+            f"expiring {target}"
+            if policy == "same_day"
+            else f"that trades after {target}, within {WITHIN_DAYS} days of it"
+            if policy == AFTER_LAST_DAY
+            else f"expiring within {WITHIN_DAYS} days of {target}"
+        )
         if no_listings:
             add("focus.tradeable", False, "not verified: the option listings were unreachable", "warn")
         else:

@@ -1,4 +1,4 @@
-# Ported from trading-lab-research@f1fb813e src/wt/oms/options.py; changes: OptionsOMS without a broker: every order is an intent posted to the gateway, the entry carries the resting stop (C2), a missing stop is re-sent as a protect intent (#716), an exit is a collared limit, an outcome that is not known stays pending (C1); an entry the gateway would refuse for its stop (ENTRY_STOP_NOT_BELOW) is refused here and never sent; an intent the gateway refuses before any order leaves is held back from the day's order count
+# Ported from trading-lab-research@f1fb813e src/wt/oms/options.py; changes: OptionsOMS without a broker: every order is an intent posted to the gateway, the entry carries the resting stop (C2), a missing stop is re-sent as a protect intent (#716), an exit is a collared limit, an outcome that is not known stays pending (C1); an entry the gateway would refuse for its stop (ENTRY_STOP_NOT_BELOW) is refused here and never sent; an intent the gateway refuses before any order leaves is held back from the day's order count; every code of a refused entry is kept in its plan; no entry in a contract the runner says is on its last trading day (names.expiry after_last_day)
 """The engine's bookkeeping of what it asked the gateway for, per trade.
 
 Rules this module keeps, whatever the runner asks:
@@ -36,6 +36,7 @@ PROTECT_GRACE_S: Final = 15.0  # after a fill the gateway needs this long to res
 # (`already_protected`, STOP_NOT_RAISED), is closed: the gateway's word and the broker's disagree, and the trade has no stop.
 PROTECT_UNPROTECTED_MAX_S: Final = 60.0
 DEADLINE_PASSED: Final = "deadline-passed"  # an entry whose deadline came before it could be posted
+LAST_TRADING_DAY: Final = "last-trading-day"  # an entry in a contract that does not trade after today
 REPOST_MARGIN: Final = dt.timedelta(seconds=30)  # before an entry's end it is not posted again
 FORCED_REASONS: Final = ("flatten", "protect-failed", "operational", "day-loss")
 
@@ -91,6 +92,8 @@ class IntentBook:
         self.short_twice: Callable[[OptionPlan], bool] = lambda _p: True
         # why a new entry in the plan's place would be refused now, or None: the runner's word (`check_entry` and its blocks)
         self.refused_now: Callable[[OptionPlan], str | None] = self.refused_by_check
+        # whether no entry may be made in the contract because it does not trade after today: the runner's word (`names.expiry`)
+        self.on_last_day: Callable[[str], bool] = lambda _symbol: False
         self.unknown: set[str] = set()  # intents whose send outcome is unknown: resolved by id before anything else
         self.unposted: set[str] = set()  # entry intents this process made and never posted: their save failed
         self.unsaved: set[str] = set()  # trades of which the last save failed: the runner saves them at every poll
@@ -238,6 +241,12 @@ class IntentBook:
         return ack
 
     # ---- entry -------------------------------------------------------------------------------
+    def _check(self, p: OptionPlan, c: Context) -> None:
+        """What every entry must pass, sent for the first time (`enter`) or again (`refused_by_check`)."""
+        if self.on_last_day(p.symbol):
+            raise EntryRefused("the contract does not trade after today", LAST_TRADING_DAY)
+        check_entry(int(self.cfg["order"]["contracts"]), p.limit, c, self.lim, p.symbol, p.root)
+
     def enter(self, p: OptionPlan, deadline: dt.datetime, decided: dt.datetime) -> None:
         """Send the entry intent. The plan is saved with the intent's id before it leaves."""
         now = self.now()
@@ -245,7 +254,7 @@ class IntentBook:
         self.refused = None
         qty = int(self.cfg["order"]["contracts"])
         try:
-            check_entry(qty, p.limit, c, self.lim, p.symbol, p.root)
+            self._check(p, c)
         except EntryRefused as e:
             p.state = "rejected"
             self.refused = {"by": "guard", "code": e.code, **e.detail}
@@ -303,7 +312,7 @@ class IntentBook:
         if ack is not None and ack.refused:
             p.state = "rejected"
             self.refused = {"by": "gateway", "code": ack.code or "refused"}
-            self.note(p, "entry-refused", ack.code)
+            self.note(p, "entry-refused", ack.code, *ack.codes[1:])
 
     def _unmake_entry(self, p: OptionPlan) -> None:
         """Take back an entry intent that was made and never posted: nothing of it counts."""
@@ -361,13 +370,13 @@ class IntentBook:
             ack = self._resend(p, p.entry_id)
             if ack is not None and ack.refused:
                 p.state = "rejected"
-                self.note(p, "entry-refused", ack.code)
+                self.note(p, "entry-refused", ack.code, *ack.codes[1:])
             return
         if s.filled_qty > 0 and (s.state == "filled" or s.terminal):
             self._filled(p, s)
         elif s.terminal:
             p.state = "cancelled" if s.state != "rejected" else "rejected"
-            self.note(p, "entry-unfilled", s.state, s.code)
+            self.note(p, "entry-unfilled", s.state, s.code, *s.codes[1:])
 
     def _entry_ends(self, p: OptionPlan) -> dt.datetime:
         """When the time to live of a sent entry is up, by its document."""
@@ -380,13 +389,13 @@ class IntentBook:
         return in_time and not self._earlier_day(p.entry_id) and self.refused_now(p) is None
 
     def refused_by_check(self, p: OptionPlan) -> str | None:
-        """`check_entry` of the plan's own entry, as if it had not been made: neither its open outcome nor its place in the
+        """`_check` of the plan's own entry, as if it had not been made: neither its open outcome nor its place in the
         day's order count stands in its own way."""
         c = self.ctx()
         others = c.unknown_outstanding and c.entering != {p.trade_id}
         c = replace(c, unknown_outstanding=others, orders_today=c.orders_today - 1)
         try:
-            check_entry(int(self.cfg["order"]["contracts"]), p.limit, c, self.lim, p.symbol, p.root)
+            self._check(p, c)
         except EntryRefused as e:
             return e.code
         return None

@@ -37,6 +37,7 @@ REQUIRED: Final = {
     "gateway": ("base_url", "intents_path", "heartbeat_path", "state_path", "reconcile_path", "key_id"),
     "market_data": ("base_url",),
     "api": ("base_url", "key_id", "alert_relay_url"),
+    "names": ("expiry",),
     "feeds": ("quote_max_age_s", "max_skew_s", "poll_s", "blind_exit_s", "bar_stall_s", "bar_settle_s"),
     "gates": ("shock_pause_min", "halt_pause_min", "shock_bar_atr"),
     "exits": ("collar_pct", "blind_collar_pct", "protect_max_rerest", "exit_resend_s", "premium_stop_pct"),

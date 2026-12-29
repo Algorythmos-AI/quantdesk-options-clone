@@ -2,6 +2,19 @@
 
 - **Entries off today**: read the journal's `armed` line (`off` lists the codes) and the day's `decisions/<date>.jsonl`.
   `entries_off` in the state folder turns entries off by hand (touch it); remove it to allow them again.
+- **No purchase today** (Telegram only, no alarm; only under `names.expiry: after_last_day`, which is not the shipped word).
+  Nothing is asked of you: a trade that is open is managed and sold as on any other day. Each comes at most once a day, and
+  a restart does not repeat it.
+  - `no-name-<date>`, from 10:00: no name can be traded today. The journal's `names` line says why for each name
+    (`dropped`), and its `premarket` line names those taken out after the open.
+  - `too-dear-<date>`, after the last entry time (14:30, 11:30 on a half day): every entry tried was refused for its price.
+    The plan files hold the codes: `limit-over-cap` is this engine's own limit, `SIZE_ZERO` and `CONCENTRATION` are the order
+    service's.
+    A contract above the engine's own price cap (`contract.max_ask`) is left out while the engine chooses: when every contract
+    is, no plan is written and this page does not come; the day's `decisions/<date>.jsonl` holds the reason (`premium-over-cap`).
+  - Neither comes on a day with a purchase, or while it is not known whether there was one.
+- **Changing `names.expiry`**: never in trading hours. An entry the order service already has can still fill, whatever the
+  word is by then.
 - **Not flat / FLATTEN REQUIRED**: the account holds something at 15:20 or 15:25. Close it by hand in the Alpaca app; the
   gateway's flatten (kill 3) is the owner's. The engine never opens anything after that time.
 - **Disk full** (page `trade-error-<trade>`, and `manage_error` lines with an `OSError`): free space at once. Exits

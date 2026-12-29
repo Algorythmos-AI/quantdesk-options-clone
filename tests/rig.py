@@ -40,8 +40,12 @@ class Clock:
 
 
 class Rig:
-    def __init__(self, tmp: Path, hhmm: str = "11:00", day: dt.date = d.DAY, half: bool = False) -> None:
+    def __init__(
+        self, tmp: Path, hhmm: str = "11:00", day: dt.date = d.DAY, half: bool = False, expiry: str | None = None
+    ) -> None:
         cfg = sc.cfg()
+        if expiry is not None:  # `names.expiry`; None: the shipped word
+            cfg["names"]["expiry"] = expiry
         self.clock = Clock(sc.at(hhmm, 2, day))
         self.gw = d.FakeGateway(now=self.clock.t)
         self.data = d.FakeData(cal=d.calendar(day, day if half else None), broker_time=self.clock.t)
