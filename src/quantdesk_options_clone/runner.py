@@ -1123,7 +1123,7 @@ class Runner:
             self.page(
                 "flatten-required",
                 "Options clone: FLATTEN REQUIRED",
-                why + ". Close it by hand in the Alpaca app; see the options clone runbook.",
+                why + ". Do not close it by hand. Call the lead; see the options clone runbook.",
                 5,
             )
 

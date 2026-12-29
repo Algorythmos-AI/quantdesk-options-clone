@@ -1,5 +1,5 @@
 """An entry whose own record cannot be had, whatever the reason, is said on one page, by the same time as one that is not found;
-and the page to close by hand counts it when the account lists its contract."""
+and the page FLATTEN REQUIRED counts it when the account lists its contract."""
 
 from __future__ import annotations
 

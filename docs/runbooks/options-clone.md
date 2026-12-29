@@ -15,8 +15,9 @@
   - Neither comes on a day with a purchase, or while it is not known whether there was one.
 - **Changing `names.expiry`**: never in trading hours. An entry the order service already has can still fill, whatever the
   word is by then.
-- **Not flat / FLATTEN REQUIRED**: the account holds something at 15:20 or 15:25. Close it by hand in the Alpaca app; the
-  gateway's flatten (kill 3) is the owner's. The engine never opens anything after that time.
+- **Not flat / FLATTEN REQUIRED**: the account holds something at 15:20 or 15:25. Do not close it by hand, also
+  when the order service does not answer. Call the lead. The gateway's flatten (kill 3) is the owner's. The engine never
+  opens anything after that time.
 - **Disk full** (page `trade-error-<trade>`, and `manage_error` lines with an `OSError`): free space at once. Exits
   go on, with a bid for the contract or without one, by the same rules. The best and the worst bid and the breakeven mark are
   kept in memory and saved at the next poll that can. The engine saves an exit before it sends it, so one whose save failed
@@ -49,8 +50,8 @@
   - If it filled all the same: its stop, sent with the entry, stays at the broker, and the engine does nothing that takes it
     away. The order service closes the lot itself at the end of the session. The engine's own exits (target, time, chart,
     daily loss, its close at 15:10) do **not** run for it while the record is missing, so a loss is held by the stop and a
-    gain can be given back. When the account lists the lot at 15:20, `not-flat` goes out, and at 15:25 FLATTEN REQUIRED; if
-    you happen to be awake, closing it by hand in the Alpaca app does no harm.
+    gain can be given back. When the account lists the lot at 15:20, `not-flat` goes out, and at 15:25 FLATTEN REQUIRED.
+    Do not close it by hand, also when the order service does not answer. Call the lead.
   - When the record is back, at any hour and also after a restart, the engine takes the trade over with its true price and
     closes it like any other.
   - In the morning: `session_end` names the trade under `open` and `result_unknown`, and `day` is empty (`day_known` is what
