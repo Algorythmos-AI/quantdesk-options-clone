@@ -129,6 +129,14 @@ def test_c5_a_position_the_engine_did_not_open_is_never_managed_and_turns_entrie
     assert "options-clone:flatten-required" in g.pages.keys()
 
 
+def test_flatten_required_says_not_to_close_by_hand(tmp_path: Path) -> None:
+    g = Rig(tmp_path, "09:25")
+    g.r.critical("why")
+    ((_, title, words, rank),) = g.pages.texts
+    assert (title, rank) == ("Options clone: FLATTEN REQUIRED", 5)
+    assert words == "why. Do not close it by hand. Call the lead; see the options clone runbook."
+
+
 def test_the_local_entries_off_file_blocks_entries(tmp_path: Path) -> None:
     g = Rig(tmp_path, "10:30")
     (tmp_path / "state").mkdir(parents=True, exist_ok=True)

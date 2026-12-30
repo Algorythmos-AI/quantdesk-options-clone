@@ -1,4 +1,4 @@
-# Ported from trading-lab-research@0ffb8d28 src/wt/live/runner_o.py; changes: decision logic moved to decide.py, every broker call is an intent (intent_book.py), data from market-data, focus and edition from quantdesk-api, the flat check reads the gateway's reconcile answer, the kill-file reads become a local entries_off file, the chain-broken flag reads core's ledger verification, blocking quote age, halt and shock pauses, clock skew and expiry-day rules enforced, research arms and dashboard publishing not ported; the day's order count leaves out intents refused before sending; a restart reuses the session's saved names (no top-up) and rebuilds loss cooldowns; the exit bid ages only a price and takes the lower of bid and mark, a future-dated bid not counted; a restart re-sends today's entry and exit pages it never raised, problem page keys are dated and exit-failed is per trade, entry and exit pages say when (HH:MM ET); page keys joined with -, raised before their journal row; the flat check also runs once at the end of a session that did not reach it, and then sends nothing
+# Ported from trading-lab-research@0ffb8d28 src/wt/live/runner_o.py; changes: decision logic moved to decide.py, every broker call is an intent (intent_book.py), data from market-data, focus and edition from quantdesk-api, the flat check reads the gateway's reconcile answer, the kill-file reads become a local entries_off file, the chain-broken flag reads core's ledger verification, blocking quote age, halt and shock pauses, clock skew and expiry-day rules enforced, research arms and dashboard publishing not ported; the day's order count leaves out intents refused before sending; a restart reuses the session's saved names (no top-up) and rebuilds loss cooldowns; the exit bid ages only a price and takes the lower of bid and mark, a future-dated bid not counted; a restart re-sends today's entry and exit pages it never raised, problem page keys are dated and exit-failed is per trade, entry and exit pages say when (HH:MM ET); page keys joined with -, raised before their journal row; names.expiry has no default and a third word, after_last_day (no contract on its last trading day, a page on a day without a purchase); the flat check also runs once at the end of a session that did not reach it, and then sends nothing
 """The options clone's session loop: one same-day or nearest-expiry call or put at a time, by the registered rules.
 
 One session, from arm (09:25 New York) to the close. Every 10 seconds it reads the account from the gateway, the stock bars
@@ -26,7 +26,7 @@ from typing import Any, Final
 
 from quantdesk_core import sanitise as pg
 from quantdesk_core.alerts import PageLostError
-from quantdesk_core.clock import Calendar, ClockError, SkewMonitor, is_expiry_day
+from quantdesk_core.clock import Calendar, CalendarError, ClockError, SkewMonitor, is_expiry_day, last_trading_day
 
 from quantdesk_options_clone import chain, clone_names, decide, regime, session, setups
 from quantdesk_options_clone import levels as lv
@@ -45,7 +45,12 @@ from quantdesk_options_clone.regime import NEW_YORK
 SIDES: Final = ("call", "put")  # what a page may say about a position
 FEED_UNFIT: Final = ("quote age", "entry slippage")
 ARM_AT: Final = dt.time(9, 25)
-EXPIRY_POLICIES: Final = ("same_day", "nearest")
+AFTER_LAST_DAY: Final = "after_last_day"
+EXPIRY_POLICIES: Final = ("same_day", "nearest", AFTER_LAST_DAY)
+NO_NAME: Final = "no name to trade"
+NO_PURCHASE: Final = "Options clone: no purchase today"
+# The refusals of an entry that are about its price: this engine's own cap, and the order service's two sizes
+TOO_DEAR: Final = ("limit-over-cap", "SIZE_ZERO", "CONCENTRATION")
 LAST_MINUTE_GRACE: Final = decide.LAST_MINUTE_GRACE
 # The consolidated tape is the clone's only stock feed (market-data names it). The pre-market high and low are those of
 # 04:00 to 09:30 New York; the clone arms before 09:30, so it reads the range once more after the open, no sooner than it
@@ -191,7 +196,8 @@ class Runner:
         self.book.unsaved = self.unsaved
         self.book.short_twice = self.short_twice
         self.book.refused_now = self.entry_refused_now
-        self.policy = str(self.cfg["names"].get("expiry", "same_day"))
+        self.book.on_last_day = self.on_last_day
+        self.policy = str(self.cfg["names"]["expiry"])
         if self.policy not in EXPIRY_POLICIES:
             raise ValueError(f"names.expiry: {self.policy!r} is not one of {EXPIRY_POLICIES}")
         self.skew = SkewMonitor(max_s=float(self.cfg["feeds"]["max_skew_s"]), max_age_s=SKEW_EVERY.total_seconds() * 4)
@@ -336,6 +342,22 @@ class Runner:
     def expiry_day(self, symbol: str) -> bool:
         c = chain.parse_occ(symbol)
         return c is not None and is_expiry_day(c.expiry, self.day, self.calendar)
+
+    def trades_after_today(self, expiry: dt.date) -> bool:
+        """Whether a contract of `expiry` still trades after today. Not when the calendar cannot answer for the date."""
+        try:
+            return last_trading_day(expiry, self.calendar) > self.day
+        except CalendarError:
+            return False
+
+    def on_last_day(self, symbol: str) -> bool:
+        """The question of a purchase, where `expiry_day` is that of a sale: whether `after_last_day` keeps the engine from
+        buying the contract. It does on the contract's last trading day, and when that day cannot be told. The other words
+        never do."""
+        if self.policy != AFTER_LAST_DAY:
+            return False
+        c = chain.parse_occ(symbol)
+        return c is None or not self.trades_after_today(c.expiry)
 
     def flatten_for(self, p: OptionPlan) -> dt.datetime:
         return decide.flatten_at(self.ck, self.expiry_day(p.symbol))
@@ -659,12 +681,14 @@ class Runner:
 
     def expiry_for(self, root: str) -> tuple[dt.date | None, dict[str, float]]:
         """The expiry `root` trades today and its contracts' open interest, or (None, {}) if it has none. Today's when one
-        is listed; under `nearest`, otherwise the first listed within `names.nearest_within_days`."""
-        oi = self.data.contracts(root, self.day)
-        if oi:
-            return self.day, oi
-        if self.policy != "nearest":
-            return None, {}
+        is listed; under `nearest`, otherwise the first listed within `names.nearest_within_days`. Under `after_last_day`
+        today's is never asked for: it is the first within those days whose contracts still trade after today."""
+        if self.policy != AFTER_LAST_DAY:
+            oi = self.data.contracts(root, self.day)
+            if oi:
+                return self.day, oi
+            if self.policy != "nearest":
+                return None, {}
         last = self.day + dt.timedelta(days=int(self.cfg["names"]["nearest_within_days"]))
         listed = self.data.contracts(root, self.day + dt.timedelta(days=1), last)
         by_expiry: dict[dt.date, dict[str, float]] = {}
@@ -672,6 +696,8 @@ class Runner:
             c = chain.parse_occ(sym)
             if c is not None and c.root == root and self.day < c.expiry <= last:
                 by_expiry.setdefault(c.expiry, {})[sym] = n
+        if self.policy == AFTER_LAST_DAY:
+            by_expiry = {day: found for day, found in by_expiry.items() if self.trades_after_today(day)}
         if not by_expiry:
             return None, {}
         first = min(by_expiry)
@@ -752,6 +778,8 @@ class Runner:
                     dropped[root] = (
                         "no same-day expiry"
                         if self.policy == "same_day"
+                        else f"no expiry that trades after today within {cfg_n['nearest_within_days']} days"
+                        if self.policy == AFTER_LAST_DAY
                         else f"no expiry within {cfg_n['nearest_within_days']} days"
                     )
                     return False
@@ -821,7 +849,7 @@ class Runner:
             **({LEVELS_BARS_QUALITY: bars_codes} if bars_codes else {}),
         )
         if not self.names:
-            self.off["names"] = "no name to trade"
+            self.off["names"] = NO_NAME
         self.restore_cooldowns()
 
     def unusable_names(self) -> None:
@@ -1017,6 +1045,7 @@ class Runner:
             ]
             if held:
                 self.critical(f"{pg.count(len(held))} position still open at {pg.hhmm(self.ck.critical)}")
+        self.say_no_purchase(now)
         if faults:
             raise faults[0]  # the poll failed: the session job journals it, counts it and pages at the third; no entry
         if self.ck.first_entry <= now <= self.ck.last_entry:
@@ -1031,6 +1060,43 @@ class Runner:
                     "The 04:00 to 09:30 range could not be read. No entries until it is.",
                     4,
                 )
+
+    def say_no_purchase(self, now: dt.datetime) -> None:
+        """Under `after_last_day`, a page on a day without a purchase, each once a day: from the first entry time on when no
+        name can be traded, and after the last entry time when every entry tried was refused for its price. None on a day
+        that had a purchase or may have had one: an entry without an end, or a plan file that cannot be read."""
+        tried = self.today()
+        if (
+            self.policy != AFTER_LAST_DAY
+            or self.store.damaged
+            or any(p.state not in ("rejected", "cancelled") for p in tried)
+        ):
+            return
+        key = f"no-name-{self.session}"
+        if now >= self.ck.first_entry and self.off.get("names") == NO_NAME and key not in self.raised:
+            msg = "No name can be traded; the reasons are in the journal."
+            self.day_told(key, self.raw_fire(f"{KEY_PREFIX}no-name-{self.session}", NO_PURCHASE, msg, 3))
+        key = f"too-dear-{self.session}"
+        dear = bool(tried) and all(self.too_dear(p) for p in tried)
+        if now > self.ck.last_entry and dear and key not in self.raised:
+            why = "Every contract tried was over the money allowed for it."
+            self.day_told(key, self.raw_fire(f"{KEY_PREFIX}too-dear-{self.session}", NO_PURCHASE, why, 3))
+
+    def day_told(self, key: str, taken: bool) -> None:
+        """The journal row of a page about the day, as `trade_page` writes a trade's: a restart reads it back into `raised`.
+        One the pager dropped has none, and is raised again at the next poll."""
+        if not taken:
+            self.write("page_dropped", key=key)
+            return
+        self.raised.add(key)
+        self.write("page", key=key, title=NO_PURCHASE)
+
+    @staticmethod
+    def too_dear(p: OptionPlan) -> bool:
+        """Whether the entry was refused and its price is among the reasons, wherever in the answer it stands."""
+        return p.state == "rejected" and any(
+            code in TOO_DEAR for n in p.notes if n[1] in ("entry-refused", "entry-unfilled") for code in n[2:]
+        )
 
     def market_read[T](self, faults: list[Exception], read: Callable[[], T]) -> T | None:
         """One of the poll's reads that come before its trades are managed. Its own errors it handles itself; any other is
@@ -1057,7 +1123,7 @@ class Runner:
             self.page(
                 "flatten-required",
                 "Options clone: FLATTEN REQUIRED",
-                why + ". Close it by hand in the Alpaca app; see the options clone runbook.",
+                why + ". Do not close it by hand. Call the lead; see the options clone runbook.",
                 5,
             )
 
@@ -1111,7 +1177,7 @@ class Runner:
         if excluded and self.names_source and self.names_path().exists():
             self.save_names(self.names_source)  # a restart must not bring an excluded name back
         if excluded and not self.names:
-            self.off["names"] = "no name to trade"
+            self.off["names"] = NO_NAME
 
     def read_tape(
         self, now: dt.datetime
@@ -1832,7 +1898,10 @@ class Runner:
             nm.last_bar = two[-1].end.strftime("%H:%M")
             nm.last_close = two[-1].c
             tape = tapes.get(root)
-            expiry = nm.expiry or self.day
+            expiry = nm.expiry or (None if self.policy == AFTER_LAST_DAY else self.day)
+            if expiry is None:  # no name is chosen without its date: were there one, today's contracts are not its own
+                self.write("name_without_expiry", root=root)
+                continue
             acted = frozenset((q.root, q.signal_bar, q.setup, q.side) for q in self.today())
             blocks, why = self.blocks(root, nm, now, stalled, paused, streak, last_loss, bars_ok)
             _, sigs = decide.find_signals(two, tape, nm.marks, self.cfg)

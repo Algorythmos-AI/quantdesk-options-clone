@@ -77,7 +77,7 @@ Refusal codes the engine may see (logged, none is a disarm): `ENTITLEMENT_LOST`,
   one write. While the account, read in the same poll, holds none of the contract, nothing is
   sent and nothing is booked for such a trade: it is over, and how it ended is in the record. The first record that can be
   read books it. Until then it stays open in the books (no new entry), is named in the page of the flat check at 15:20 and in
-  `not-booked-<trade>` at the session's end, and counts at its stop in the `day` of `session_end`, which names it in `result_unknown`; a result that no figure can stand for makes `day` null, and `day_known` is the day without it. The page to close by hand
+  `not-booked-<trade>` at the session's end, and counts at its stop in the `day` of `session_end`, which names it in `result_unknown`; a result that no figure can stand for makes `day` null, and `day_known` is the day without it. The page FLATTEN REQUIRED
   at 15:25 leaves it out only while the reconcile is clean and both reads of the broker in the flat check were proven recent.
   While an exit's record cannot be read, `exit-failed-<trade>` goes out after the same 5 minutes as for one that does not fill.
   No answer at all (a failed request, an error status, an answer that is no record) for an entry or a protect is the same

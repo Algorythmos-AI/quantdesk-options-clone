@@ -31,7 +31,7 @@ names:
   standing: [QQQ]
   top_up: [SPY, QQQ]
   min_names: 2
-  expiry: nearest
+  expiry: nearest               # same_day | nearest | after_last_day (the first that still trades after today)
   nearest_within_days: 7
 
 feeds:
